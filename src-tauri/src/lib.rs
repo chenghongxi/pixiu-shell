@@ -418,6 +418,35 @@ async fn terminal_close(state: State<'_, AppState>, id: Uuid) -> CommandResult<(
         .map_err(error)
 }
 
+/// 把窗口尺寸和位置收进当前显示器的可用工作区。
+#[cfg(target_os = "windows")]
+fn clamp_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let work = monitor.work_area();
+    let size = window.outer_size()?;
+    let width = size.width.min(work.size.width);
+    let height = size.height.min(work.size.height);
+    if width < size.width || height < size.height {
+        window.set_size(tauri::PhysicalSize::new(width, height))?;
+    }
+    let position = window.outer_position()?;
+    let right = work.position.x + work.size.width as i32;
+    let bottom = work.position.y + work.size.height as i32;
+    let x = position
+        .x
+        .clamp(work.position.x, (right - width as i32).max(work.position.x));
+    let y = position.y.clamp(
+        work.position.y,
+        (bottom - height as i32).max(work.position.y),
+    );
+    if x != position.x || y != position.y {
+        window.set_position(tauri::PhysicalPosition::new(x, y))?;
+    }
+    Ok(())
+}
+
 /// Start the desktop application.
 ///
 /// # Errors
@@ -472,6 +501,9 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_decorations(false)?;
+                // 高 DPI 缩放下配置里的默认高度会超过显示器工作区，窗口底边藏到
+                // 任务栏后面，底部的分页条和状态栏就看不见了。
+                clamp_to_work_area(&window)?;
             }
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;

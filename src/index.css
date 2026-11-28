@@ -190,7 +190,8 @@
   cursor: default;
 }
 .app-shell {
-  height: 100dvh;
+  /* 跟随 html/body/#root 的 100%，不依赖视口单位。 */
+  height: 100%;
   min-height: 550px;
   display: flex;
   overflow: hidden;
@@ -9865,7 +9866,9 @@ body .host-search-dialog > .host-search-results {
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px 12px;
-  overflow: hidden;
+  /* 窗口变矮时优先让内部区域收缩；实在放不下就整体滚动，不能把底部直接裁掉。 */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .capture-config {
   display: flex;
@@ -10210,7 +10213,8 @@ body .host-search-dialog > .host-search-results {
 }
 .capture-list-wrap {
   flex: 1 1 0;
-  min-height: 120px;
+  /* 下限给得低一些，窗口变矮时先压列表，而不是把下方详情整体挤出可视区。 */
+  min-height: 96px;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -10314,7 +10318,9 @@ body .host-search-dialog > .host-search-results {
   font-size: 10px;
 }
 .capture-detail {
-  flex: 0 0 auto;
+  /* 可压缩：原来 0 0 auto 完全不让步，210px 的详情框会把面板底部顶出可视区。 */
+  flex: 0 1 auto;
+  min-height: 88px;
   max-height: 210px;
   display: flex;
   flex-direction: column;
@@ -10323,6 +10329,7 @@ body .host-search-dialog > .host-search-results {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
+  overflow: hidden;
 }
 .capture-detail__head {
   display: flex;
@@ -10349,6 +10356,9 @@ body .host-search-dialog > .host-search-results {
 .capture-detail__hex {
   margin: 0;
   padding: 6px 8px;
+  /* 详情框被压缩时由 Hex 区域自己滚动，不再把外层撑高。 */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 6px;

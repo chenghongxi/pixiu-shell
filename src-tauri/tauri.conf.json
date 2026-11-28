@@ -15,7 +15,7 @@
         "label": "main",
         "title": "Pixiu Shell",
         "width": 1360,
-        "height": 860,
+        "height": 780,
         "minWidth": 900,
         "minHeight": 600,
         "titleBarStyle": "Overlay",
