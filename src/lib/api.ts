@@ -290,6 +290,12 @@ export interface Preferences {
   aiModel: string;
   aiGateways: AiGateway[];
   activeAiGatewayId: string | null;
+  captureInterface: string;
+  capturePacketLimit: number;
+  captureDurationSecs: number;
+  captureSnaplen: number;
+  captureUseSudo: boolean;
+  captureDefaultFilter: string;
 }
 export const defaultPreferences: Preferences = {
   shortcuts: {},
@@ -312,6 +318,12 @@ export const defaultPreferences: Preferences = {
   aiModel: "",
   aiGateways: [],
   activeAiGatewayId: null,
+  captureInterface: "any",
+  capturePacketLimit: 200,
+  captureDurationSecs: 30,
+  captureSnaplen: 1500,
+  captureUseSudo: false,
+  captureDefaultFilter: "",
 };
 export interface FileItem {
   name: string;
@@ -363,6 +375,66 @@ export function hostMetrics(hostId: string, monitorId: string) {
 }
 export function stopHostMetrics(hostId: string, monitorId: string) {
   return command<void>("host_metrics_stop", { hostId, monitorId });
+}
+
+export interface CaptureOptions {
+  interfaceName: string;
+  filter: string;
+  packetLimit: number;
+  durationSecs: number;
+  snaplen: number;
+  useSudo: boolean;
+}
+export interface CapturedPacket {
+  index: number;
+  timestampMs: number;
+  relativeMs: number;
+  protocol: string;
+  src: string;
+  dst: string;
+  srcPort?: number | null;
+  dstPort?: number | null;
+  length: number;
+  capturedLength: number;
+  flags?: string | null;
+  info: string;
+  hexDump: string;
+}
+export type CaptureEvent =
+  | { type: "started"; interfaceName: string; command: string }
+  | { type: "packet"; packet: CapturedPacket }
+  | { type: "completed"; capturedCount: number; droppedNotice?: string | null }
+  | { type: "error"; message: string };
+
+export function hostCaptureInterfaces(hostId: string) {
+  return command<string[]>("host_capture_interfaces", { hostId });
+}
+export function hostCaptureStart(
+  hostId: string,
+  captureId: string,
+  options: CaptureOptions,
+  onEvent: (event: CaptureEvent) => void,
+) {
+  const channel = new Channel<CaptureEvent>();
+  channel.onmessage = onEvent;
+  return command<void>("host_capture_start", {
+    hostId,
+    captureId,
+    options,
+    channel,
+  });
+}
+export function hostCaptureStop(captureId: string) {
+  return command<void>("host_capture_stop", { captureId });
+}
+export function hostCaptureExport(captureId: string, suggestedName?: string) {
+  return command<{ cancelled: boolean; path?: string; count?: number }>(
+    "host_capture_export",
+    { captureId, suggestedName },
+  );
+}
+export function hostCaptureClear(captureId: string) {
+  return command<void>("host_capture_clear", { captureId });
 }
 export function directOptions(
   options: HostOptions,

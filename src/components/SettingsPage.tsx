@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Trash2,
   KeyRound,
+  PackageSearch,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -554,9 +555,112 @@ export function SettingsPage({
                     </Field>
                   </FieldGroup>
                 </div>
+              <div className="settings-section">
+                <h2>
+                  <PackageSearch />
+                  网络抓包默认配置
+                </h2>
+                <FieldGroup>
+                  <div className="settings-grid">
+                    <Field>
+                      <FieldLabel htmlFor="capture-interface">默认网卡</FieldLabel>
+                      <Input
+                        id="capture-interface"
+                        placeholder="any / eth0"
+                        value={draft.captureInterface ?? "any"}
+                        onChange={(event) =>
+                          update("captureInterface", event.target.value)
+                        }
+                      />
+                      <FieldDescription>
+                        新建抓包面板时预选的网络接口，默认 any。
+                      </FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="capture-default-filter">默认 BPF 过滤</FieldLabel>
+                      <Input
+                        id="capture-default-filter"
+                        placeholder="如 tcp port 443 and not port 22"
+                        value={draft.captureDefaultFilter ?? ""}
+                        onChange={(event) =>
+                          update("captureDefaultFilter", event.target.value)
+                        }
+                      />
+                      <FieldDescription>
+                        可选，支持标准 tcpdump BPF 语法。
+                      </FieldDescription>
+                    </Field>
+                  </div>
+                  <div className="settings-grid">
+                    <Field>
+                      <FieldLabel htmlFor="capture-packet-limit">默认最大抓包数</FieldLabel>
+                      <Input
+                        id="capture-packet-limit"
+                        type="number"
+                        min={10}
+                        max={5000}
+                        required
+                        value={draft.capturePacketLimit ?? 200}
+                        onChange={(event) =>
+                          update("capturePacketLimit", Number(event.target.value))
+                        }
+                      />
+                      <FieldDescription>范围 10–5000 个数据包。</FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="capture-duration-secs">默认超时时长（秒）</FieldLabel>
+                      <Input
+                        id="capture-duration-secs"
+                        type="number"
+                        min={5}
+                        max={300}
+                        required
+                        value={draft.captureDurationSecs ?? 30}
+                        onChange={(event) =>
+                          update("captureDurationSecs", Number(event.target.value))
+                        }
+                      />
+                      <FieldDescription>范围 5–300 秒，到期自动结束抓包。</FieldDescription>
+                    </Field>
+                  </div>
+                  <div className="settings-grid">
+                    <Field>
+                      <FieldLabel>默认截断长度 (Snaplen)</FieldLabel>
+                      <Choice
+                        label="默认截断长度"
+                        value={String(draft.captureSnaplen ?? 1500)}
+                        onChange={(value) =>
+                          update("captureSnaplen", Number(value))
+                        }
+                        options={[
+                          { value: "128", label: "128 字节（仅头部摘要）" },
+                          { value: "256", label: "256 字节" },
+                          { value: "1500", label: "1500 字节（标准 MTU）" },
+                          { value: "65535", label: "65535 字节（完整报文）" },
+                          { value: "0", label: "0（不限制长度）" },
+                        ]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel>权限提权方式</FieldLabel>
+                      <Choice
+                        label="权限提权方式"
+                        value={draft.captureUseSudo ? "sudo" : "direct"}
+                        onChange={(value) =>
+                          update("captureUseSudo", value === "sudo")
+                        }
+                        options={[
+                          { value: "direct", label: "直接执行 tcpdump（root 或已授权）" },
+                          { value: "sudo", label: "使用 sudo -n 免密执行" },
+                        ]}
+                      />
+                    </Field>
+                  </div>
+                </FieldGroup>
+              </div>
               <div className="settings-save settings-save-inset">
                   <span>
-                    保存本页全部设置：快捷命令、界面外观、终端偏好与 SSH 引擎；快捷键缩放只影响当前窗口。
+                    保存本页全部设置：快捷命令、界面外观、终端偏好、SSH 引擎与网络抓包默认配置；快捷键缩放只影响当前窗口。
                   </span>
                   <Button size="sm" disabled={saving}>
                     保存

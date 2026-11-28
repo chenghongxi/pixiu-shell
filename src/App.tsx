@@ -33,6 +33,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  PackageSearch,
   RefreshCw,
   Search,
   Server,
@@ -133,6 +134,7 @@ import { HostTree } from "@/components/HostTree";
 import { HostDetails } from "@/components/HostDetails";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
+import { PacketCapture } from "@/components/PacketCapture";
 import { resource, platformGroupPaths, type HostNode } from "@/lib/api";
 import { BatchCommand } from "@/components/BatchCommand";
 const ScriptManager = lazy(() =>
@@ -307,6 +309,7 @@ export default function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiResume, setAiResume] = useState<{ destination: string; item: AiConversation } | null>(null);
   const [monitorOpen, setMonitorOpen] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
   const terminalHandles = useRef(new Map<string, TerminalHandle>());
   const [fileTarget, setFileTarget] = useState<{
     target: Target;
@@ -1385,6 +1388,11 @@ export default function App() {
     view === "workspace" &&
     !!activeSession &&
     activeSession.target.mode !== "shell";
+  const capturePanelOpen =
+    captureOpen &&
+    view === "workspace" &&
+    !!activeSession &&
+    activeSession.target.mode !== "shell";
   const activeLayout =
     layouts.find((root) => paneIds(root).includes(active)) ??
     (activeSession ? { kind: "pane" as const, id: active } : null);
@@ -1679,6 +1687,21 @@ export default function App() {
                       onClick={() => setMonitorOpen((value) => !value)}
                     >
                       <MonitorIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label="网络抓包"
+                      title={
+                        activeSession
+                          ? "网络抓包"
+                          : "请先连接主机后再使用网络抓包"
+                      }
+                      disabled={!activeSession}
+                      data-active={capturePanelOpen}
+                      onClick={() => setCaptureOpen((value) => !value)}
+                    >
+                      <PackageSearch className="size-3.5" />
                     </Button>
                   </>
                 ) : null}
@@ -2905,6 +2928,7 @@ export default function App() {
                 hidden={
                   !aiOpen &&
                   !monitorPanelOpen &&
+                  !capturePanelOpen &&
                   !(fileTarget && !hostProfileOpen)
                 }
               >
@@ -2961,6 +2985,25 @@ export default function App() {
                       onClose={() => setMonitorOpen(false)}
                     />
                   ) : null}
+                </div>
+                <div className="ai-panels" hidden={!capturePanelOpen}>
+                  {sessions
+                    .filter((session) => session.target.mode !== "shell")
+                    .map((session) => (
+                      <PacketCapture
+                        key={session.id}
+                        host={session.host}
+                        target={session.target}
+                        visible={capturePanelOpen && active === session.id}
+                        preferences={preferences}
+                        onSaveDefaults={patchPreferences}
+                        onOpenSettings={() => settings("appearance")}
+                        getTerminal={() =>
+                          terminalHandles.current.get(session.id)
+                        }
+                        onClose={() => setCaptureOpen(false)}
+                      />
+                    ))}
                 </div>
                 {fileTarget && !hostProfileOpen ? (
                   <FileManager

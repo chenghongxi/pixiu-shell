@@ -1,5 +1,6 @@
 use crate::{
-    AppState, CommandResult, Target, error, files, monitor, platform, preferences, storage,
+    AppState, CommandResult, Target, capture, error, files, monitor, platform, preferences,
+    storage,
 };
 use anyhow::{Context, Result, ensure};
 use calamine::{Reader, open_workbook_auto};
@@ -1571,6 +1572,134 @@ pub(crate) async fn host_metrics_stop(
 ) -> CommandResult<()> {
     state.monitor_sessions.lock().await.remove(&(host_id, monitor_id));
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn host_capture_interfaces(
+    state: State<'_, AppState>,
+    host_id: Uuid,
+) -> CommandResult<Vec<String>> {
+    let database = state.database.to_path_buf();
+    let known = state.known_hosts.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+        let host = local_host(&database, host_id)?;
+        capture::probe_interfaces(&host, &known)
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn host_capture_start(
+    state: State<'_, AppState>,
+    host_id: Uuid,
+    capture_id: Uuid,
+    options: capture::CaptureOptions,
+    channel: Channel<capture::CaptureEvent>,
+) -> CommandResult<()> {
+    options.validate().map_err(error)?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut stops = state.capture_stops.lock().await;
+        if stops.contains_key(&capture_id) {
+            return Err("当前抓包任务正在运行".into());
+        }
+        stops.insert(capture_id, std::sync::Arc::clone(&stop));
+    }
+    state.capture_buffers.lock().await.remove(&capture_id);
+
+    let database = state.database.to_path_buf();
+    let known = state.known_hosts.to_path_buf();
+    let worker_result = tokio::task::spawn_blocking(move || -> Result<capture::CaptureOutcome> {
+        let host = local_host(&database, host_id)?;
+        Ok(capture::run_capture(&host, &known, &options, &stop, &channel))
+    })
+    .await;
+
+    state.capture_stops.lock().await.remove(&capture_id);
+    let outcome = worker_result.map_err(error)?.map_err(error)?;
+    if !outcome.raw_pcap.is_empty() {
+        let mut buffers = state.capture_buffers.lock().await;
+        if buffers.len() >= 8 {
+            buffers.clear();
+        }
+        buffers.insert(capture_id, outcome.raw_pcap);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn host_capture_stop(
+    state: State<'_, AppState>,
+    capture_id: Uuid,
+) -> CommandResult<()> {
+    if let Some(stop) = state.capture_stops.lock().await.get(&capture_id) {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn host_capture_clear(
+    state: State<'_, AppState>,
+    capture_id: Uuid,
+) -> CommandResult<()> {
+    state.capture_buffers.lock().await.remove(&capture_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn host_capture_export(
+    state: State<'_, AppState>,
+    capture_id: Uuid,
+    suggested_name: Option<String>,
+) -> CommandResult<Value> {
+    let bytes = state
+        .capture_buffers
+        .lock()
+        .await
+        .get(&capture_id)
+        .cloned()
+        .filter(|data| !data.is_empty())
+        .ok_or_else(|| "当前没有可导出的抓包数据，请先完成一次抓包".to_owned())?;
+    let raw_name = suggested_name
+        .unwrap_or_else(|| "capture.pcap".to_owned())
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect::<String>();
+    let trimmed = raw_name.trim_matches([' ', '.']);
+    let filename = if trimmed.is_empty() {
+        "capture.pcap".to_owned()
+    } else if trimmed.ends_with(".pcap") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.pcap")
+    };
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("导出抓包文件")
+            .set_file_name(filename)
+            .add_filter("PCAP 抓包文件", &["pcap"])
+            .save_file()
+    })
+    .await
+    .map_err(error)?;
+    let Some(destination) = picked else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    let path_display = destination.display().to_string();
+    tokio::task::spawn_blocking(move || files::write_download(&destination, &bytes))
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+    Ok(json!({ "cancelled": false, "path": path_display }))
 }
 
 #[tauri::command]

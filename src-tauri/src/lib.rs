@@ -4,6 +4,7 @@ mod ai;
 mod ai_history;
 mod askpass_bridge;
 mod auth_store;
+mod capture;
 mod command_history;
 mod commands;
 mod credentials;
@@ -53,6 +54,8 @@ struct AppState {
     transfer_cancels: Mutex<std::collections::HashMap<Uuid, Arc<AtomicBool>>>,
     // Monitoring polls a host every few seconds, so it keeps the SSH session alive.
     monitor_sessions: Mutex<std::collections::HashMap<(Uuid, Uuid), ssh2::Session>>,
+    capture_stops: Mutex<std::collections::HashMap<Uuid, Arc<AtomicBool>>>,
+    capture_buffers: Mutex<std::collections::HashMap<Uuid, Vec<u8>>>,
 }
 
 type CommandResult<T> = std::result::Result<T, String>;
@@ -497,6 +500,8 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 sessions,
                 transfer_cancels: Mutex::new(std::collections::HashMap::new()),
                 monitor_sessions: Mutex::new(std::collections::HashMap::new()),
+                capture_stops: Mutex::new(std::collections::HashMap::new()),
+                capture_buffers: Mutex::new(std::collections::HashMap::new()),
             });
             // Connections can ask the user to verify a fingerprint, and they
             // must be able to do it before the first window is even rendered.
@@ -570,6 +575,11 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 commands::file_close,
                 commands::host_metrics_probe,
                 commands::host_metrics_stop,
+                commands::host_capture_interfaces,
+                commands::host_capture_start,
+                commands::host_capture_stop,
+                commands::host_capture_clear,
+                commands::host_capture_export,
                 local_hosts,
                 save_host,
                 duplicate_host,

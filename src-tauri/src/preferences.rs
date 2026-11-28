@@ -55,6 +55,12 @@ pub(crate) struct Preferences {
     pub ai_gateways: Vec<AiGateway>,
     pub active_ai_gateway_id: Option<Uuid>,
     pub user_shortcuts: Vec<UserShortcut>,
+    pub capture_interface: String,
+    pub capture_packet_limit: u32,
+    pub capture_duration_secs: u32,
+    pub capture_snaplen: u32,
+    pub capture_use_sudo: bool,
+    pub capture_default_filter: String,
 }
 
 impl Default for Preferences {
@@ -80,6 +86,12 @@ impl Default for Preferences {
             ai_gateways: Vec::new(),
             active_ai_gateway_id: None,
             user_shortcuts: Vec::new(),
+            capture_interface: "any".into(),
+            capture_packet_limit: 200,
+            capture_duration_secs: 30,
+            capture_snaplen: 1500,
+            capture_use_sudo: false,
+            capture_default_filter: String::new(),
         }
     }
 }
@@ -239,6 +251,32 @@ impl Preferences {
                 "用户按键字符串无效"
             );
         }
+        let iface = self.capture_interface.trim();
+        ensure!(
+            !iface.is_empty()
+                && iface.len() <= 64
+                && iface
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c)),
+            "默认抓包网卡名称无效"
+        );
+        ensure!(
+            (10..=5000).contains(&self.capture_packet_limit),
+            "默认抓包上限应在 10–5000 之间"
+        );
+        ensure!(
+            (5..=300).contains(&self.capture_duration_secs),
+            "默认抓包时长应在 5–300 秒之间"
+        );
+        ensure!(
+            self.capture_snaplen == 0 || (64..=65535).contains(&self.capture_snaplen),
+            "默认抓包截断长度应为 0（完整）或 64–65535 字节"
+        );
+        ensure!(
+            self.capture_default_filter.chars().count() <= 512
+                && !self.capture_default_filter.chars().any(char::is_control),
+            "默认抓包过滤表达式无效"
+        );
         Ok(())
     }
 }
@@ -330,5 +368,29 @@ mod tests {
         let prefs: Preferences = serde_json::from_str(stored).unwrap();
         assert_eq!(prefs.window_opacity, 45);
         assert_eq!(prefs.font_size, Preferences::default().font_size);
+    }
+    #[test]
+    fn capture_preferences_validate_bounds() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.capture_interface, "any");
+        assert_eq!(prefs.capture_packet_limit, 200);
+        assert_eq!(prefs.capture_duration_secs, 30);
+        assert_eq!(prefs.capture_snaplen, 1500);
+        assert!(!prefs.capture_use_sudo);
+        assert!(prefs.validate().is_ok());
+
+        prefs.capture_interface = "eth0; rm -rf /".into();
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_interface = "eth0.100".into();
+        prefs.capture_packet_limit = 5;
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_packet_limit = 500;
+        prefs.capture_snaplen = 32;
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_snaplen = 0;
+        assert!(prefs.validate().is_ok());
     }
 }
