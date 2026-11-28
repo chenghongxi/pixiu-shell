@@ -1826,10 +1826,18 @@
   overflow: hidden;
   padding: 0;
 }
+/* 下划线型（variant="line"）标签页：激活态的蓝色横线只覆盖文字宽度，
+   不铺满整个标签。inset 必须等于该组标签的左右 padding，所以在每组标签上
+   用 --tab-underline-inset 声明一次，别在 ::after 里各写 left/right。 */
+[data-slot="tabs-list"][data-variant="line"] [data-slot="tabs-trigger"]::after {
+  left: var(--tab-underline-inset, 8px);
+  right: var(--tab-underline-inset, 8px);
+}
 .host-profile-tabs {
   gap: 0;
 }
 .host-profile-tabs > [data-slot="tabs-list"] {
+  --tab-underline-inset: 18px;
   width: 100%;
   height: auto;
   justify-content: flex-start;
@@ -2449,6 +2457,12 @@
   height: 15px;
   color: var(--muted-foreground);
 }
+/* 运维平台：标题与表单之间一条分割线，与 SSH 密钥 / AI 管理保持同一观感。 */
+.settings-page[data-settings-tab="platform"] .settings-section > h2 {
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
 .identity-manager {
   width: 100%;
   max-width: none;
@@ -2488,15 +2502,10 @@
   display: flex;
   gap: 12px;
   align-items: center;
-  min-height: 72px;
-  padding: 11px 8px;
+  /* 行高按两行内容（名称 + 指纹/地址）收紧，72px 太空。 */
+  min-height: 56px;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--border);
-}
-.identity-list__row > svg {
-  width: 16px;
-  height: 16px;
-  color: var(--primary);
-  flex: 0 0 auto;
 }
 .identity-list__detail {
   display: grid;
@@ -2559,6 +2568,7 @@
 }
 .ai-management__toolbar > [data-slot="tabs-list"],
 .shortcut-page__toolbar > [data-slot="tabs-list"] {
+  --tab-underline-inset: 12px;
   display: flex;
   flex-direction: row !important;
   align-items: stretch;
@@ -2596,24 +2606,18 @@
   content: "";
   position: absolute;
   top: auto;
-  right: 0;
-  left: 0;
   bottom: -1px;
   width: auto;
   height: 2px;
   border-radius: 2px 2px 0 0;
   background: var(--primary);
 }
-.ai-management__toolbar > [data-slot="tabs-list"] [data-slot="tabs-trigger"]::after,
-.shortcut-page__toolbar > [data-slot="tabs-list"] [data-slot="tabs-trigger"]::after {
-  right: 12px;
-  left: 12px;
-}
 .ai-management > .identity-manager__heading {
   align-items: center;
   margin-bottom: 0;
-  padding: 0;
-  border-bottom: 0;
+  padding: 0 0 12px;
+  /* 标题与下方标签页之间加一条分割线（与 SSH 密钥列表上沿的线一致）。 */
+  border-bottom: 1px solid var(--border);
 }
 .shortcut-page__toolbar-actions {
   display: flex;
@@ -2638,7 +2642,7 @@
   border-top: 0;
 }
 .ai-management .identity-list__row {
-  min-height: 76px;
+  min-height: 58px;
   margin-left: -12px;
   padding-right: 0;
   padding-left: 12px;
@@ -8446,6 +8450,9 @@ body .host-search-dialog > .host-search-results {
 .shortcut-page > .identity-manager__heading {
   display: block;
   margin-bottom: 0;
+  padding-bottom: 12px;
+  /* 与 AI 管理一致：标题和下方标签页之间一条分割线。 */
+  border-bottom: 1px solid var(--border);
 }
 .shortcut-page {
   display: flex;
@@ -8785,6 +8792,10 @@ body .host-search-dialog > .host-search-results {
 .monitor-panel--embedded .monitor-overview {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  /* TabsContent 自带 flex-1，网格会撑满面板高度；默认 align-content: stretch 会把
+     富余高度平摊给每一行，汇总卡片和图表卡片被拉高，值下面留出一大片空白。
+     行高按内容走，富余空间留在面板底部。 */
+  align-content: start;
 }
 .monitor-panel--embedded .monitor-overview[hidden] {
   display: none;
@@ -8811,19 +8822,32 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-tabs__list {
   width: 100%;
-  height: 38px !important;
+  /* 高度由 trigger 撑开，和主机详情的「概览/连接/认证…」标签页保持一致。 */
+  height: auto !important;
   flex: none;
   justify-content: flex-start;
-  padding: 0 12px !important;
+  padding: 0 !important;
+  --tab-underline-inset: 18px;
   border-bottom: 1px solid var(--border);
 }
 .monitor-tabs__list [data-slot="tabs-trigger"] {
+  height: 40px;
   flex: none;
-  min-width: 56px;
-  font-size: 12px;
+  padding: 0 18px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.monitor-tabs__list [data-slot="tabs-trigger"][data-state="active"] {
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: none;
+  background: transparent;
 }
 .monitor-tabs__list [data-slot="tabs-trigger"]::after {
-  bottom: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
   background: var(--primary);
 }
 .monitor-body {
@@ -8964,19 +8988,23 @@ body .host-search-dialog > .host-search-results {
 .monitor-metric {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
+  /* 内边距与标签/数值间距对齐 pixiu-ui 的 .cd-metric（padding 12px、value margin-top 7px），
+     让文字离卡片上沿更远一些，同时保留标签与数值之间的呼吸。 */
+  gap: 7px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
 }
 .monitor-metric span,
 .monitor-metric small {
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 1.2;
   color: var(--muted-foreground);
 }
 .monitor-metric strong {
   font-size: 13px;
+  line-height: 1.25;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }

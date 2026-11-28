@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, KeyRound, LockKeyhole, Pencil } from "lucide-react";
+import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, LockKeyhole, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -247,7 +247,6 @@ export function IdentityManager() {
       <div className="identity-list">
         {pagedIdentities.map((identity) => (
           <div className="identity-list__row" key={identity.id}>
-            <KeyRound aria-hidden="true" />
             <div className="identity-list__detail">
               <strong>{identity.name}</strong>
               <span>
