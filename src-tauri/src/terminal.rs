@@ -1,8 +1,6 @@
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use futures_util::{SinkExt, StreamExt};
+use anyhow::{Context, Result, anyhow, ensure};
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     io::{ErrorKind, Read, Write},
@@ -14,8 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{Message, http::Request};
 use uuid::Uuid;
 
 use crate::ssh;
@@ -25,21 +21,7 @@ use crate::storage::LocalHost;
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub(crate) enum Event {
     Output(Vec<u8>),
-    Rdp(String),
     Status(String),
-    #[serde(rename = "command_guard")]
-    CommandGuard {
-        blocked: bool,
-        action: String,
-        #[serde(rename = "riskLevel")]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        risk_level: Option<String>,
-        #[serde(rename = "matchedRule")]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        matched_rule: Option<String>,
-        message: String,
-        command: String,
-    },
     Error(String),
     Closed,
 }
@@ -47,15 +29,8 @@ pub(crate) enum Event {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Input {
-    Input {
-        data: String,
-        #[serde(default)]
-        command: Option<String>,
-    },
-    Resize {
-        cols: u16,
-        rows: u16,
-    },
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
 }
 
 struct LocalSession {
@@ -97,7 +72,6 @@ impl LocalSession {
 enum Session {
     Local(LocalSession),
     Ssh(SshSession),
-    Platform(mpsc::Sender<Message>),
 }
 
 /// Commands the UI thread forwards to the dedicated SSH session thread.
@@ -130,7 +104,6 @@ impl SshSession {
 
 struct SessionEntry {
     is_system_shell: bool,
-    platform_host: Option<Uuid>,
     transport: Session,
 }
 #[derive(Default)]
@@ -165,15 +138,6 @@ pub(crate) fn system_shell() -> (std::path::PathBuf, &'static str) {
 }
 
 impl Sessions {
-    pub fn platform_host(&self, id: Uuid) -> Result<Uuid> {
-        self.entries
-            .lock()
-            .map_err(|_| anyhow!("终端状态锁不可用"))?
-            .get(&id)
-            .and_then(|entry| entry.platform_host)
-            .context("AI 仅支持已连接的平台 SSH 会话")
-    }
-
     pub fn is_local_ssh(&self, id: Uuid) -> Result<bool> {
         let entries = self
             .entries
@@ -201,25 +165,9 @@ impl Sessions {
                 })?,
                 // The ssh2 session thread performs its own teardown and emits Closed.
                 Session::Ssh(session) => session.stop(),
-                Session::Platform(_) => {}
             }
         }
         entries.remove(&id);
-        // Dropping the last sender stops the WebSocket worker.
-        Ok(())
-    }
-
-    pub fn close_platform(&self) -> Result<()> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| anyhow!("终端状态锁不可用"))?;
-        for value in entries.values() {
-            if let Session::Ssh(session) = &value.transport {
-                session.stop();
-            }
-        }
-        entries.retain(|_, value| matches!(value.transport, Session::Local(_)));
         Ok(())
     }
 
@@ -239,7 +187,6 @@ impl Sessions {
                     }
                 }
                 Session::Ssh(session) => session.stop(),
-                Session::Platform(_) => {}
             }
         }
         match failure {
@@ -255,7 +202,7 @@ impl Sessions {
             .map_err(|_| anyhow!("终端状态锁不可用"))?;
         let entry = entries.get_mut(&id).context("终端已断开")?;
         match input {
-            Input::Input { data, command } => {
+            Input::Input { data, .. } => {
                 ensure!(data.len() <= 65536, "单次输入不能超过 64 KiB");
                 match &mut entry.transport {
                     Session::Local(local) => {
@@ -263,13 +210,6 @@ impl Sessions {
                         local.writer.flush()?;
                     }
                     Session::Ssh(ssh) => ssh.send(SshCommand::Input(data.into_bytes()))?,
-                    Session::Platform(sender) => sender
-                        .try_send(Message::Text(
-                            json!({"type":"input","data":data,"command":command})
-                                .to_string()
-                                .into(),
-                        ))
-                        .context("终端输入队列已满或连接已关闭")?,
                 }
             }
             Input::Resize { cols, rows } => {
@@ -277,31 +217,8 @@ impl Sessions {
                 match &mut entry.transport {
                     Session::Local(local) => local.master.resize(size)?,
                     Session::Ssh(ssh) => ssh.send(SshCommand::Resize(size.cols, size.rows))?,
-                    Session::Platform(sender) => sender
-                        .try_send(Message::Text(
-                            json!({"type":"resize","cols":size.cols,"rows":size.rows})
-                                .to_string()
-                                .into(),
-                        ))
-                        .context("终端调整队列已满或连接已关闭")?,
                 }
             }
-        }
-        Ok(())
-    }
-
-    pub fn send_rdp(&self, id: Uuid, data: String) -> Result<()> {
-        ensure!(data.len() <= 65536, "单次 RDP 输入不能超过 64 KiB");
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| anyhow!("终端状态锁不可用"))?;
-        let entry = entries.get_mut(&id).context("终端已断开")?;
-        match &mut entry.transport {
-            Session::Platform(sender) => sender
-                .try_send(Message::Text(data.into()))
-                .context("RDP 输入队列已满或连接已关闭")?,
-            Session::Local(_) | Session::Ssh(_) => bail!("当前会话不是 RDP"),
         }
         Ok(())
     }
@@ -354,7 +271,6 @@ impl Sessions {
                 id,
                 SessionEntry {
                     is_system_shell: false,
-                    platform_host: None,
                     transport: Session::Ssh(SshSession {
                         commands,
                         closed: Arc::clone(&closed),
@@ -578,7 +494,6 @@ impl Sessions {
             id,
             SessionEntry {
                 is_system_shell,
-                platform_host: None,
                 transport: Session::Local(local),
             },
         );
@@ -647,91 +562,6 @@ impl Sessions {
         });
         Ok(())
     }
-
-    pub async fn open_platform(
-        self: &Arc<Self>,
-        id: Uuid,
-        host_id: Uuid,
-        request: Request<()>,
-        channel: Channel<Event>,
-        dimensions: (u16, u16),
-        is_rdp: bool,
-    ) -> Result<()> {
-        let (mut socket, _) = tokio::time::timeout(
-            Duration::from_secs(60),
-            tokio_tungstenite::connect_async(request),
-        )
-        .await
-        .context("平台连接超时")?
-        .map_err(|_| anyhow!("平台 SSH 通道建立失败，请检查权限及网络"))?;
-        let size = size(dimensions.0, dimensions.1);
-        if !is_rdp {
-            socket
-                .send(Message::Text(
-                    json!({"type":"connect","cols":size.cols,"rows":size.rows})
-                        .to_string()
-                        .into(),
-                ))
-                .await?;
-        }
-        let (sender, mut receiver) = mpsc::channel(128);
-        self.entries
-            .lock()
-            .map_err(|_| anyhow!("终端状态锁不可用"))?
-            .insert(
-                id,
-                SessionEntry {
-                    is_system_shell: false,
-                    platform_host: None,
-                    transport: Session::Platform(sender),
-                },
-            );
-        let sessions = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
-            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let result: Result<()> = async {
-                loop {
-                    tokio::select! {
-                        _ = heartbeat.tick() => tokio::time::timeout(Duration::from_secs(15), socket.send(Message::Ping(Vec::new().into()))).await??,
-                        message = receiver.recv() => match message {
-                            Some(message) => tokio::time::timeout(Duration::from_secs(15), socket.send(message)).await??,
-                            None => break,
-                        },
-                        message = socket.next() => match message {
-                            Some(Ok(Message::Text(text))) => {
-                                if is_rdp {
-                                    channel.send(Event::Rdp(text.to_string()))?;
-                                    continue;
-                                }
-                                let event = parse_frame(text.as_str());
-                                if matches!(&event, Event::Status(message) if message == "ssh session connected")
-                                    && let Ok(mut entries) = sessions.entries.lock()
-                                    && let Some(entry) = entries.get_mut(&id)
-                                { entry.platform_host = Some(host_id); }
-                                channel.send(event)?;
-                            },
-                            Some(Ok(Message::Binary(bytes))) => channel.send(Event::Output(bytes.to_vec()))?,
-                            Some(Ok(Message::Ping(bytes))) => socket.send(Message::Pong(bytes)).await?,
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Err(_)) => return Err(anyhow!("平台 SSH 通道中断")),
-                            _ => {},
-                        }
-                    }
-                }
-                Ok(())
-            }.await;
-            if let Err(error) = result {
-                let _ = channel.send(Event::Error(error.to_string()));
-            }
-            let _ = tokio::time::timeout(Duration::from_secs(2), socket.close(None)).await;
-            if let Err(error) = sessions.close(id) {
-                let _ = channel.send(Event::Error(error.to_string()));
-            }
-            let _ = channel.send(Event::Closed);
-        });
-        Ok(())
-    }
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -741,40 +571,6 @@ fn size(cols: u16, rows: u16) -> PtySize {
         pixel_width: 0,
         pixel_height: 0,
     }
-}
-
-fn parse_frame(text: &str) -> Event {
-    if let Ok(frame) = serde_json::from_str::<Value>(text) {
-        let message = frame["message"]
-            .as_str()
-            .or_else(|| frame["data"].as_str())
-            .unwrap_or("");
-        match frame["type"].as_str() {
-            Some("output") => {
-                return Event::Output(frame["data"].as_str().unwrap_or("").as_bytes().to_vec());
-            }
-            Some("error") => return Event::Error(message.to_owned()),
-            Some("status") => return Event::Status(message.to_owned()),
-            Some("command_guard") => {
-                return Event::CommandGuard {
-                    blocked: frame["blocked"].as_bool().unwrap_or(true),
-                    action: frame["action"].as_str().unwrap_or("检查").to_string(),
-                    risk_level: frame["riskLevel"]
-                        .as_str()
-                        .or_else(|| frame["risk_level"].as_str())
-                        .map(ToString::to_string),
-                    matched_rule: frame["matchedRule"]
-                        .as_str()
-                        .or_else(|| frame["matched_rule"].as_str())
-                        .map(ToString::to_string),
-                    message: message.to_string(),
-                    command: frame["command"].as_str().unwrap_or("").to_string(),
-                };
-            }
-            _ => {}
-        }
-    }
-    Event::Output(text.as_bytes().to_vec())
 }
 
 #[cfg(test)]
@@ -923,7 +719,6 @@ mod tests {
                 id,
                 Input::Input {
                     data: command.into(),
-                    command: None,
                 },
             )?;
             let until = Instant::now() + Duration::from_secs(8);
@@ -946,53 +741,6 @@ mod tests {
         })();
         sessions.close(id)?;
         result
-    }
-    #[test]
-    fn ai_rejects_unknown_and_unconfirmed_platform_sessions() -> Result<()> {
-        let sessions = Sessions::default();
-        let id = Uuid::new_v4();
-        assert!(sessions.platform_host(id).is_err());
-        let (sender, _receiver) = mpsc::channel(1);
-        sessions
-            .entries
-            .lock()
-            .map_err(|_| anyhow!("lock"))?
-            .insert(
-                id,
-                SessionEntry {
-                    is_system_shell: false,
-                    platform_host: None,
-                    transport: Session::Platform(sender),
-                },
-            );
-        assert!(sessions.platform_host(id).is_err());
-        let host = Uuid::new_v4();
-        sessions
-            .entries
-            .lock()
-            .map_err(|_| anyhow!("lock"))?
-            .get_mut(&id)
-            .context("session")?
-            .platform_host = Some(host);
-        assert_eq!(sessions.platform_host(id)?, host);
-        sessions.close(id)?;
-        assert!(sessions.platform_host(id).is_err());
-        Ok(())
-    }
-    #[test]
-    fn decodes_platform_frames_without_losing_unicode() {
-        match parse_frame(r#"{"type":"output","data":"你好\r\n"}"#) {
-            Event::Output(bytes) => assert_eq!(bytes, "你好\r\n".as_bytes()),
-            other => panic!("unexpected {other:?}"),
-        }
-        assert!(matches!(
-            parse_frame(r#"{"type":"error","message":"禁止访问"}"#),
-            Event::Error(_)
-        ));
-        assert!(matches!(
-            parse_frame(r#"{"type":"command_guard","action":"block","message":"命令已阻断"}"#),
-            Event::CommandGuard { .. }
-        ));
     }
     #[test]
     #[ignore = "requires tests/ssh_fixture.py and PIXIU_SHELL_SSH_FIXTURE"]
@@ -1086,7 +834,6 @@ mod tests {
                 id,
                 Input::Input {
                     data: "pixiu-shell-input-test\r".into(),
-                    command: None,
                 },
             )?;
             let mut tunnel = TcpStream::connect(("127.0.0.1", forwarded))?;

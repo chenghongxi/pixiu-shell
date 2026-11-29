@@ -174,11 +174,7 @@ export function HostSearch({
                   </small>
                 </span>
                 <em>
-                  {entry.kind === "session"
-                    ? "切换终端"
-                    : entry.host.mode === "platform"
-                      ? "平台主机"
-                      : "离线主机"}
+                  {entry.kind === "session" ? "切换终端" : "离线主机"}
                 </em>
                 <ArrowUpRight />
               </button>

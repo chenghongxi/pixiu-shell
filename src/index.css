@@ -2457,12 +2457,6 @@
   height: 15px;
   color: var(--muted-foreground);
 }
-/* 运维平台：标题与表单之间一条分割线，与 SSH 密钥 / AI 管理保持同一观感。 */
-.settings-page[data-settings-tab="platform"] .settings-section > h2 {
-  padding-bottom: 12px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-}
 .identity-manager {
   width: 100%;
   max-width: none;
@@ -3951,76 +3945,6 @@ body,
   position: absolute;
   inset: 8px 8px 6px 12px;
   overflow: hidden;
-}
-.terminal-host .rdp-display {
-  /* Guacamole canvases use z-index:-1. Contain them above this background. */
-  isolation: isolate;
-  background: #101010;
-  cursor: default;
-}
-.terminal-command-approval {
-  position: relative;
-  z-index: 2;
-  flex: 0 0 auto;
-  margin: 0 18px 8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 9px 11px;
-  border: 1px solid rgb(245 158 11 / 45%);
-  border-radius: 6px;
-  background: rgb(24 24 24 / 94%);
-  box-shadow: 0 12px 28px rgb(0 0 0 / 32%);
-  backdrop-filter: blur(10px);
-}
-.terminal-command-approval__copy {
-  display: grid;
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: 3px;
-}
-.terminal-command-approval__title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #fbbf24;
-  font-size: 11px;
-}
-.terminal-command-approval__state {
-  color: #cbd5e1;
-  font-size: 10px;
-}
-.terminal-command-approval__command {
-  display: block;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  color: #f8fafc;
-  font-family: Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.terminal-command-approval__hint {
-  color: #94a3b8;
-  font-size: 10px;
-  line-height: 1.4;
-}
-.terminal-command-approval__actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
-}
-@media (max-width: 720px) {
-  .terminal-command-approval {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .terminal-command-approval__actions {
-    justify-content: flex-end;
-  }
 }
 .status-bar {
   position: relative;
@@ -10118,29 +10042,6 @@ body .host-search-dialog > .host-search-results {
 .capture-actions [data-slot="button"] svg {
   width: 13px;
   height: 13px;
-}
-.capture-platform-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
-}
-.capture-platform-box p {
-  margin: 0;
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.capture-platform-box pre {
-  margin: 0;
-  padding: 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
-  white-space: pre-wrap;
-  word-break: break-all;
 }
 .capture-alert {
   flex: none;

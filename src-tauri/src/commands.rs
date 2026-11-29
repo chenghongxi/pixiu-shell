@@ -1,7 +1,4 @@
-use crate::{
-    AppState, CommandResult, Target, capture, error, files, monitor, platform, preferences,
-    storage,
-};
+use crate::{AppState, CommandResult, Target, capture, error, files, monitor, preferences, storage};
 use anyhow::{Context, Result, ensure};
 use calamine::{Reader, open_workbook_auto};
 use rust_xlsxwriter::{Format, Workbook};
@@ -11,7 +8,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
-use tauri::{Manager, State, ipc::Channel};
+use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -31,29 +28,13 @@ pub(crate) async fn preferences_save(
     preferences: preferences::Preferences,
 ) -> CommandResult<()> {
     preferences.validate().map_err(error)?;
-    let mut client = state.platform.lock().await;
     let path = state.database.to_path_buf();
-    let address = preferences.platform_address.to_string();
-    let changed = tokio::task::spawn_blocking(move || -> Result<bool> {
-        let mut db = storage::open(&path)?;
-        let changed = preferences::load(&db)?.platform_address != preferences.platform_address;
-        preferences::save(&mut db, &preferences)?;
-        Ok(changed)
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        preferences::save(&mut storage::open(&path)?, &preferences)
     })
     .await
     .map_err(error)?
-    .map_err(error)?;
-    if changed {
-        state.ai.cancel_all();
-        state.sessions.close_platform().map_err(error)?;
-        client.forget_auth().await.map_err(error)?;
-        if address.is_empty() {
-            client.clear();
-        } else {
-            client.configure(platform::normalize_base(&address).map_err(error)?);
-        }
-    }
-    Ok(())
+    .map_err(error)
 }
 
 #[tauri::command]
@@ -89,26 +70,8 @@ pub(crate) async fn workspace_restore(state: State<'_, AppState>) -> CommandResu
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     state.ai.cancel_all();
     state.sessions.close_all().map_err(error)?;
-    if state.screen_lock.status().locked {
-        return Ok(Value::Null);
-    }
-    let database = state.database.to_path_buf();
-    let mode = tokio::task::spawn_blocking(move || -> Result<String> {
-        Ok(preferences::load(&storage::open(&database)?)?.mode)
-    })
-    .await
-    .map_err(error)?
-    .map_err(error)?;
-    if mode == "local" {
-        return Ok(Value::Null);
-    }
-    state
-        .platform
-        .lock()
-        .await
-        .restore_identity()
-        .await
-        .map_err(error)
+    // 只剩本地主机：重新加载页面后没有需要恢复的远程身份。
+    Ok(Value::Null)
 }
 #[tauri::command]
 pub(crate) async fn groups_list(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
@@ -820,100 +783,11 @@ fn reveal_in_file_manager(path: &Path) -> Result<()> {
     command.spawn().context("无法打开系统文件管理器")?;
     Ok(())
 }
-#[tauri::command]
-pub(crate) async fn dingtalk_open(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> CommandResult<Value> {
-    close_dingtalk_windows(&app, None).map_err(error)?;
-    let qr = state
-        .platform
-        .lock()
-        .await
-        .execute(platform::Request::Qrcode)
-        .await
-        .map_err(error)?;
-    let url = state.dingtalk.begin(&qr).map_err(error)?;
-    let id =
-        uuid::Uuid::parse_str(qr["qrcodeId"].as_str().ok_or("二维码 ID 无效")?).map_err(error)?;
-    let flow = std::sync::Arc::clone(&state.dingtalk);
-    let window = tauri::WebviewWindowBuilder::new(
-        &app,
-        format!("dingtalk-login-{id}"),
-        tauri::WebviewUrl::External(url),
-    )
-    .title("Pixiu Shell · 钉钉扫码登录")
-    .inner_size(520.0, 680.0)
-    .center()
-    .on_navigation(move |url| flow.navigate(id, url))
-    .build()
-    .map_err(error)?;
-    let flow = std::sync::Arc::clone(&state.dingtalk);
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            flow.closed(id);
-        }
-    });
-    Ok(qr)
-}
-#[tauri::command]
-pub(crate) async fn dingtalk_close(
-    app: tauri::AppHandle,
-    id: Option<uuid::Uuid>,
-) -> CommandResult<()> {
-    close_dingtalk_windows(&app, id).map_err(error)
-}
-fn close_dingtalk_windows(app: &tauri::AppHandle, id: Option<uuid::Uuid>) -> Result<()> {
-    let exact = id.map(|id| format!("dingtalk-login-{id}"));
-    for (label, window) in app.webview_windows() {
-        if exact.as_ref().map_or_else(
-            || label.starts_with("dingtalk-login"),
-            |expected| &label == expected,
-        ) {
-            window.close()?;
-        }
-    }
-    Ok(())
-}
-#[tauri::command]
-pub(crate) async fn dingtalk_status(
-    state: State<'_, AppState>,
-    id: uuid::Uuid,
-) -> CommandResult<Value> {
-    if let Some(status) = state.dingtalk.status(id).map_err(error)? {
-        return Ok(status);
-    }
-    // Retain polling for authorizations completed outside the native popup.
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        state
-            .platform
-            .lock()
-            .await
-            .execute(platform::Request::QrcodeStatus { id })
-            .await
-    })
-    .await;
-    if let Some(status) = state.dingtalk.status(id).map_err(error)? {
-        return Ok(status);
-    }
-    result
-        .map_err(|_| "查询扫码状态超时，请检查网络".to_string())?
-        .map_err(error)
-}
 fn local_host(database: &std::path::Path, id: uuid::Uuid) -> Result<storage::LocalHost> {
     storage::list(&storage::open(database)?)?
         .into_iter()
         .find(|host| host.id == Some(id))
         .context("本地主机不存在")
-}
-async fn envelope(response: reqwest::Response) -> Result<Value> {
-    let mut body: Value = response.json().await?;
-    ensure!(
-        body["code"] == 200,
-        "{}",
-        body["msg"].as_str().unwrap_or("平台文件操作失败")
-    );
-    Ok(body["data"].take())
 }
 #[tauri::command]
 pub(crate) async fn file_list(
@@ -934,22 +808,6 @@ pub(crate) async fn file_list(
             })
             .await
             .map_err(error)?
-            .map_err(error)
-        }
-        Target::Platform {
-            id,
-            account_id,
-            access_path_id,
-            ..
-        } => {
-            let mut platform = state.platform.lock().await;
-            envelope(
-                platform
-                    .file_request(id, account_id, access_path_id, "list", &path, None)
-                    .await
-                    .map_err(error)?,
-            )
-            .await
             .map_err(error)
         }
     }
@@ -989,49 +847,6 @@ pub(crate) async fn file_upload(
             })
             .await
             .map_err(error)?
-            .map_err(error)?;
-        }
-        Target::Platform {
-            id,
-            account_id,
-            access_path_id,
-            ..
-        } => {
-            let confirmation = format!("上传到 {remote}？平台接口可能覆盖同名文件。");
-            let confirmed = tokio::task::spawn_blocking(move || {
-                rfd::MessageDialog::new()
-                    .set_title("确认上传")
-                    .set_description(confirmation)
-                    .set_buttons(rfd::MessageButtons::YesNo)
-                    .show()
-                    == rfd::MessageDialogResult::Yes
-            })
-            .await
-            .map_err(error)?;
-            if !confirmed {
-                return Ok(json!({"cancelled":true}));
-            }
-            let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-                Ok(std::fs::read(source)?)
-            })
-            .await
-            .map_err(error)?
-            .map_err(error)?;
-            let mut platform = state.platform.lock().await;
-            envelope(
-                platform
-                    .file_request(
-                        id,
-                        account_id,
-                        access_path_id,
-                        "upload",
-                        &remote,
-                        Some(bytes),
-                    )
-                    .await
-                    .map_err(error)?,
-            )
-            .await
             .map_err(error)?;
         }
     }
@@ -1080,23 +895,6 @@ pub(crate) async fn file_download(
             .await
             .map_err(error)?
             .map_err(error)?
-        }
-        Target::Platform {
-            id,
-            account_id,
-            access_path_id,
-            ..
-        } => {
-            let mut platform = state.platform.lock().await;
-            let mut response = platform
-                .file_request(id, account_id, access_path_id, "download", &path, None)
-                .await
-                .map_err(error)?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(error)? {
-                bytes.extend_from_slice(&chunk);
-            }
-            bytes
         }
     };
     tokio::task::spawn_blocking(move || files::write_download(&destination, &bytes))
@@ -1249,23 +1047,6 @@ pub(crate) async fn file_delete(
             .map_err(error)?
             .map_err(error)
         }
-        Target::Platform {
-            id,
-            account_id,
-            access_path_id,
-            ..
-        } => {
-            let mut platform = state.platform.lock().await;
-            envelope(
-                platform
-                    .file_request(id, account_id, access_path_id, "delete", &path, None)
-                    .await
-                    .map_err(error)?,
-            )
-            .await
-            .map_err(error)?;
-            Ok(())
-        }
     }
 }
 
@@ -1388,7 +1169,6 @@ pub(crate) async fn file_home(
             let path = with_local_sftp(&state, target, files::home).await?;
             Ok(json!({ "displayPath": files::display_path(&path), "path": path }))
         }
-        Target::Platform { .. } => Ok(json!("/")),
         Target::Shell => Err("本机 Shell 请使用系统文件管理器".into()),
     }
 }
@@ -1397,7 +1177,6 @@ fn local_sftp_target(target: &Target) -> CommandResult<uuid::Uuid> {
     match target {
         Target::Local { id } => Ok(*id),
         Target::Shell => Err("本机 Shell 请使用系统文件管理器".into()),
-        Target::Platform { .. } => Err("平台主机暂不支持该文件操作".into()),
     }
 }
 
@@ -1700,17 +1479,6 @@ pub(crate) async fn host_capture_export(
         .map_err(error)?
         .map_err(error)?;
     Ok(json!({ "cancelled": false, "path": path_display }))
-}
-
-#[tauri::command]
-pub(crate) async fn platform_restore(state: State<'_, AppState>) -> CommandResult<Value> {
-    state
-        .platform
-        .lock()
-        .await
-        .restore_identity()
-        .await
-        .map_err(error)
 }
 
 #[cfg(test)]

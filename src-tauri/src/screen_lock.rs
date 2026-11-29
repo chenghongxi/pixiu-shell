@@ -74,7 +74,6 @@ impl ScreenLock {
                     | "workspace_restore"
                     | "ai_cancel"
                     | "terminal_close"
-                    | "dingtalk_close"
                     | "system_shell_info"
             )
     }
@@ -214,7 +213,6 @@ mod tests {
         for command in [
             "terminal_open",
             "terminal_input",
-            "platform_request",
             "local_hosts",
             "save_host",
             "lock_configure",

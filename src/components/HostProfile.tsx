@@ -13,9 +13,8 @@ export type HostProfileTab =
 const EMPTY = "-";
 
 function authLabel(host: Host) {
-  if (!host.local) return "平台凭据";
-  if (host.local.identityFile) return "私钥";
-  if (host.local.hasPassword) return "已保存密码";
+  if (host.local?.identityFile) return "私钥";
+  if (host.local?.hasPassword) return "已保存密码";
   return "交互 / SSH Agent";
 }
 
@@ -27,12 +26,11 @@ function proxyLabel(host: Host) {
 
 function tunnelSummary(host: Host) {
   const tunnels = host.local?.tunnels ?? [];
-  if (!host.local) return "平台管理";
   return tunnels.length ? `${tunnels.length} 条` : EMPTY;
 }
 
 function connectionString(host: Host) {
-  const address = host.address || "平台解析";
+  const address = host.address || EMPTY;
   return host.local?.username
     ? `${host.local.username}@${address}:${host.port}`
     : `${address}:${host.port}`;
@@ -127,7 +125,6 @@ export function HostProfile({
   host,
   visible,
   editing,
-  connecting,
   tab,
   fileSession,
   onTabChange,
@@ -142,7 +139,6 @@ export function HostProfile({
   host: Host;
   visible: boolean;
   editing: boolean;
-  connecting: boolean;
   tab: HostProfileTab;
   fileSession: { target: Target; name: string } | null;
   onTabChange: (tab: HostProfileTab) => void;
@@ -155,15 +151,15 @@ export function HostProfile({
   extra?: ReactNode;
 }) {
   const conn = connectionString(host);
-  const username = host.local?.username || "平台授权账号";
-  const address = host.address || "平台解析";
+  const username = host.local?.username || "未配置";
+  const address = host.address || EMPTY;
   const group = host.group || "未分组";
   const note = host.local?.note?.trim() || "";
   const identityFile = host.local?.identityFile?.trim() || "";
   const proxy = host.local?.proxy;
   const tunnels = host.local?.tunnels ?? [];
   const proxyText = proxyLabel(host) || "直连";
-  const sourceText = host.mode === "local" ? "本地主机" : "平台主机";
+  const sourceText = "本地主机";
   const [osResult, setOsResult] = useState<{ target: string; os: string | null }>();
   const osTarget = JSON.stringify([host.id, host.address, host.port, host.local?.username]);
   useEffect(() => {
@@ -218,14 +214,12 @@ export function HostProfile({
   }, [visible, tab, host.mode, host.address, host.port, keyTarget]);
 
   const currentKeys = keyResult?.target === keyTarget ? keyResult : undefined;
-  const hostKey = host.mode !== "local"
-    ? "连接权限和操作审计由平台管理"
-    : !desktop
-      ? "请在桌面应用中查看"
-      : currentKeys?.error
-        ? "无法读取已保存的主机密钥"
-        : !currentKeys
-          ? "正在读取"
+  const hostKey = !desktop
+    ? "请在桌面应用中查看"
+    : currentKeys?.error
+      ? "无法读取已保存的主机密钥"
+      : !currentKeys
+        ? "正在读取"
           : currentKeys.keys?.length
             ? undefined
             : "未保存主机密钥";
@@ -265,7 +259,6 @@ export function HostProfile({
                 className="host-primary-action"
                 variant="outline"
                 size="sm"
-                disabled={connecting}
                 onClick={onConnect}
               >
                 连接
@@ -290,7 +283,7 @@ export function HostProfile({
             <Metric label="认证" value={authLabel(host)} />
             <Metric label="分组" value={group} />
             <Metric label="端口" value={String(host.port)} />
-            <Metric label="代理" value={host.local ? proxyText : "平台管理"} />
+            <Metric label="代理" value={proxyText} />
             <Metric label="隧道" value={tunnelSummary(host)} />
           </div>
         )}
@@ -520,7 +513,7 @@ export function HostProfile({
                   cells={[
                     {
                       label: "访问方式",
-                      value: "由平台授权和审计，本地不保存代理或隧道",
+                      value: "未配置代理或隧道",
                       wide: true,
                     },
                   ]}

@@ -48,7 +48,6 @@ import {
   Search,
   ChevronUp,
   ChevronDown,
-  Maximize2,
   CornerDownLeft,
   History,
   Zap,
@@ -58,13 +57,9 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 
 import {
-  cancelCommandApproval,
   command,
-  createCommandApproval,
   errorMessage,
-  getCommandApproval,
   openTerminal,
-  type CommandApproval,
   type Target,
   type Preferences,
 } from "@/lib/api";
@@ -76,9 +71,6 @@ import {
 } from "@/lib/terminal-ai";
 import { terminalThemes } from "@/lib/themes";
 import { shortcutMatches } from "@/lib/shortcuts";
-import Guacamole, { type Client as GuacamoleClient } from "guacamole-common-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { desktop } from "@/lib/api";
 
 const terminalSearchDecorations = {
   "pixiu-shell": {
@@ -139,15 +131,6 @@ const terminalSearchDecorations = {
   },
 } as const;
 
-function rdpErrorMessage(value: string): string {
-  if (
-    /guacd.*(?:127\.0\.0\.1|localhost).*4822|Connection refused/i.test(value)
-  ) {
-    return "平台 RDP 网关不可用：运维平台服务端仍指向本机 127.0.0.1:4822。请在远程 ops-gateway 配置 RDP_GUACD_HOST（或使用 config-pro.toml 的 guacd 服务名）；Pixiu Shell 不需要本地 guacd。";
-  }
-  return value || "RDP 连接失败";
-}
-
 export function TerminalPane({
   target,
   address,
@@ -175,7 +158,6 @@ export function TerminalPane({
   onClose?: () => void;
   dragHandleProps?: ButtonHTMLAttributes<HTMLButtonElement>;
 }) {
-  const isRdp = target.mode === "platform" && target.protocol === "rdp";
   const isWindowsShell =
     target.mode === "shell" && /Win/i.test(navigator.platform);
   const container = useRef<HTMLDivElement>(null);
@@ -192,9 +174,6 @@ export function TerminalPane({
   const commandTitleRevision = useRef(0);
   const commandTitleActive = useRef(false);
   const activeRef = useRef(active);
-  const rdpClient = useRef<GuacamoleClient | null>(null);
-  const rdpDisplay = useRef<HTMLElement | null>(null);
-  const rdpInputHandlers = useRef<Array<() => void>>([]);
   const commandCapture = useRef<{
     text: string;
     decoder: TextDecoder;
@@ -223,19 +202,15 @@ export function TerminalPane({
       hostAddress: target.mode === "shell" ? "本机" : address,
     };
   }, [target, hostName, baseTitle, address]);
-  const recordCommand = useCallback(
-    (commandText: string) => {
-      if (isRdp) return;
-      const meta = historyMetaRef.current;
-      void recordCommandHistory({
-        scope: meta.scope,
-        hostName: meta.hostName,
-        hostAddress: meta.hostAddress,
-        command: commandText,
-      }).catch(() => {});
-    },
-    [isRdp],
-  );
+  const recordCommand = useCallback((commandText: string) => {
+    const meta = historyMetaRef.current;
+    void recordCommandHistory({
+      scope: meta.scope,
+      hostName: meta.hostName,
+      hostAddress: meta.hostAddress,
+      command: commandText,
+    }).catch(() => {});
+  }, []);
   const transferBusy = useRef(false);
   const [transferPath, setTransferPath] = useState<{
     direction: "upload" | "download";
@@ -298,18 +273,6 @@ export function TerminalPane({
   useEffect(() => {
     searchOpenRef.current = searchOpen;
   }, [searchOpen]);
-  const [commandApprovalBusy, setCommandApprovalBusy] = useState(false);
-  const [pendingCommandApproval, setPendingCommandApproval] = useState<{
-    command: string;
-    message: string;
-    riskLevel?: string;
-    approval?: CommandApproval;
-    remainingSeconds?: number;
-  } | null>(null);
-  const pendingApprovalRef = useRef(false);
-  useEffect(() => {
-    pendingApprovalRef.current = Boolean(pendingCommandApproval);
-  }, [pendingCommandApproval]);
   const historyEntriesRef = useRef<CommandHistoryEntry[]>([]);
   const suggestionsRef = useRef<CommandSuggestion[]>([]);
   const activeSuggestionRef = useRef(0);
@@ -340,11 +303,9 @@ export function TerminalPane({
     const instance = terminal.current;
     if (
       !instance ||
-      isRdp ||
       !activeRef.current ||
       statusRef.current !== "connected" ||
       searchOpenRef.current ||
-      pendingApprovalRef.current ||
       commandCapture.current
     ) {
       clearSuggestions();
@@ -464,7 +425,7 @@ export function TerminalPane({
             placement: "above",
           },
     );
-  }, [clearSuggestions, isRdp, isWindowsShell, target.mode]);
+  }, [clearSuggestions, isWindowsShell, target.mode]);
   const syncSuggestionsRef = useRef(syncSuggestions);
   useEffect(() => {
     syncSuggestionsRef.current = syncSuggestions;
@@ -503,7 +464,6 @@ export function TerminalPane({
         input: {
           type: "input",
           data: payload,
-          ...(execute ? { command: suggestion.command } : {}),
         },
       }).catch((error) => {
         toast.error(errorMessage(error), { id: "terminal-input" });
@@ -517,7 +477,6 @@ export function TerminalPane({
     acceptSuggestionRef.current = acceptSuggestion;
   }, [acceptSuggestion]);
   const loadHistoryCache = useCallback(async () => {
-    if (isRdp) return;
     try {
       const [scopeEntries, globalEntries] = await Promise.all([
         listCommandHistory(historyMetaRef.current.scope, undefined, 300),
@@ -528,9 +487,9 @@ export function TerminalPane({
     } catch {
       // Ignore transient storage errors for inline suggestions.
     }
-  }, [isRdp]);
+  }, []);
   useEffect(() => {
-    if (isRdp || status !== "connected") return;
+    if (status !== "connected") return;
     void loadHistoryCache();
     const onHistoryChanged = () => {
       void loadHistoryCache();
@@ -539,42 +498,7 @@ export function TerminalPane({
     return () => {
       window.removeEventListener(COMMAND_HISTORY_CHANGED_EVENT, onHistoryChanged);
     };
-  }, [isRdp, status, loadHistoryCache]);
-  const commandApprovalTimer = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
-  const commandApprovalCountdownTimer = useRef<ReturnType<
-    typeof setInterval
-  > | null>(null);
-  const [rdpFullscreen, setRdpFullscreen] = useState(false);
-  const rdpCleanup = useCallback(() => {
-    rdpInputHandlers.current.splice(0).forEach((dispose) => dispose());
-    rdpClient.current?.disconnect();
-    rdpClient.current = null;
-    rdpDisplay.current?.remove();
-    rdpDisplay.current = null;
-    setRdpFullscreen(false);
-  }, []);
-  const toggleRdpFullscreen = useCallback(async () => {
-    const element = container.current;
-    if (!element) return;
-    try {
-      if (desktop) {
-        const window = getCurrentWindow();
-        const next = !(await window.isFullscreen());
-        await window.setFullscreen(next);
-        setRdpFullscreen(next);
-      } else if (typeof element.requestFullscreen === "function") {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else await element.requestFullscreen();
-      } else {
-        toast.info("当前窗口不支持网页全屏，请使用 Command/Ctrl + Enter");
-      }
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  }, []);
-
+  }, [status, loadHistoryCache]);
   useImperativeHandle(ref, () => ({
     focus() {
       terminal.current?.focus();
@@ -785,201 +709,6 @@ export function TerminalPane({
   }));
   useEffect(() => {
     if (!container.current) return;
-    if (isRdp) {
-      let disposed = false;
-      let closed = false;
-      let clientReady = false;
-      let displayConnected = false;
-      let lastSize = "";
-      const displaySize = () => ({
-        width: Math.max(640, container.current?.clientWidth ?? 1280),
-        height: Math.max(480, container.current?.clientHeight ?? 720),
-      });
-      const fitDisplay = () => {
-        const surface = container.current;
-        const remote = rdpClient.current?.getDisplay();
-        if (
-          !surface?.clientWidth ||
-          !surface.clientHeight ||
-          !remote?.getWidth() ||
-          !remote.getHeight()
-        )
-          return;
-        remote.scale(
-          Math.min(
-            surface.clientWidth / remote.getWidth(),
-            surface.clientHeight / remote.getHeight(),
-          ),
-        );
-      };
-      const resizeDisplay = () => {
-        fitDisplay();
-        if (
-          !displayConnected ||
-          !container.current?.clientWidth ||
-          !container.current.clientHeight
-        )
-          return;
-        const next = displaySize();
-        const key = `${next.width}x${next.height}`;
-        if (key === lastSize) return;
-        lastSize = key;
-        rdpClient.current?.sendSize(next.width, next.height);
-      };
-      const resizeObserver = new ResizeObserver(resizeDisplay);
-      resizeObserver.observe(container.current);
-      const onFullscreenChange = () =>
-        setRdpFullscreen(document.fullscreenElement === container.current);
-      document.addEventListener("fullscreenchange", onFullscreenChange);
-      const tunnel = new Guacamole.Tunnel();
-      const parser = new Guacamole.Parser();
-      const pendingMessages: string[] = [];
-      let writes: Promise<unknown> = Promise.resolve();
-      const sendMessage = (message: string) => {
-        if (disposed || closed) return;
-        if (id.current && clientReady) {
-          const sessionId = id.current;
-          writes = writes
-            .then(() =>
-              disposed || closed
-                ? undefined
-                : command("rdp_input", { id: sessionId, data: message }),
-            )
-            .catch((error) => {
-              if (!disposed) {
-                setStatus("error");
-                toast.error(errorMessage(error));
-              }
-            });
-        } else pendingMessages.push(message);
-      };
-      tunnel.connect = () => {
-        // Authentication and the guacd handshake stay on the platform. This
-        // client only receives display instructions and acknowledges them.
-        tunnel.setState(0);
-      };
-      tunnel.disconnect = () => {
-        closed = true;
-        displayConnected = false;
-        const current = id.current;
-        id.current = null;
-        if (current)
-          void command("terminal_close", { id: current }).catch((error) => {
-            if (!disposed) toast.error(errorMessage(error));
-          });
-      };
-      tunnel.sendMessage = (...elements: unknown[]) => {
-        if (!elements.length) return;
-        const message = `${elements
-          .map((element) => {
-            const value = String(element);
-            return `${value.length}.${value}`;
-          })
-          .join(",")};`;
-        sendMessage(message);
-      };
-      parser.oninstruction = (opcode, args) => {
-        // Like WebSocketTunnel, open on the first complete instruction. Empty
-        // opcodes carry tunnel metadata, not display instructions.
-        if (!clientReady) {
-          clientReady = true;
-          tunnel.setState(1);
-          if (id.current) pendingMessages.splice(0).forEach(sendMessage);
-        }
-        if (opcode !== "") tunnel.oninstruction?.(opcode, args);
-      };
-      const client = new Guacamole.Client(tunnel);
-      rdpClient.current = client;
-      const display = client.getDisplay().getElement() as HTMLElement;
-      display.classList.add("rdp-display");
-      display.tabIndex = 0;
-      client.getDisplay().onresize = fitDisplay;
-      rdpDisplay.current = display;
-      container.current.replaceChildren(display);
-      const keyboard = new Guacamole.Keyboard(display);
-      keyboard.onkeydown = (keysym: number) => {
-        client.sendKeyEvent(1, keysym);
-        return false;
-      };
-      keyboard.onkeyup = (keysym: number) => {
-        client.sendKeyEvent(0, keysym);
-        return false;
-      };
-      const mouse = new Guacamole.Mouse(display);
-      mouse.onmousedown =
-        mouse.onmouseup =
-        mouse.onmousemove =
-          (state) => client.sendMouseState(state, true);
-      const focusDisplay = () => display.focus();
-      display.addEventListener("mousedown", focusDisplay);
-      rdpInputHandlers.current.push(() => {
-        display.removeEventListener("mousedown", focusDisplay);
-        client.getDisplay().onresize = null;
-        keyboard.onkeydown = null;
-        keyboard.onkeyup = null;
-        mouse.onmousedown = null;
-        mouse.onmouseup = null;
-        mouse.onmousemove = null;
-      });
-      const size = displaySize();
-      client.onstatechange = (state: number) => {
-        if (disposed) return;
-        if (state === 3) {
-          setStatus("connected");
-          displayConnected = true;
-          resizeDisplay();
-        }
-      };
-      client.onerror = (error: { message?: string }) => {
-        if (!disposed) {
-          setStatus("error");
-          toast.error(rdpErrorMessage(error.message || "RDP 连接失败"));
-        }
-      };
-      // Start the Guacamole client before opening the native relay. The
-      // gateway may deliver the UUID frame before terminal_open resolves.
-      client.connect(`width=${size.width}&height=${size.height}&dpi=96`);
-      queueMicrotask(() => {
-        if (disposed) return;
-        const opening = openTerminal(target, 1, 1, (event) => {
-          if (disposed) return;
-          if (event.type === "rdp") {
-            parser.receive(event.data);
-          } else if (event.type === "error") {
-            setStatus("error");
-            toast.error(rdpErrorMessage(event.data));
-          } else if (event.type === "closed") {
-            closed = true;
-            displayConnected = false;
-            id.current = null;
-            client.disconnect();
-            setStatus((current) => (current === "error" ? current : "closed"));
-          }
-        });
-        void opening
-          .then((sessionId) => {
-            if (disposed || closed) {
-              void command("terminal_close", { id: sessionId }).catch(() => {});
-              return;
-            }
-            id.current = sessionId;
-            if (clientReady) pendingMessages.splice(0).forEach(sendMessage);
-          })
-          .catch((error) => {
-            if (!disposed) {
-              setStatus("error");
-              toast.error(errorMessage(error));
-            }
-          });
-      });
-      return () => {
-        disposed = true;
-        resizeObserver.disconnect();
-        document.removeEventListener("fullscreenchange", onFullscreenChange);
-        rdpCleanup();
-        id.current = null;
-      };
-    }
     let disposed = false;
     let closed = false;
     inputBuffer.current = "";
@@ -1260,25 +989,6 @@ export function TerminalPane({
           id.current = null;
           setStatus("closed");
           instance.writeln("\r\n\x1b[90m连接已关闭。\x1b[0m");
-        } else if (event.type === "command_guard") {
-          const guard = event.data;
-          const color = guard.blocked ? "\x1b[31m" : "\x1b[33m";
-          instance.writeln(
-            `${color}[guard] ${guard.message}${guard.command ? ` · ${guard.command}` : ""}\x1b[0m`,
-          );
-          if (
-            guard.blocked &&
-            guard.action === "require_approval" &&
-            guard.command
-          ) {
-            openCommandApproval({
-              command: guard.command,
-              message: guard.message,
-              riskLevel: guard.riskLevel,
-            });
-          }
-          if (commandCapture.current && guard.blocked)
-            commandCapture.current.failure = guard.message;
         } else if (
           event.type === "status" &&
           !event.data.includes("connected")
@@ -1287,11 +997,7 @@ export function TerminalPane({
           // buffer would push five grey lines above the login banner.
           setStage(event.data);
         } else {
-          if (
-            commandCapture.current &&
-            (event.type === "error" ||
-              /命令策略 · (?:block|require_approval) ·/.test(event.data))
-          )
+          if (commandCapture.current && event.type === "error")
             commandCapture.current.failure = event.data;
           // Connection lifecycle messages are already line-oriented. Do not
           // prepend another CRLF: xterm would render an empty row between each
@@ -1313,7 +1019,7 @@ export function TerminalPane({
             return;
           }
           id.current = sessionId;
-          if (target.mode !== "platform") setStatus("connected");
+          setStatus("connected");
           if (activeRef.current) instance.focus();
         })
         .catch((error) => {
@@ -1344,7 +1050,7 @@ export function TerminalPane({
       fit.current = null;
       searchAddon.current = null;
     };
-  }, [target, generation, performTransfer, isRdp, rdpCleanup, baseTitle, recordCommand, clearSuggestions]);
+  }, [target, generation, performTransfer, baseTitle, recordCommand, clearSuggestions]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -1383,186 +1089,6 @@ export function TerminalPane({
         : searchAddon.current?.findNext(value, options);
     if (found === false) setSearchResult({ index: -1, count: 0 });
   }
-
-  const clearCommandApprovalTimer = useCallback(() => {
-    if (commandApprovalTimer.current) {
-      clearInterval(commandApprovalTimer.current);
-      commandApprovalTimer.current = null;
-    }
-    if (commandApprovalCountdownTimer.current) {
-      clearInterval(commandApprovalCountdownTimer.current);
-      commandApprovalCountdownTimer.current = null;
-    }
-  }, []);
-
-  const startCommandApprovalCountdown = useCallback(
-    (expiresAt: string) => {
-      if (commandApprovalCountdownTimer.current)
-        clearInterval(commandApprovalCountdownTimer.current);
-      const update = () => {
-        const remaining = Math.max(
-          0,
-          Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000),
-        );
-        setPendingCommandApproval((current) =>
-          current
-            ? {
-                ...current,
-                remainingSeconds: remaining,
-                approval:
-                  remaining === 0 && current.approval?.status === "pending"
-                    ? { ...current.approval, status: "expired" }
-                    : current.approval,
-              }
-            : current,
-        );
-        if (remaining === 0) clearCommandApprovalTimer();
-      };
-      commandApprovalCountdownTimer.current = setInterval(update, 1000);
-      update();
-    },
-    [clearCommandApprovalTimer],
-  );
-
-  function formatCommandApprovalCountdown(seconds?: number) {
-    if (seconds === undefined) return "提交后等待 5 分钟";
-    const safe = Math.max(0, seconds);
-    return `审批剩余 ${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
-  }
-
-  const openCommandApproval = useCallback(
-    (guard: { command: string; message: string; riskLevel?: string }) => {
-      setPendingCommandApproval(guard);
-    },
-    [],
-  );
-
-  const submitCommandApproval = useCallback(
-    async (decision: "submit" | "ignore") => {
-      if (
-        !pendingCommandApproval ||
-        commandApprovalBusy ||
-        target.mode !== "platform"
-      )
-        return;
-      setCommandApprovalBusy(true);
-      try {
-        const approval = await createCommandApproval({
-          hostId: target.id,
-          accountId: target.accountId,
-          accessPathId: target.accessPathId,
-          command: pendingCommandApproval.command,
-          decision,
-          clientKind: "pixiu-shell",
-        });
-        setPendingCommandApproval((current) =>
-          current ? { ...current, approval } : current,
-        );
-        if (decision === "ignore") {
-          toast.info("已忽略本次命令审批申请");
-          setPendingCommandApproval(null);
-          return;
-        }
-        clearCommandApprovalTimer();
-        const startedAt = Date.now();
-        commandApprovalTimer.current = setInterval(async () => {
-          if (Date.now() - startedAt >= 5 * 60 * 1000) {
-            clearCommandApprovalTimer();
-            toast.error("审批等待已超过 5 分钟，本次申请已失效");
-            return;
-          }
-          try {
-            const current = await getCommandApproval(approval.id);
-            setPendingCommandApproval((value) =>
-              value
-                ? {
-                    ...value,
-                    approval:
-                      value.approval?.status === "cancelled"
-                        ? value.approval
-                        : current,
-                    remainingSeconds:
-                      value.approval?.status === "cancelled"
-                        ? 0
-                        : current.status === "pending"
-                          ? Math.max(
-                              0,
-                              Math.ceil(
-                                (new Date(current.expiresAt).getTime() -
-                                  Date.now()) /
-                                  1000,
-                              ),
-                            )
-                          : 0,
-                  }
-                : value,
-            );
-            if (current.status !== "pending") {
-              clearCommandApprovalTimer();
-              if (current.status === "approved")
-                toast.success("管理员已通过命令审批");
-            }
-          } catch {
-            // Retry transient platform failures until the fixed five-minute deadline.
-          }
-        }, 2000);
-        startCommandApprovalCountdown(approval.expiresAt);
-      } catch (error) {
-        toast.error(errorMessage(error));
-      } finally {
-        setCommandApprovalBusy(false);
-      }
-    },
-    [
-      clearCommandApprovalTimer,
-      commandApprovalBusy,
-      pendingCommandApproval,
-      startCommandApprovalCountdown,
-      target,
-    ],
-  );
-
-  const executeApprovedCommand = useCallback(async () => {
-    const pending = pendingCommandApproval;
-    const sessionId = id.current;
-    if (!pending || pending.approval?.status !== "approved" || !sessionId)
-      return;
-    try {
-      await command("terminal_input", {
-        id: sessionId,
-        input: { type: "input", data: `${pending.command}\r` },
-      });
-      recordCommand(pending.command);
-      setPendingCommandApproval(null);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  }, [pendingCommandApproval, recordCommand]);
-
-  const cancelPendingCommandApproval = useCallback(async () => {
-    const pending = pendingCommandApproval;
-    if (
-      !pending?.approval ||
-      pending.approval.status !== "pending" ||
-      commandApprovalBusy
-    )
-      return;
-    setCommandApprovalBusy(true);
-    try {
-      const approval = await cancelCommandApproval(pending.approval.id);
-      clearCommandApprovalTimer();
-      setPendingCommandApproval((current) =>
-        current ? { ...current, approval, remainingSeconds: 0 } : current,
-      );
-      toast.info("已取消本次命令审批申请");
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setCommandApprovalBusy(false);
-    }
-  }, [clearCommandApprovalTimer, commandApprovalBusy, pendingCommandApproval]);
-
-  useEffect(() => clearCommandApprovalTimer, [clearCommandApprovalTimer]);
 
   useEffect(() => {
     if (terminal.current) {
@@ -1607,10 +1133,8 @@ export function TerminalPane({
   }
   const showSuggestions =
     active &&
-    !isRdp &&
     status === "connected" &&
     !searchOpen &&
-    !pendingCommandApproval &&
     suggestions.length > 0 &&
     suggestionPosition !== null;
   useEffect(() => {
@@ -1636,9 +1160,7 @@ export function TerminalPane({
     status === "connected"
       ? target.mode === "shell"
         ? "本机 Shell"
-        : target.mode === "local"
-          ? "SSH 进程已启动"
-          : "已连接"
+        : "SSH 进程已启动"
       : status === "connecting"
         ? stage || "连接中"
         : status === "error"
@@ -1736,7 +1258,7 @@ export function TerminalPane({
           </Button>
         </div>
       ) : null}
-      {title || isRdp ? (
+      {title ? (
         <div
           className="terminal-meta"
           title="10 分钟无终端输入后自动断开；心跳和终端输出不延长空闲时间"
@@ -1780,17 +1302,6 @@ export function TerminalPane({
           ) : (
             <span className="terminal-address">本机</span>
           )}
-          {isRdp ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={rdpFullscreen ? "退出 RDP 全屏" : "RDP 全屏"}
-              title={rdpFullscreen ? "退出全屏" : "全屏"}
-              onClick={() => void toggleRdpFullscreen()}
-            >
-              <Maximize2 />
-            </Button>
-          ) : null}
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
@@ -1857,107 +1368,10 @@ export function TerminalPane({
           </Button>
         </DialogContent>
       </Dialog>
-      {pendingCommandApproval ? (
-        <div
-          className="terminal-command-approval"
-          role="status"
-          aria-live="polite"
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <div className="terminal-command-approval__copy">
-            <div className="terminal-command-approval__title">
-              <strong>命令已暂停，等待审批决定</strong>
-              {pendingCommandApproval.approval ? (
-                <span className="terminal-command-approval__state">
-                  {pendingCommandApproval.approval.status === "pending"
-                    ? "等待管理员处理"
-                    : pendingCommandApproval.approval.status === "approved"
-                      ? "审批通过"
-                      : pendingCommandApproval.approval.status === "expired"
-                        ? "已过期"
-                        : pendingCommandApproval.approval.status === "cancelled"
-                          ? "已取消"
-                          : "已拒绝"}
-                </span>
-              ) : null}
-            </div>
-            <code
-              className="terminal-command-approval__command"
-              title={pendingCommandApproval.command}
-            >
-              {pendingCommandApproval.command}
-            </code>
-            <span className="terminal-command-approval__hint">
-              {pendingCommandApproval.approval?.status === "pending"
-                ? formatCommandApprovalCountdown(
-                    pendingCommandApproval.remainingSeconds,
-                  )
-                : pendingCommandApproval.approval?.status === "approved"
-                  ? `管理员已通过，可执行至 ${new Date(pendingCommandApproval.approval.approvedUntil || "").toLocaleTimeString()}`
-                  : pendingCommandApproval.approval?.status === "expired"
-                    ? "审批已过期，等待时间超过 5 分钟"
-                    : pendingCommandApproval.approval?.status === "cancelled"
-                      ? "审批已取消，当前命令未执行"
-                      : pendingCommandApproval.message}
-            </span>
-          </div>
-          <div className="terminal-command-approval__actions">
-            {!pendingCommandApproval.approval ? (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={commandApprovalBusy}
-                  onClick={() => void submitCommandApproval("ignore")}
-                >
-                  忽略
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={commandApprovalBusy}
-                  onClick={() => void submitCommandApproval("submit")}
-                >
-                  {commandApprovalBusy ? "提交中" : "确认提交审批"}
-                </Button>
-              </>
-            ) : pendingCommandApproval.approval.status === "approved" ? (
-              <Button size="sm" onClick={() => void executeApprovedCommand()}>
-                执行命令
-              </Button>
-            ) : pendingCommandApproval.approval.status === "pending" ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={commandApprovalBusy}
-                onClick={() => void cancelPendingCommandApproval()}
-              >
-                取消审批
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  clearCommandApprovalTimer();
-                  setPendingCommandApproval(null);
-                }}
-              >
-                关闭
-              </Button>
-            )}
-          </div>
-        </div>
-      ) : null}
       <div
         ref={surfaceRef}
         className="terminal-surface"
-        aria-label={
-          isRdp
-            ? "Windows RDP 终端"
-            : target.mode === "shell"
-              ? "本机终端"
-              : "SSH 终端"
-        }
+        aria-label={target.mode === "shell" ? "本机终端" : "SSH 终端"}
         onPointerDown={() => {
           if (!searchOpen) return;
           requestAnimationFrame(() => terminal.current?.focus());

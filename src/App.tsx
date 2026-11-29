@@ -16,7 +16,6 @@ import {
 } from "react";
 import {
   LockKeyhole,
-  FileCode2,
   ListChecks,
   Copy,
   Columns2,
@@ -44,7 +43,6 @@ import {
   TerminalSquare,
   Trash2,
   X,
-  ArrowUpRight,
   ArrowRightLeft,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -78,7 +76,6 @@ import { ObjectStorageFolderIcon } from "@/components/ObjectStorageFolderIcon";
 import { AssistantIcon, MonitorIcon } from "@/components/MonitorIcon";
 import { HostEditor } from "@/components/HostEditor";
 import { Choice } from "@/components/Choice";
-import { PlatformLogin } from "@/components/PlatformLogin";
 import { SettingsPage } from "@/components/SettingsPage";
 import { listAiHistory, type AiConversation } from "@/lib/ai-history";
 import { BatchImportDialog } from "@/components/BatchImportDialog";
@@ -86,21 +83,14 @@ import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { FileManager } from "@/components/FileManager";
 import {
   command,
-  onPlatformAuthExpired,
   desktop,
   defaultPreferences,
-  directOptions,
   errorMessage,
   fromLocal,
-  fromPlatform,
-  platform,
   type Host,
-  type HostOptions,
   type LocalHost,
-  type Mode,
   type Preferences,
   type Target,
-  type User,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -131,17 +121,10 @@ import {
 } from "@/lib/pane-layout";
 import { usePaneDrag, type PaneDrop } from "@/hooks/use-pane-drag";
 import { HostTree } from "@/components/HostTree";
-import { HostDetails } from "@/components/HostDetails";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
 import { PacketCapture } from "@/components/PacketCapture";
-import { resource, platformGroupPaths, type HostNode } from "@/lib/api";
 import { BatchCommand } from "@/components/BatchCommand";
-const ScriptManager = lazy(() =>
-  import("@/components/ScriptManager").then((module) => ({
-    default: module.ScriptManager,
-  })),
-);
 interface Session {
   fontSize?: number;
   label?: string;
@@ -225,17 +208,13 @@ export default function App() {
         : "bash",
   );
   const [ready, setReady] = useState(!desktop);
-  const [mode, setMode] = useState<Mode>(preferences.mode);
   const [view, setView] = useState<"workspace" | "settings" | "scripts">(
     "workspace",
   );
   const [settingsTab, setSettingsTab] = useState("appearance");
-  const [resourceCreateRequest, setResourceCreateRequest] = useState(0);
-  const [user, setUser] = useState<User | null>(null);
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
   const [hostCreateOpen, setHostCreateOpen] = useState(false);
-  const [platformHosts, setPlatformHosts] = useState<Host[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [resourceGroupFilter, setResourceGroupFilter] = useState<string | null>(
     null,
@@ -287,9 +266,8 @@ export default function App() {
   const sessionBarRef = useRef<HTMLDivElement>(null);
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
   const [keyword, setKeyword] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading] = useState(false);
   const [error, setError] = useState("");
-  const [loginOpen, setLoginOpen] = useState(false);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [layouts, setLayouts] = useState<PaneLayout[]>([]);
   const [maximizedLayoutPaneId, setMaximizedPaneId] = useState<string | null>(
@@ -304,7 +282,6 @@ export default function App() {
   const paneContainer = useRef<HTMLDivElement>(null);
   const splitNumber = useRef(1);
   const [active, setActive] = useState("home");
-  const [scriptsVisited, setScriptsVisited] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiResume, setAiResume] = useState<{ destination: string; item: AiConversation } | null>(null);
@@ -318,17 +295,7 @@ export default function App() {
   } | null>(null);
   const [hostProfileTab, setHostProfileTab] =
     useState<HostProfileTab>("overview");
-  const [connecting, setConnecting] = useState(false);
-  const [connection, setConnection] = useState<{
-    host: Host;
-    options: HostOptions;
-    purpose: "terminal" | "files";
-  } | null>(null);
-  const [accountId, setAccountId] = useState("default");
-  const [pathId, setPathId] = useState("default");
   const search = useRef<HTMLInputElement>(null);
-  const requestId = useRef(0);
-  const connectId = useRef(0);
   const preferenceQueue = useRef<Promise<void>>(Promise.resolve());
   const prefsRef = useRef(preferences);
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("dark");
@@ -371,25 +338,6 @@ export default function App() {
       preferences.windowOpacity ?? 100,
     );
   }, [preferences.windowOpacity]);
-  useEffect(
-    () =>
-      onPlatformAuthExpired(() => {
-        // Invalidate requests already in flight before clearing their cached data.
-        requestId.current++;
-        connectId.current++;
-        setUser(null);
-        setPlatformHosts([]);
-        setLoading(false);
-        setConnecting(false);
-        setConnection(null);
-        setAiOpen(false);
-        setFileTarget((current) =>
-          current?.target.mode === "platform" ? null : current,
-        );
-        setError("平台登录已失效，请重新登录");
-      }),
-    [],
-  );
   useEffect(() => {
     if (!desktop) return;
     let cancelled = false;
@@ -398,19 +346,17 @@ export default function App() {
       if (cancelled) return;
       void Promise.all([
         command<Preferences>("preferences_load"),
-        command<User | null>("workspace_restore").catch((error) => {
+        command("workspace_restore").catch((error) => {
           if (!cancelled) setError(errorMessage(error));
           return null;
         }),
         command<LockStatus>("lock_status"),
         command<{ name: string }>("system_shell_info"),
       ])
-        .then(([preferences, user, lock, shell]) => {
+        .then(([preferences, , lock, shell]) => {
           if (cancelled) return;
           prefsRef.current = preferences;
           setPreferences(preferences);
-          setMode(preferences.mode);
-          setUser(user);
           if (lock) setLockStatus(lock);
           if (shell?.name) setSystemShell(shell.name);
           localStorage.setItem(cacheKey, JSON.stringify(preferences));
@@ -652,55 +598,6 @@ export default function App() {
     // oxlint-disable-next-line react/set-state-in-effect
     if (ready && !lockStatus.locked) void refreshLocal();
   }, [ready, refreshLocal, lockStatus.locked]);
-  const refreshPlatform = useCallback(async () => {
-    const generation = ++requestId.current;
-    if (!desktop || !user) {
-      setPlatformHosts([]);
-      return;
-    }
-    setError("");
-    setLoading(true);
-    try {
-      const [hosts, nodes] = await Promise.all([
-        platform<import("@/lib/api").PlatformHost[]>({ type: "hosts" }),
-        resource<HostNode[]>("assets/nodes").catch(() => []),
-      ]);
-      const paths = platformGroupPaths(nodes);
-      if (generation === requestId.current)
-        setPlatformHosts(
-          hosts.map((host) => {
-            const result = fromPlatform(host),
-              groupPaths =
-                host.nodeIds
-                  ?.map((id) => paths.get(id))
-                  .filter((path): path is string => !!path) ?? [];
-            return {
-              ...result,
-              group: groupPaths[0] || result.group,
-              groupPaths: groupPaths.length ? groupPaths : [result.group],
-            };
-          }),
-        );
-    } catch (error) {
-      if (generation === requestId.current) {
-        setPlatformHosts([]);
-        setError(errorMessage(error));
-      }
-    } finally {
-      if (generation === requestId.current) setLoading(false);
-    }
-  }, [user]);
-  useEffect(() => {
-    // Synchronize the external platform when its identity changes.
-    // oxlint-disable-next-line react/set-state-in-effect
-    if (ready && mode === "platform" && !lockStatus.locked)
-      void refreshPlatform();
-    return () => {
-      // Cancellation generation; this is not a DOM ref.
-      // oxlint-disable-next-line react-hooks/exhaustive-deps
-      requestId.current++;
-    };
-  }, [ready, mode, refreshPlatform, lockStatus.locked]);
   async function lockWorkspace() {
     if (!lockStatus.configured) {
       settings("security");
@@ -710,7 +607,6 @@ export default function App() {
     try {
       const value = await command<LockStatus>("screen_lock");
       setHostSearchOpen(false);
-      setLoginOpen(false);
       setAttachPane(null);
       setLockStatus(value);
     } catch (error) {
@@ -719,12 +615,6 @@ export default function App() {
   }
   async function unlockWorkspace() {
     setLockStatus((current) => ({ ...current, locked: false }));
-    if (!user && desktop)
-      try {
-        setUser(await command<User | null>("platform_restore"));
-      } catch (error) {
-        setError(errorMessage(error));
-      }
     requestAnimationFrame(() => terminalHandles.current.get(active)?.focus());
   }
   const keyboardShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -846,24 +736,6 @@ export default function App() {
       if (desktop) await command("preferences_save", { preferences: next });
       localStorage.setItem(cacheKey, JSON.stringify(next));
       setPreferences(next);
-      if (previous.platformAddress !== next.platformAddress) {
-        // Cancellation generation; this is not a DOM ref.
-        // oxlint-disable-next-line react-hooks/exhaustive-deps
-        requestId.current++;
-        connectId.current++;
-        setUser(null);
-        setPlatformHosts([]);
-        dropLayoutSessions(
-          sessions
-            .filter((session) => session.target.mode === "platform")
-            .map((session) => session.id),
-        );
-        setSessions((current) =>
-          current.filter((session) => session.target.mode === "local"),
-        );
-        setFileTarget(null);
-        setActive("home");
-      }
     });
     preferenceQueue.current = operation.catch(() => {
       prefsRef.current = previous;
@@ -937,27 +809,6 @@ export default function App() {
       setWorkspaceDeletingHosts(false);
     }
   }
-  async function login() {
-    if (!preferences.platformAddress) {
-      settings("platform");
-      toast.info("请先配置并保存运维平台地址");
-    } else {
-      if (desktop) {
-        try {
-          const restored = await command<User | null>("platform_restore");
-          if (restored) {
-            setUser(restored);
-            return;
-          }
-        } catch (error) {
-          setError(errorMessage(error));
-          setLoginOpen(true);
-          return;
-        }
-      }
-      setLoginOpen(true);
-    }
-  }
   function revealHost(host: Host, select = true) {
     setInlineEditingHostId(null);
     const group =
@@ -967,16 +818,10 @@ export default function App() {
     const parts = group.split("/").filter(Boolean);
     const expansionKeys = parts.map(
       (_, index) =>
-        `${host.mode}:${preferences.groupBy}:${parts.slice(0, index + 1).join("/")}`,
+        `local:${preferences.groupBy}:${parts.slice(0, index + 1).join("/")}`,
     );
     setExpandedGroups(new Set(expansionKeys));
     setRevealRevision((value) => value + 1);
-    if (mode !== host.mode) {
-      setMode(host.mode);
-      void patchPreferences({ mode: host.mode }).catch((error) =>
-        toast.error(errorMessage(error)),
-      );
-    }
   }
   function openHostProfile(host: Host) {
     setInlineEditingHostId(null);
@@ -1000,24 +845,14 @@ export default function App() {
     }
 
     // Prefer fresh resource metadata after a host has moved to another group.
-    const host =
-      session.target.mode === "local"
-        ? localHosts.find((host) => host.id === session.host.id)
-        : undefined;
-    const current = host
-      ? fromLocal(host)
-      : (platformHosts.find(
-          (host) =>
-            host.id === session.host.id && host.mode === session.target.mode,
-        ) ?? session.host);
+    const host = localHosts.find((host) => host.id === session.host.id);
+    const current = host ? fromLocal(host) : session.host;
     setView("workspace");
     setActive(session.id);
     revealHost(current, false);
   }
   function aiHistoryScope(session: Session) {
-    return JSON.stringify(session.target.mode === "platform"
-      ? ["platform", preferences.platformAddress, user?.username ?? ""]
-      : ["local", session.host.local?.username ?? ""]);
+    return JSON.stringify(["local", session.host.local?.username ?? ""]);
   }
   function continueAiConversation(item: AiConversation) {
     if (!item.target) {
@@ -1029,14 +864,12 @@ export default function App() {
       return;
     }
     const target = item.target;
-    const match = sessions.find((session) =>
-      session.target.mode === target.mode &&
-      session.target.id === target.id &&
-      (session.target.accountId ?? "") === (target.accountId ?? "") &&
-      (session.target.accessPathId ?? "") === (target.accessPathId ?? "") &&
-      (session.target.protocol ?? "") === (target.protocol ?? "") &&
-      session.host.address === target.hostAddress &&
-      aiHistoryScope(session) === target.historyScope
+    const match = sessions.find(
+      (session) =>
+        session.target.mode === target.mode &&
+        session.target.id === target.id &&
+        session.host.address === target.hostAddress &&
+        aiHistoryScope(session) === target.historyScope,
     );
     if (!match) {
       toast.error(`请先使用原账号连接主机 ${item.hostName}，再继续此会话`);
@@ -1293,23 +1126,8 @@ export default function App() {
       ),
     );
   }
-  function openConnection(
-    host: Host,
-    purpose: "terminal" | "files",
-    account?: string,
-    path?: string,
-  ) {
-    const target: Target = {
-      mode: host.mode,
-      id: host.id,
-      accountId: account === "default" ? undefined : account,
-      accessPathId: path === "default" ? undefined : path,
-      protocol:
-        host.mode === "platform" &&
-        /windows|win server|microsoft/i.test(host.osType ?? host.name)
-          ? "rdp"
-          : "ssh",
-    };
+  function openConnection(host: Host, purpose: "terminal" | "files") {
+    const target: Target = { mode: host.mode, id: host.id };
     if (purpose === "files")
       setFileTarget({
         target,
@@ -1324,7 +1142,6 @@ export default function App() {
       revealHost(host, false);
     }
     setView("workspace");
-    setConnection(null);
   }
   const closeHostFiles = useCallback(() => {
     setFileTarget((current) => {
@@ -1344,33 +1161,9 @@ export default function App() {
       toast.error("请在 Pixiu Shell 桌面应用中连接主机");
       return;
     }
-    if (host.mode === "local") {
-      openConnection(host, purpose);
-      return;
-    }
-    const generation = ++connectId.current;
-    setConnecting(true);
-    try {
-      const options = await platform<HostOptions>({
-        type: "hostOptions",
-        id: host.id,
-      });
-      if (generation !== connectId.current) return;
-      const direct = directOptions(options);
-      if (direct) {
-        openConnection(host, purpose, direct.accountId, direct.accessPathId);
-        return;
-      }
-      setAccountId("default");
-      setPathId("default");
-      setConnection({ host, options, purpose });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      if (generation === connectId.current) setConnecting(false);
-    }
+    openConnection(host, purpose);
   }
-  const hosts = mode === "local" ? localHosts.map(fromLocal) : platformHosts;
+  const hosts = localHosts.map(fromLocal);
   const selected = hosts.find((host) => host.id === selectedId);
   const activeSession = sessions.find((session) => session.id === active);
   const hostProfileOpen =
@@ -1382,7 +1175,7 @@ export default function App() {
     fileTarget.target.id === selected.id &&
     fileTarget.target.mode === selected.mode
   );
-  // 主机监控只在平台/图形会话里可用，shell 会话没有采集来源。
+  // 主机监控需要远端采集通道，本机 shell 会话没有采集来源。
   const monitorPanelOpen =
     monitorOpen &&
     view === "workspace" &&
@@ -1467,11 +1260,7 @@ export default function App() {
     setWorkspaceHostPageJump(String(next));
   }
   const groups = new Map<string, Host[]>();
-  if (
-    mode === "local" &&
-    preferences.groupBy === "group" &&
-    !normalizedKeyword
-  ) {
+  if (preferences.groupBy === "group" && !normalizedKeyword) {
     for (const name of localGroups) groups.set(name, []);
   }
   for (const host of filtered) {
@@ -1535,7 +1324,6 @@ export default function App() {
     preferences.sidebarHidden,
     loading,
     localHosts,
-    platformHosts,
   ]);
   useLayoutEffect(() => {
     const bar = sessionBarRef.current;
@@ -1639,8 +1427,7 @@ export default function App() {
                   data-active={!!fileTarget}
                   disabled={
                     activeSession?.target.mode === "shell" ||
-                    (!activeSession && !selected) ||
-                    connecting
+                    (!activeSession && !selected)
                   }
                   onClick={() => {
                     // 三个侧边面板可以同时打开，这里只切换自己。
@@ -1649,8 +1436,7 @@ export default function App() {
                       setFileTarget((current) =>
                         current &&
                         current.target.mode === target.mode &&
-                        current.target.id === target.id &&
-                        current.target.accountId === target.accountId
+                        current.target.id === target.id
                           ? null
                           : {
                               target,
@@ -1784,21 +1570,6 @@ export default function App() {
           >
             <ListChecks />
           </Button>
-          {mode === "platform" && user ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="主机脚本"
-              title="主机脚本"
-              data-active={view === "scripts"}
-              onClick={() => {
-                setScriptsVisited(true);
-                setView("scripts");
-              }}
-            >
-              <FileCode2 />
-            </Button>
-          ) : null}
           <Button
             variant="ghost"
             size="icon"
@@ -1848,7 +1619,7 @@ export default function App() {
         >
           <div className="sidebar-heading">
             <span className="sidebar-heading__title">
-              {mode === "local" ? "主机" : "授权主机"}
+              主机
             </span>
             <Button
               variant="ghost"
@@ -1857,39 +1628,21 @@ export default function App() {
               aria-label="刷新主机"
               title="刷新主机"
               disabled={loading}
-              onClick={() =>
-                void (mode === "local" ? refreshLocal() : refreshPlatform())
-              }
+              onClick={() => void refreshLocal()}
             >
               <RefreshCw className={loading ? "animate-spin" : undefined} />
             </Button>
             <div className="sidebar-heading__actions">
-              {mode === "local" ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  className="sidebar-heading__icon"
-                  aria-label="添加主机"
-                  title="添加主机"
-                  onClick={() => setHostCreateOpen(true)}
-                >
-                  <Plus />
-                </Button>
-              ) : user ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  className="sidebar-heading__icon"
-                  aria-label="添加平台主机"
-                  title="添加平台主机"
-                  onClick={() => {
-                    settings("resources");
-                    setResourceCreateRequest((value) => value + 1);
-                  }}
-                >
-                  <Plus />
-                </Button>
-              ) : null}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="sidebar-heading__icon"
+                aria-label="添加主机"
+                title="添加主机"
+                onClick={() => setHostCreateOpen(true)}
+              >
+                <Plus />
+              </Button>
               <Button
                 variant="ghost"
                 size="icon-xs"
@@ -1931,7 +1684,7 @@ export default function App() {
             ) : groups.size ? (
               <HostTree
                 groups={groups}
-                prefix={`${mode}:${preferences.groupBy}:`}
+                prefix={`local:${preferences.groupBy}:`}
                 expanded={
                   keyword.trim()
                     ? new Set(
@@ -1939,7 +1692,7 @@ export default function App() {
                           const parts = path.split("/").filter(Boolean);
                           return parts.map(
                             (_, index) =>
-                              `${mode}:${preferences.groupBy}:${parts
+                              `local:${preferences.groupBy}:${parts
                                 .slice(0, index + 1)
                                 .join("/")}`,
                           );
@@ -1966,8 +1719,7 @@ export default function App() {
                 onSelect={openHostProfile}
                 onConnect={(host) => void connect(host)}
                 onRootContextMenu={(event) => {
-                  if (mode !== "local" || preferences.groupBy !== "group")
-                    return;
+                  if (preferences.groupBy !== "group") return;
                   setHostTreeMenu({
                     kind: "root",
                     x: event.clientX,
@@ -1975,8 +1727,7 @@ export default function App() {
                   });
                 }}
                 onGroupContextMenu={(group, event) => {
-                  if (mode !== "local" || preferences.groupBy !== "group")
-                    return;
+                  if (preferences.groupBy !== "group") return;
                   setHostTreeMenu({
                     kind: "group",
                     group,
@@ -1985,7 +1736,7 @@ export default function App() {
                   });
                 }}
                 onHostContextMenu={(host, event) => {
-                  if (mode !== "local" || !host.local) return;
+                  if (!host.local) return;
                   setHostTreeMenu({
                     kind: "host",
                     host: host.local,
@@ -1994,23 +1745,17 @@ export default function App() {
                   });
                 }}
                 onHostDrop={(host, group) => {
-                  if (mode !== "local" || preferences.groupBy !== "group")
-                    return;
+                  if (preferences.groupBy !== "group") return;
                   void dropHostIntoGroup(host, group);
                 }}
                 onGroupDrop={(source, target) => {
-                  if (mode !== "local" || preferences.groupBy !== "group")
-                    return;
+                  if (preferences.groupBy !== "group") return;
                   void dropGroupIntoGroup(source, target);
                 }}
               />
             ) : (
               <div className="sidebar-empty">
-                {keyword
-                  ? "没有匹配的主机"
-                  : mode === "platform" && !user
-                    ? "登录后加载授权主机"
-                    : "暂无主机"}
+                {keyword ? "没有匹配的主机" : "暂无主机"}
               </div>
             )}
           </div>
@@ -2125,25 +1870,12 @@ export default function App() {
               lockStatus={lockStatus}
               onLockStatus={setLockStatus}
               onLock={() => void lockWorkspace()}
-              resourceCreateRequest={resourceCreateRequest}
-              onResourceCreateHandled={() => setResourceCreateRequest(0)}
-              platformEnabled={mode === "platform" && !!user}
-              refreshPlatform={refreshPlatform}
               preferences={preferences}
               onSave={savePreferences}
               tab={settingsTab}
               onTab={setSettingsTab}
               onContinueAi={continueAiConversation}
             />
-          </div>
-          <div className="scripts-workspace" hidden={view !== "scripts"}>
-            {scriptsVisited && mode === "platform" && user ? (
-              <Suspense
-                fallback={<div className="table-empty">正在加载主机脚本…</div>}
-              >
-                <ScriptManager hosts={platformHosts} />
-              </Suspense>
-            ) : null}
           </div>
           <div className="terminal-workspace" hidden={view !== "workspace"}>
             <div
@@ -2229,24 +1961,7 @@ export default function App() {
               ) : null}
               <div className="session-content" ref={paneContainer}>
                 <section className="connection-page" hidden={active !== "home"}>
-                  {!selected && mode === "platform" ? (
-                    <div className="page-title">
-                      <div>
-                        <h1>连接管理</h1>
-                        <p>使用运维平台的身份、资源权限和审计策略。</p>
-                      </div>
-                      <Button
-                        size="sm"
-                        onClick={() =>
-                          user ? void refreshPlatform() : login()
-                        }
-                      >
-                        {user ? "同步主机" : "连接运维平台"}
-                        <ArrowUpRight data-icon="inline-end" />
-                      </Button>
-                    </div>
-                  ) : null}
-                  {!selected && mode === "local" && workspaceHostNotice ? (
+                  {!selected && workspaceHostNotice ? (
                     <div className="workspace-host-tools">
                       <div className="host-notice">
                           <svg
@@ -2280,7 +1995,6 @@ export default function App() {
                         host={selected}
                         visible={hostProfileOpen}
                         editing={inlineEditingHostId === selected.id}
-                        connecting={connecting}
                         onEdit={() => setInlineEditingHostId(selected.id)}
                         onCancelEdit={() => setInlineEditingHostId(null)}
                         onSaved={() => {
@@ -2293,14 +2007,6 @@ export default function App() {
                         onTabChange={setHostProfileTab}
                         onOpenFiles={() => void connect(selected, "files")}
                         onCloseFiles={closeHostFiles}
-                        extra={
-                          selected.mode === "platform" && user ? (
-                            <HostDetails
-                              key={`${selected.mode}:${selected.id}`}
-                              host={selected}
-                            />
-                          ) : null
-                        }
                       />
                     </>
                   ) : (
@@ -2320,21 +2026,13 @@ export default function App() {
                                 <ObjectStorageFolderIcon className="storage-folder-icon" />
                               ),
                             },
-                            mode === "local"
-                              ? {
-                                  label: "私钥认证",
-                                  value: hosts.filter(
-                                    (host) => host.local?.identityFile,
-                                  ).length,
-                                  icon: <LockKeyhole />,
-                                }
-                              : {
-                                  label: "标签",
-                                  value: new Set(
-                                    hosts.flatMap((host) => host.tags),
-                                  ).size,
-                                  icon: <Tag />,
-                                },
+                            {
+                              label: "私钥认证",
+                              value: hosts.filter(
+                                (host) => host.local?.identityFile,
+                              ).length,
+                              icon: <LockKeyhole />,
+                            },
                             {
                               label: "打开会话",
                               value: sessions.length,
@@ -2356,8 +2054,7 @@ export default function App() {
                           </div>
                         ))}
                       </div>
-                      {mode === "local" ? (
-                        <div className="host-toolbar workspace-host-list-toolbar">
+                      <div className="host-toolbar workspace-host-list-toolbar">
                         {workspaceSelectedHosts.length === 0 ? (
                           <Button
                             className="host-primary-action"
@@ -2432,13 +2129,7 @@ export default function App() {
                             </Button>
                           </div>
                         </div>
-                        </div>
-                      ) : (
-                        <div className="section-heading">
-                          <h2>授权资源</h2>
-                          <span>SSH / SFTP</span>
-                        </div>
-                      )}
+                      </div>
                       <div className="data-table-wrap">
                         <table className="data-table workspace-host-table">
                           <thead>
@@ -2523,13 +2214,11 @@ export default function App() {
                                   {host.port}
                                 </td>
                                 <td>
-                                  {host.local
-                                    ? host.local.identityFile
-                                      ? "私钥"
-                                      : host.local.hasPassword
-                                        ? "密码"
-                                        : "交互"
-                                    : "平台凭据"}
+                                  {host.local?.identityFile
+                                    ? "私钥"
+                                    : host.local?.hasPassword
+                                      ? "密码"
+                                      : "交互"}
                                 </td>
                                 <td className="workspace-host-table__group">
                                   <GroupPath path={host.group} />
@@ -2562,7 +2251,6 @@ export default function App() {
                                       <button
                                         type="button"
                                         className="host-link"
-                                        disabled={connecting}
                                         onClick={() => void connect(host)}
                                       >
                                         登录
@@ -2603,7 +2291,6 @@ export default function App() {
                                     <button
                                       type="button"
                                       className="host-link"
-                                      disabled={connecting}
                                       onClick={() => void connect(host)}
                                     >
                                       登录
@@ -2617,28 +2304,16 @@ export default function App() {
                         {!workspaceResourceFiltered.length ? (
                           <div className="connection-empty">
                             <TerminalSquare />
-                            <h3>
-                              {mode === "platform" && !user
-                                ? "连接你的运维平台"
-                                : "准备好第一台主机"}
-                            </h3>
+                            <h3>准备好第一台主机</h3>
                             <p>
-                              {mode === "local"
-                                ? "保存连接配置后，从这里打开终端或管理文件。无需登录。"
-                                : user
-                                  ? "当前账号没有可连接的资源，请联系平台管理员授权。"
-                                  : "账号密码或钉钉弹窗登录后，自动加载授权资源。"}
+                              保存连接配置后，从这里打开终端或管理文件。无需登录。
                             </p>
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() =>
-                                mode === "local"
-                                  ? setHostCreateOpen(true)
-                                  : login()
-                              }
+                              onClick={() => setHostCreateOpen(true)}
                             >
-                              {mode === "local" ? "添加主机" : "登录平台"}
+                              添加主机
                             </Button>
                           </div>
                         ) : null}
@@ -2939,7 +2614,7 @@ export default function App() {
                     }
                   >
                     <AiAssistant
-                      key={`chat:${user?.username ?? ""}`}
+                      key="chat"
                       preferences={preferences}
                       onSelectModel={selectAiModel}
                       resume={aiResume?.destination === "chat" ? aiResume.item : null}
@@ -2998,16 +2673,13 @@ export default function App() {
                         preferences={preferences}
                         onSaveDefaults={patchPreferences}
                         onOpenSettings={() => settings("appearance")}
-                        getTerminal={() =>
-                          terminalHandles.current.get(session.id)
-                        }
                         onClose={() => setCaptureOpen(false)}
                       />
                     ))}
                 </div>
                 {fileTarget && !hostProfileOpen ? (
                   <FileManager
-                    key={`${fileTarget.target.mode}:${fileTarget.target.id}:${fileTarget.target.accountId}:${fileTarget.target.accessPathId}`}
+                    key={`${fileTarget.target.mode}:${fileTarget.target.id}`}
                     target={fileTarget.target}
                     name={fileTarget.name}
                     username={fileTarget.username}
@@ -3101,86 +2773,9 @@ export default function App() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-        {loginOpen && mode === "platform" ? (
-          <PlatformLogin
-            initialAddress={preferences.platformAddress}
-            onClose={() => setLoginOpen(false)}
-            onLogin={(user) => {
-              setUser(user);
-              setLoginOpen(false);
-              toast.success("已登录运维平台");
-            }}
-          />
-        ) : null}
-        <Dialog
-          open={!!connection}
-          onOpenChange={(open) => {
-            if (!open) setConnection(null);
-          }}
-        >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>连接 {connection?.host.name}</DialogTitle>
-              <DialogDescription>
-                此主机有多个连接选项，请选择账号和访问通道。
-              </DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel>连接账号</FieldLabel>
-                <Choice
-                  label="连接账号"
-                  value={accountId}
-                  onChange={setAccountId}
-                  options={[
-                    { value: "default", label: "平台默认账号" },
-                    ...(connection?.options.accounts
-                      .filter((option) => option.status === 1)
-                      .map((option) => ({
-                        value: option.id,
-                        label: `${option.name} · ${option.username}`,
-                      })) ?? []),
-                  ]}
-                />
-              </Field>
-              <Field>
-                <FieldLabel>连接通道</FieldLabel>
-                <Choice
-                  label="连接通道"
-                  value={pathId}
-                  onChange={setPathId}
-                  options={[
-                    { value: "default", label: "平台默认通道" },
-                    ...(connection?.options.paths
-                      .filter((option) => option.status === 1)
-                      .map((option) => ({
-                        value: option.id,
-                        label: option.name,
-                      })) ?? []),
-                  ]}
-                />
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button
-                onClick={() => {
-                  if (connection)
-                    openConnection(
-                      connection.host,
-                      connection.purpose,
-                      accountId,
-                      pathId,
-                    );
-                }}
-              >
-                建立连接
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
         {hostSearchOpen ? (
           <HostSearch
-            hosts={mode === "local" ? localHosts.map(fromLocal) : platformHosts}
+            hosts={hosts}
             sessions={sessions.map((session) => ({
               id: session.id,
               name: sessionTitle(session),

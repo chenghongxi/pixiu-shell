@@ -12,7 +12,6 @@ import {
   Search,
   Settings2,
   Square,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -44,7 +43,6 @@ import {
   type Preferences,
   type Target,
 } from "@/lib/api";
-import type { TerminalHandle } from "@/lib/terminal-ai";
 
 const MAX_UI_PACKETS = 5000;
 
@@ -57,28 +55,6 @@ const BPF_PRESETS: Array<{ label: string; expr: string }> = [
   { label: "DNS", expr: "port 53" },
   { label: "HTTP/S", expr: "port 80 or port 443" },
 ];
-
-function shellQuote(value: string) {
-  return `'${value.replace(/'/g, "'\"'\"'")}'`;
-}
-
-function buildTerminalTcpdumpCommand(options: CaptureOptions) {
-  const parts: string[] = [];
-  if (options.useSudo) parts.push("sudo");
-  parts.push(
-    "tcpdump",
-    "-i",
-    options.interfaceName.trim() || "any",
-    "-nn",
-    "-s",
-    String(options.snaplen),
-    "-c",
-    String(options.packetLimit),
-  );
-  const filter = options.filter.trim();
-  if (filter) parts.push(shellQuote(filter));
-  return parts.join(" ");
-}
 
 function formatElapsed(ms: number) {
   const secs = Math.max(0, Math.floor(ms / 1000));
@@ -114,7 +90,6 @@ export function PacketCapture({
   preferences,
   onSaveDefaults,
   onOpenSettings,
-  getTerminal,
   onClose,
 }: {
   host: Host;
@@ -123,11 +98,9 @@ export function PacketCapture({
   preferences: Preferences;
   onSaveDefaults: (patch: Partial<Preferences>) => Promise<void>;
   onOpenSettings: () => void;
-  getTerminal: () => TerminalHandle | undefined;
   onClose: () => void;
 }) {
   const isLocalSsh = target.mode === "local";
-  const isRdp = target.protocol === "rdp";
 
   const [iface, setIface] = useState(() => preferences.captureInterface || "any");
   const [interfaces, setInterfaces] = useState<string[]>(() => {
@@ -197,7 +170,7 @@ export function PacketCapture({
   }
 
   useEffect(() => {
-    if (!visible || !isLocalSsh || isRdp || probedOnceRef.current) return;
+    if (!visible || !isLocalSsh || probedOnceRef.current) return;
     probedOnceRef.current = true;
     void refreshInterfaces(true);
   });
@@ -218,7 +191,7 @@ export function PacketCapture({
   );
 
   async function startCapture() {
-    if (!isLocalSsh || isRdp || capturing) return;
+    if (!isLocalSsh || capturing) return;
     const opts = currentOptions();
     const runId = crypto.randomUUID();
     const previousId = captureIdRef.current;
@@ -325,34 +298,6 @@ export function PacketCapture({
     }
   }
 
-  const terminalCmd = useMemo(
-    () => buildTerminalTcpdumpCommand(currentOptions()),
-    [currentOptions],
-  );
-
-  async function copyTerminalCommand() {
-    try {
-      await navigator.clipboard.writeText(terminalCmd);
-      toast.success("已复制 tcpdump 命令");
-    } catch {
-      toast.error("复制失败");
-    }
-  }
-
-  async function runInTerminal() {
-    const handle = getTerminal();
-    if (!handle) {
-      toast.error("当前终端尚未就绪");
-      return;
-    }
-    try {
-      await handle.execute(terminalCmd);
-      toast.success("已发送到当前终端执行（按 Ctrl+C 可随时中断）");
-    } catch (cause) {
-      toast.error(errorMessage(cause));
-    }
-  }
-
   const keyword = searchQuery.trim().toLowerCase();
   const filteredPackets = useMemo(() => {
     return packets.filter((pkt) => {
@@ -418,409 +363,367 @@ export function PacketCapture({
         </div>
       </header>
 
-      {isRdp ? (
-        <div className="capture-body">
-          <Alert>
-            <AlertDescription>
-              RDP 图形会话暂不支持网络抓包，请切换到 Linux SSH 主机。
-            </AlertDescription>
-          </Alert>
-        </div>
-      ) : (
-        <div className="capture-body">
-          <div className="capture-config">
-            <div className="capture-config__header">
-              <button
-                type="button"
-                className="capture-config__toggle"
-                onClick={() => setConfigOpen((value) => !value)}
-              >
-                <span>抓包参数</span>
-                <small>
-                  {iface || "any"} · {packetLimit} 包 · {durationSecs}s
-                  {useSudo ? " · sudo" : ""}
-                </small>
-                {configOpen ? <ChevronUp /> : <ChevronDown />}
-              </button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="capture-save-default"
-                disabled={savingDefaults}
-                title="将当前参数保存为全局默认配置"
-                onClick={() => void saveAsDefaults()}
-              >
-                <BookmarkCheck />
-                设为默认
-              </Button>
-            </div>
+      <div className="capture-body">
+        <div className="capture-config">
+          <div className="capture-config__header">
+            <button
+              type="button"
+              className="capture-config__toggle"
+              onClick={() => setConfigOpen((value) => !value)}
+            >
+              <span>抓包参数</span>
+              <small>
+                {iface || "any"} · {packetLimit} 包 · {durationSecs}s
+                {useSudo ? " · sudo" : ""}
+              </small>
+              {configOpen ? <ChevronUp /> : <ChevronDown />}
+            </button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="capture-save-default"
+              disabled={savingDefaults}
+              title="将当前参数保存为全局默认配置"
+              onClick={() => void saveAsDefaults()}
+            >
+              <BookmarkCheck />
+              设为默认
+            </Button>
+          </div>
 
-            {configOpen ? (
-              <div className="capture-config__fields">
-                <div className="capture-row">
-                  <div className="capture-field capture-field--grow">
-                    <span>网卡接口</span>
-                    <div className="capture-iface-row">
-                      <Choice
-                        label="网卡接口"
-                        value={iface}
-                        onChange={setIface}
-                        options={ifaceOptions}
-                        disabled={capturing}
-                        triggerClassName="capture-select-trigger"
-                        contentClassName="capture-select-content"
-                        contentPosition="popper"
-                      />
-                      {isLocalSsh ? (
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant="outline"
-                          className="capture-iface-refresh"
-                          aria-label="刷新网卡"
-                          title="探测远端网卡列表"
-                          disabled={capturing || probingIfaces}
-                          onClick={() => void refreshInterfaces(false)}
-                        >
-                          <RefreshCw className={probingIfaces ? "spin" : undefined} />
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="capture-field">
-                  <div className="capture-field__label-row">
-                    <span>BPF 过滤表达式</span>
-                    <div className="capture-presets">
-                      {BPF_PRESETS.map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          disabled={capturing}
-                          data-active={filter.trim() === preset.expr}
-                          onClick={() => setFilter(preset.expr)}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <Input
-                    aria-label="BPF 过滤表达式"
-                    placeholder="如 tcp port 443 and host 10.0.0.1（留空抓全部）"
-                    value={filter}
-                    disabled={capturing}
-                    onChange={(event) => setFilter(event.target.value)}
-                  />
-                </div>
-
-                <div className="capture-grid-3">
-                  <label className="capture-field">
-                    <span>最大包数</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={5000}
-                      value={packetLimit}
-                      disabled={capturing}
-                      onChange={(event) => setPacketLimit(Number(event.target.value))}
-                    />
-                  </label>
-                  <label className="capture-field">
-                    <span>超时（秒）</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={300}
-                      value={durationSecs}
-                      disabled={capturing}
-                      onChange={(event) => setDurationSecs(Number(event.target.value))}
-                    />
-                  </label>
-                  <label className="capture-field">
-                    <span>截断字节</span>
+          {configOpen ? (
+            <div className="capture-config__fields">
+              <div className="capture-row">
+                <div className="capture-field capture-field--grow">
+                  <span>网卡接口</span>
+                  <div className="capture-iface-row">
                     <Choice
-                      label="截断字节"
-                      value={String(snaplen)}
-                      onChange={(value) => setSnaplen(Number(value))}
+                      label="网卡接口"
+                      value={iface}
+                      onChange={setIface}
+                      options={ifaceOptions}
                       disabled={capturing}
                       triggerClassName="capture-select-trigger"
                       contentClassName="capture-select-content"
                       contentPosition="popper"
-                      options={[
-                        { value: "128", label: "128 B" },
-                        { value: "256", label: "256 B" },
-                        { value: "1500", label: "1500 B" },
-                        { value: "65535", label: "65535 B" },
-                        { value: "0", label: "完整" },
-                      ]}
                     />
-                  </label>
-                </div>
-
-                <label className="capture-sudo-toggle">
-                  <input
-                    type="checkbox"
-                    checked={useSudo}
-                    disabled={capturing}
-                    onChange={(event) => setUseSudo(event.target.checked)}
-                  />
-                  <span>使用 sudo -n 免密执行 tcpdump（非 root 用户需要）</span>
-                </label>
-              </div>
-            ) : null}
-
-            {isLocalSsh ? (
-              <div className="capture-actions">
-                {capturing ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => void stopCapture()}
-                  >
-                    <Square />
-                    停止抓包
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void startCapture()}
-                  >
-                    <Play />
-                    开始抓包
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={capturing || packets.length === 0}
-                  onClick={() => void clearCapture()}
-                >
-                  <Trash2 />
-                  清空
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={capturing || packets.length === 0}
-                  onClick={() => void exportPcap()}
-                >
-                  <Download />
-                  导出 .pcap
-                </Button>
-              </div>
-            ) : (
-              <div className="capture-platform-box">
-                <p>
-                  平台托管主机通过交互式通道连接，请生成命令后在当前终端执行：
-                </p>
-                <pre>{terminalCmd}</pre>
-                <div className="capture-actions">
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void runInTerminal()}
-                  >
-                    <Terminal />
-                    在终端执行
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void copyTerminalCommand()}
-                  >
-                    <Copy />
-                    复制命令
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {error ? (
-            <Alert variant="destructive" className="capture-alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          {isLocalSsh ? (
-            <>
-              <div className="capture-status-bar">
-                <div className="capture-status-bar__info">
-                  <span className="capture-status-dot" data-running={capturing} />
-                  <span>
-                    {capturing
-                      ? `抓包中 · ${formatElapsed(elapsedMs)}`
-                      : notice || "就绪（依赖远端 tcpdump）"}
-                  </span>
-                </div>
-                <span className="capture-status-bar__count">
-                  {filteredPackets.length === packets.length
-                    ? `${packets.length} 包`
-                    : `${filteredPackets.length} / ${packets.length} 包`}
-                </span>
-              </div>
-
-              <div className="capture-filter-bar">
-                <label className="capture-search">
-                  <Search aria-hidden="true" />
-                  <SearchInput
-                    aria-label="筛选数据包"
-                    placeholder="过滤 IP、端口、标志位或摘要"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                  />
-                </label>
-                <div className="capture-proto-pills">
-                  <div className="capture-proto-pills__group">
-                    {["ALL", "TCP", "UDP", "ICMP", "ARP"].map((proto) => (
-                      <button
-                        key={proto}
+                    {isLocalSsh ? (
+                      <Button
                         type="button"
-                        data-active={protoFilter === proto}
-                        onClick={() => setProtoFilter(proto)}
+                        size="icon-sm"
+                        variant="outline"
+                        className="capture-iface-refresh"
+                        aria-label="刷新网卡"
+                        title="探测远端网卡列表"
+                        disabled={capturing || probingIfaces}
+                        onClick={() => void refreshInterfaces(false)}
                       >
-                        {proto === "ALL" ? "全部" : proto}
+                        <RefreshCw className={probingIfaces ? "spin" : undefined} />
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div className="capture-field">
+                <div className="capture-field__label-row">
+                  <span>BPF 过滤表达式</span>
+                  <div className="capture-presets">
+                    {BPF_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={capturing}
+                        data-active={filter.trim() === preset.expr}
+                        onClick={() => setFilter(preset.expr)}
+                      >
+                        {preset.label}
                       </button>
                     ))}
                   </div>
+                </div>
+                <Input
+                  aria-label="BPF 过滤表达式"
+                  placeholder="如 tcp port 443 and host 10.0.0.1（留空抓全部）"
+                  value={filter}
+                  disabled={capturing}
+                  onChange={(event) => setFilter(event.target.value)}
+                />
+              </div>
+
+              <div className="capture-grid-3">
+                <label className="capture-field">
+                  <span>最大包数</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={packetLimit}
+                    disabled={capturing}
+                    onChange={(event) => setPacketLimit(Number(event.target.value))}
+                  />
+                </label>
+                <label className="capture-field">
+                  <span>超时（秒）</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={durationSecs}
+                    disabled={capturing}
+                    onChange={(event) => setDurationSecs(Number(event.target.value))}
+                  />
+                </label>
+                <label className="capture-field">
+                  <span>截断字节</span>
+                  <Choice
+                    label="截断字节"
+                    value={String(snaplen)}
+                    onChange={(value) => setSnaplen(Number(value))}
+                    disabled={capturing}
+                    triggerClassName="capture-select-trigger"
+                    contentClassName="capture-select-content"
+                    contentPosition="popper"
+                    options={[
+                      { value: "128", label: "128 B" },
+                      { value: "256", label: "256 B" },
+                      { value: "1500", label: "1500 B" },
+                      { value: "65535", label: "65535 B" },
+                      { value: "0", label: "完整" },
+                    ]}
+                  />
+                </label>
+              </div>
+
+              <label className="capture-sudo-toggle">
+                <input
+                  type="checkbox"
+                  checked={useSudo}
+                  disabled={capturing}
+                  onChange={(event) => setUseSudo(event.target.checked)}
+                />
+                <span>使用 sudo -n 免密执行 tcpdump（非 root 用户需要）</span>
+              </label>
+            </div>
+          ) : null}
+
+          <div className="capture-actions">
+            {capturing ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() => void stopCapture()}
+              >
+                <Square />
+                停止抓包
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void startCapture()}
+              >
+                <Play />
+                开始抓包
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={capturing || packets.length === 0}
+              onClick={() => void clearCapture()}
+            >
+              <Trash2 />
+              清空
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={capturing || packets.length === 0}
+              onClick={() => void exportPcap()}
+            >
+              <Download />
+              导出 .pcap
+            </Button>
+          </div>
+        </div>
+
+        {error ? (
+          <Alert variant="destructive" className="capture-alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+
+          <div className="capture-status-bar">
+            <div className="capture-status-bar__info">
+              <span className="capture-status-dot" data-running={capturing} />
+              <span>
+                {capturing
+                  ? `抓包中 · ${formatElapsed(elapsedMs)}`
+                  : notice || "就绪（依赖远端 tcpdump）"}
+              </span>
+            </div>
+            <span className="capture-status-bar__count">
+              {filteredPackets.length === packets.length
+                ? `${packets.length} 包`
+                : `${filteredPackets.length} / ${packets.length} 包`}
+            </span>
+          </div>
+
+          <div className="capture-filter-bar">
+            <label className="capture-search">
+              <Search aria-hidden="true" />
+              <SearchInput
+                aria-label="筛选数据包"
+                placeholder="过滤 IP、端口、标志位或摘要"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+            </label>
+            <div className="capture-proto-pills">
+              <div className="capture-proto-pills__group">
+                {["ALL", "TCP", "UDP", "ICMP", "ARP"].map((proto) => (
+                  <button
+                    key={proto}
+                    type="button"
+                    data-active={protoFilter === proto}
+                    onClick={() => setProtoFilter(proto)}
+                  >
+                    {proto === "ALL" ? "全部" : proto}
+                  </button>
+                ))}
+              </div>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="capture-expand-btn"
+                aria-label="放大查看抓包分析"
+                title="放大查看抓包分析"
+                onClick={() => {
+                  if (selectedIndex == null && filteredPackets.length > 0) {
+                    setSelectedIndex(filteredPackets[0].index);
+                  }
+                  setExpanded(true);
+                }}
+              >
+                <Maximize2 />
+              </Button>
+            </div>
+          </div>
+
+          <div className="capture-list-wrap">
+            {filteredPackets.length === 0 ? (
+              <div className="capture-empty">
+                {capturing
+                  ? "正在等待网络报文…"
+                  : packets.length > 0
+                    ? "没有匹配当前筛选条件的数据包"
+                    : "点击「开始抓包」实时捕获并解析远端网络报文，支持导出标准 .pcap 文件"}
+              </div>
+            ) : (
+              <table className="capture-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>时间</th>
+                    <th>协议</th>
+                    <th>源 → 目的 / 摘要</th>
+                    <th>长度</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredPackets.map((pkt) => (
+                    <tr
+                      key={pkt.index}
+                      data-selected={selectedIndex === pkt.index}
+                      onClick={() =>
+                        setSelectedIndex((cur) =>
+                          cur === pkt.index ? null : pkt.index,
+                        )
+                      }
+                    >
+                      <td className="capture-col-num">{pkt.index}</td>
+                      <td className="capture-col-time">
+                        {formatRelTime(pkt.relativeMs)}
+                      </td>
+                      <td>
+                        <Badge
+                          variant="outline"
+                          className={`capture-proto capture-proto--${protocolTone(pkt.protocol)}`}
+                        >
+                          {pkt.protocol}
+                        </Badge>
+                      </td>
+                      <td>
+                        <div className="capture-endpoints">
+                          {pkt.src} → {pkt.dst}
+                        </div>
+                        <div className="capture-summary" title={pkt.info}>
+                          {pkt.info}
+                        </div>
+                      </td>
+                      <td className="capture-col-len">{pkt.length}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          {selectedPacket ? (
+            <div className="capture-detail">
+              <div className="capture-detail__head">
+                <strong>
+                  报文 #{selectedPacket.index} · {selectedPacket.protocol}（
+                  {selectedPacket.capturedLength}/{selectedPacket.length} B）
+                </strong>
+                <div className="capture-detail__actions">
                   <Button
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    className="capture-expand-btn"
-                    aria-label="放大查看抓包分析"
-                    title="放大查看抓包分析"
+                    title="复制 Hex 报文"
+                    aria-label="复制 Hex 报文"
                     onClick={() => {
-                      if (selectedIndex == null && filteredPackets.length > 0) {
-                        setSelectedIndex(filteredPackets[0].index);
-                      }
-                      setExpanded(true);
+                      void navigator.clipboard
+                        .writeText(selectedPacket.hexDump)
+                        .then(() => toast.success("已复制报文十六进制"))
+                        .catch(() => toast.error("复制失败"));
                     }}
                   >
-                    <Maximize2 />
+                    <Copy />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    title="关闭详情"
+                    aria-label="关闭详情"
+                    onClick={() => setSelectedIndex(null)}
+                  >
+                    <X />
                   </Button>
                 </div>
               </div>
-
-              <div className="capture-list-wrap">
-                {filteredPackets.length === 0 ? (
-                  <div className="capture-empty">
-                    {capturing
-                      ? "正在等待网络报文…"
-                      : packets.length > 0
-                        ? "没有匹配当前筛选条件的数据包"
-                        : "点击「开始抓包」实时捕获并解析远端网络报文，支持导出标准 .pcap 文件"}
-                  </div>
-                ) : (
-                  <table className="capture-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>时间</th>
-                        <th>协议</th>
-                        <th>源 → 目的 / 摘要</th>
-                        <th>长度</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredPackets.map((pkt) => (
-                        <tr
-                          key={pkt.index}
-                          data-selected={selectedIndex === pkt.index}
-                          onClick={() =>
-                            setSelectedIndex((cur) =>
-                              cur === pkt.index ? null : pkt.index,
-                            )
-                          }
-                        >
-                          <td className="capture-col-num">{pkt.index}</td>
-                          <td className="capture-col-time">
-                            {formatRelTime(pkt.relativeMs)}
-                          </td>
-                          <td>
-                            <Badge
-                              variant="outline"
-                              className={`capture-proto capture-proto--${protocolTone(pkt.protocol)}`}
-                            >
-                              {pkt.protocol}
-                            </Badge>
-                          </td>
-                          <td>
-                            <div className="capture-endpoints">
-                              {pkt.src} → {pkt.dst}
-                            </div>
-                            <div className="capture-summary" title={pkt.info}>
-                              {pkt.info}
-                            </div>
-                          </td>
-                          <td className="capture-col-len">{pkt.length}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+              <div className="capture-detail__meta">
+                <span>
+                  {selectedPacket.src} → {selectedPacket.dst}
+                </span>
+                {selectedPacket.flags ? (
+                  <span>Flags: {selectedPacket.flags}</span>
+                ) : null}
               </div>
-
-              {selectedPacket ? (
-                <div className="capture-detail">
-                  <div className="capture-detail__head">
-                    <strong>
-                      报文 #{selectedPacket.index} · {selectedPacket.protocol}（
-                      {selectedPacket.capturedLength}/{selectedPacket.length} B）
-                    </strong>
-                    <div className="capture-detail__actions">
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        title="复制 Hex 报文"
-                        aria-label="复制 Hex 报文"
-                        onClick={() => {
-                          void navigator.clipboard
-                            .writeText(selectedPacket.hexDump)
-                            .then(() => toast.success("已复制报文十六进制"))
-                            .catch(() => toast.error("复制失败"));
-                        }}
-                      >
-                        <Copy />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        title="关闭详情"
-                        aria-label="关闭详情"
-                        onClick={() => setSelectedIndex(null)}
-                      >
-                        <X />
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="capture-detail__meta">
-                    <span>
-                      {selectedPacket.src} → {selectedPacket.dst}
-                    </span>
-                    {selectedPacket.flags ? (
-                      <span>Flags: {selectedPacket.flags}</span>
-                    ) : null}
-                  </div>
-                  <pre className="capture-detail__hex">
-                    {selectedPacket.hexDump}
-                  </pre>
-                </div>
-              ) : null}
-            </>
+              <pre className="capture-detail__hex">
+                {selectedPacket.hexDump}
+              </pre>
+            </div>
           ) : null}
-        </div>
-      )}
+      </div>
 
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent

@@ -189,16 +189,13 @@ pub(crate) async fn ai_chat(
     channel: Channel<Value>,
 ) -> CommandResult<()> {
     request.validate().map_err(error)?;
-    if !matches!(request.action, Action::Chat) {
-        let platform = state.sessions.platform_host(request.terminal_id).is_ok();
-        if !platform
-            && !state
-                .sessions
-                .is_local_ssh(request.terminal_id)
-                .map_err(error)?
-        {
-            return Err("请先连接 SSH 终端后再使用主机 AI".into());
-        }
+    if !matches!(request.action, Action::Chat)
+        && !state
+            .sessions
+            .is_local_ssh(request.terminal_id)
+            .map_err(error)?
+    {
+        return Err("请先连接 SSH 终端后再使用主机 AI".into());
     }
     let mut cancelled = state
         .ai

@@ -6,7 +6,7 @@ use uuid::Uuid;
 pub(crate) const TERMINAL_THEME: &str = "pixiu-shell";
 // The window is transparent; lower values blend the whole surface into the desktop.
 pub(crate) const MIN_WINDOW_OPACITY: u8 = 20;
-// Stored in preferences written by the previous TShell-branded build.
+/// 旧品牌版本把终端配色名存成这个值，读到就换成当前默认配色。
 const LEGACY_TERMINAL_THEME: &str = "tshell";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,10 +45,8 @@ pub(crate) struct Preferences {
     #[serde(alias = "panelOpacity")]
     pub window_opacity: u8,
     pub group_by: String,
-    pub mode: String,
     /// Escape hatch: fall back to the system OpenSSH client for every host.
     pub ssh_engine: String,
-    pub platform_address: String,
     pub ai_name: String,
     pub ai_base_url: String,
     pub ai_model: String,
@@ -77,9 +75,7 @@ impl Default for Preferences {
             scrollback: 10000,
             window_opacity: 100,
             group_by: "group".into(),
-            mode: "local".into(),
             ssh_engine: "builtin".into(),
-            platform_address: String::new(),
             ai_name: String::new(),
             ai_base_url: String::new(),
             ai_model: String::new(),
@@ -176,16 +172,9 @@ impl Preferences {
             "分组方式无效"
         );
         ensure!(
-            ["local", "platform"].contains(&self.mode.as_str()),
-            "工作模式无效"
-        );
-        ensure!(
             ["builtin", "system"].contains(&self.ssh_engine.as_str()),
             "SSH 引擎无效"
         );
-        if !self.platform_address.is_empty() {
-            crate::platform::normalize_base(&self.platform_address)?;
-        }
         ensure!(
             self.ai_name.len() <= 256
                 && !self.ai_name.chars().any(char::is_control)
@@ -292,14 +281,6 @@ pub(crate) fn load(db: &Connection) -> Result<Preferences> {
         Some(json) => serde_json::from_str(&json)?,
         None => Preferences::default(),
     };
-    prefs.platform_address = db
-        .query_row(
-            "SELECT value FROM settings WHERE key='platform_url'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(prefs.platform_address);
     if prefs.terminal_theme == LEGACY_TERMINAL_THEME {
         prefs.terminal_theme = TERMINAL_THEME.into();
     }
@@ -319,7 +300,6 @@ pub(crate) fn save(db: &mut Connection, prefs: &Preferences) -> Result<()> {
     prefs.validate()?;
     let tx = db.transaction()?;
     tx.execute("INSERT INTO settings(key,value) VALUES('preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(prefs)?])?;
-    tx.execute("INSERT INTO settings(key,value) VALUES('platform_url',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&prefs.platform_address])?;
     tx.commit()?;
     Ok(())
 }
@@ -336,7 +316,6 @@ mod tests {
             terminal_theme: "dracula".into(),
             font_size: 16,
             ai_panel_width: 620,
-            platform_address: "https://ops.example.com".into(),
             ..Preferences::default()
         };
         save(&mut crate::storage::open(&path)?, &prefs)?;
@@ -344,7 +323,6 @@ mod tests {
         assert_eq!(restored.theme, "light");
         assert_eq!(restored.font_size, 16);
         assert_eq!(restored.ai_panel_width, 620);
-        assert_eq!(restored.platform_address, "https://ops.example.com");
         Ok(())
     }
     #[test]

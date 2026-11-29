@@ -30,5 +30,23 @@ playwright-report
 *.njsproj
 *.sln
 *.sw?
+
+# 运行期本地数据：正常只存在于系统数据目录（%APPDATA%\com.xiaobai.pixiu-shell），
+# 这里兜一层，防止手动复制进仓库后被误提交。
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+known_hosts
+known_hosts.bak-*
+*.pcap
+*.pcapng
+
+# 环境变量与密钥
+.env
+.env.*
+*.pem
+
 README.md
 AGENTS.md

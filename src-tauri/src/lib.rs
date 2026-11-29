@@ -1,4 +1,4 @@
-//! Pixiu Shell desktop boundary: platform credentials stay native; local hosts stay in SQLite.
+//! Pixiu Shell desktop boundary: every host is local, connection secrets stay native.
 
 mod ai;
 mod ai_history;
@@ -8,14 +8,12 @@ mod capture;
 mod command_history;
 mod commands;
 mod credentials;
-mod dingtalk;
 mod files;
 mod hostkey;
 mod host_os;
 mod identity;
 mod migrate;
 mod monitor;
-mod platform;
 mod preferences;
 mod proxy;
 mod raw_sftp;
@@ -26,10 +24,7 @@ mod terminal;
 mod tunnel;
 
 use anyhow::{Context, Result};
-use platform::Platform;
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
-use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{
@@ -45,11 +40,9 @@ use uuid::Uuid;
 struct AppState {
     screen_lock: Arc<screen_lock::ScreenLock>,
     ai: ai::AiRuns,
-    dingtalk: Arc<dingtalk::LoginFlow>,
     revision: AtomicU64,
     database: PathBuf,
     known_hosts: PathBuf,
-    platform: Mutex<Platform>,
     sessions: Arc<Sessions>,
     transfer_cancels: Mutex<std::collections::HashMap<Uuid, Arc<AtomicBool>>>,
     // Monitoring polls a host every few seconds, so it keeps the SSH session alive.
@@ -146,7 +139,6 @@ async fn save_host(
     .map_err(error)
 }
 
-
 #[tauri::command]
 async fn duplicate_host(
     state: State<'_, AppState>,
@@ -224,82 +216,11 @@ async fn delete_host(state: State<'_, AppState>, id: Uuid) -> CommandResult<()> 
     .map_err(error)
 }
 
-#[tauri::command]
-async fn platform_address(state: State<'_, AppState>) -> CommandResult<String> {
-    let path = state.database.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<String> {
-        Ok(storage::open(&path)?
-            .query_row(
-                "SELECT value FROM settings WHERE key='platform_url'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or_default())
-    })
-    .await
-    .map_err(error)?
-    .map_err(error)
-}
-
-#[tauri::command]
-async fn configure_platform(state: State<'_, AppState>, address: String) -> CommandResult<()> {
-    let base = platform::normalize_base(&address).map_err(error)?;
-    let mut platform = state.platform.lock().await;
-    state.ai.cancel_all();
-    state.sessions.close_platform().map_err(error)?;
-    platform.forget_auth().await.map_err(error)?;
-    platform.configure(base);
-    let path = state.database.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<()> { storage::open(&path)?.execute("INSERT INTO settings(key,value) VALUES ('platform_url',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [address])?; Ok(()) }).await.map_err(error)?.map_err(error)
-}
-
-#[tauri::command]
-async fn platform_request(
-    state: State<'_, AppState>,
-    request: platform::Request,
-) -> CommandResult<Value> {
-    state
-        .platform
-        .lock()
-        .await
-        .execute(request)
-        .await
-        .map_err(error)
-}
-
-#[tauri::command]
-async fn logout(state: State<'_, AppState>) -> CommandResult<()> {
-    let mut platform = state.platform.lock().await;
-    state.ai.cancel_all();
-    state.sessions.close_platform().map_err(error)?;
-    platform.logout().await.map_err(error)
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub(crate) enum Target {
     Shell,
-    Local {
-        id: Uuid,
-    },
-    Platform {
-        id: Uuid,
-        #[serde(rename = "accountId")]
-        account_id: Option<Uuid>,
-        #[serde(rename = "accessPathId")]
-        access_path_id: Option<Uuid>,
-        #[serde(default)]
-        protocol: RemoteProtocol,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum RemoteProtocol {
-    #[default]
-    Ssh,
-    Rdp,
+    Local { id: Uuid },
 }
 
 #[tauri::command]
@@ -353,31 +274,6 @@ async fn terminal_open(
             .map_err(error)?
             .map_err(error)?;
         }
-        Target::Platform {
-            id,
-            account_id,
-            access_path_id,
-            protocol,
-        } => {
-            // Hold the platform lock until registration; logout cannot race a pending open.
-            let mut platform = state.platform.lock().await;
-            let is_rdp = protocol == RemoteProtocol::Rdp;
-            let request = if is_rdp {
-                platform
-                    .rdp_websocket_request(id, account_id, access_path_id)
-                    .await
-            } else {
-                platform
-                    .websocket_request(id, account_id, access_path_id)
-                    .await
-            }
-            .map_err(error)?;
-            state
-                .sessions
-                .open_platform(session_id, id, request, channel, (cols, rows), is_rdp)
-                .await
-                .map_err(error)?;
-        }
     }
     if revision != state.revision.load(Ordering::SeqCst) {
         state.sessions.close(session_id).map_err(error)?;
@@ -394,15 +290,6 @@ async fn terminal_input(
 ) -> CommandResult<()> {
     let sessions = Arc::clone(&state.sessions);
     tokio::task::spawn_blocking(move || sessions.send(id, input))
-        .await
-        .map_err(error)?
-        .map_err(error)
-}
-
-#[tauri::command]
-async fn rdp_input(state: State<'_, AppState>, id: Uuid, data: String) -> CommandResult<()> {
-    let sessions = Arc::clone(&state.sessions);
-    tokio::task::spawn_blocking(move || sessions.send_rdp(id, data))
         .await
         .map_err(error)?
         .map_err(error)
@@ -514,21 +401,16 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if let Err(error) = migrate::run(&directory, &database, &known_hosts) {
                 eprintln!("[pixiu-shell] 旧版本数据迁移未完成：{error}");
             }
-            let prefs = preferences::load(&storage::open(&database)?)?;
-            let mut platform = Platform::new()?;
-            if !prefs.platform_address.is_empty() {
-                platform.configure(platform::normalize_base(&prefs.platform_address)?);
-            }
+            // 启动时校验一次偏好设置，非法数据要在这里暴露而不是等到界面加载。
+            preferences::load(&storage::open(&database)?)?;
             let sessions = Arc::new(Sessions::default());
             let screen_lock = Arc::new(screen_lock::ScreenLock::new(&database)?);
             app.manage(AppState {
                 screen_lock,
                 ai: ai::AiRuns::default(),
-                dingtalk: Arc::new(dingtalk::LoginFlow::default()),
                 revision: AtomicU64::new(0),
                 database,
                 known_hosts,
-                platform: Mutex::new(platform),
                 sessions,
                 transfer_cancels: Mutex::new(std::collections::HashMap::new()),
                 monitor_sessions: Mutex::new(std::collections::HashMap::new()),
@@ -584,11 +466,7 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 commands::identity_passphrase_save,
                 commands::identity_generate,
                 commands::identity_delete,
-                commands::dingtalk_open,
-                commands::dingtalk_close,
-                commands::dingtalk_status,
                 commands::workspace_restore,
-                commands::platform_restore,
                 commands::system_shell_info,
                 commands::local_connectivity_test,
                 commands::file_list,
@@ -616,13 +494,8 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 save_host,
                 duplicate_host,
                 delete_host,
-                platform_address,
-                configure_platform,
-                platform_request,
-                logout,
                 terminal_open,
                 terminal_input,
-                rdp_input,
                 terminal_close,
                 hostkey::host_key_answer,
                 hostkey::host_key_stored,

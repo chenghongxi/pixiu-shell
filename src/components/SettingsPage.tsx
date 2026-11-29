@@ -10,18 +10,15 @@ import {
   CardContent,
   CardFooter,
 } from "./ui/card";
-import { PlatformResources } from "./PlatformResources";
 import { lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type FormEvent } from "react";
 import {
   Check,
   Bot,
-  Database,
   Keyboard,
   ShieldCheck,
   Monitor,
   Palette,
   Pencil,
-  Building2,
   RefreshCw,
   Trash2,
   KeyRound,
@@ -68,10 +65,6 @@ export function SettingsPage({
   lockStatus,
   onLockStatus,
   onLock,
-  resourceCreateRequest,
-  onResourceCreateHandled,
-  platformEnabled,
-  refreshPlatform,
   onSave,
   tab,
   onTab,
@@ -81,10 +74,6 @@ export function SettingsPage({
   lockStatus: LockStatus;
   onLockStatus: (status: LockStatus) => void;
   onLock: () => void;
-  resourceCreateRequest: number;
-  onResourceCreateHandled: () => void;
-  platformEnabled: boolean;
-  refreshPlatform: () => Promise<void>;
   onSave: (prefs: Preferences) => Promise<void>;
   tab: string;
   onTab: (value: string) => void;
@@ -131,7 +120,7 @@ export function SettingsPage({
         })),
       );
       if (conflict) throw new Error(conflict);
-      await onSave({ ...draft, platformAddress: draft.platformAddress.trim() });
+      await onSave({ ...draft });
       toast.success("配置已保存，刷新和重启后仍然有效");
     } catch (error) {
       setError(errorMessage(error));
@@ -144,7 +133,6 @@ export function SettingsPage({
       ...savedRef.current,
       shortcuts,
       userShortcuts,
-      platformAddress: savedRef.current.platformAddress.trim(),
     };
     savedRef.current = next;
     setDraft((current) => ({ ...current, shortcuts, userShortcuts }));
@@ -169,10 +157,6 @@ export function SettingsPage({
             <KeyRound />
             SSH 密钥
           </TabsTrigger>
-          <TabsTrigger value="platform">
-            <Building2 />
-            运维平台
-          </TabsTrigger>
           <TabsTrigger value="ai">
             <Bot />
             AI 管理
@@ -185,27 +169,8 @@ export function SettingsPage({
             <ShieldCheck />
             安全与锁屏
           </TabsTrigger>
-          {platformEnabled ? (
-            <>
-              <TabsTrigger value="resources">
-                <Database />
-                平台资源
-              </TabsTrigger>
-            </>
-          ) : null}
         </TabsList>
         <div className="settings-main">
-          {platformEnabled ? (
-            <>
-              <TabsContent value="resources">
-                <PlatformResources
-                  onChanged={refreshPlatform}
-                  createRequest={resourceCreateRequest}
-                  onCreateHandled={onResourceCreateHandled}
-                />
-              </TabsContent>
-            </>
-          ) : null}
           <TabsContent value="shortcuts">
             <ShortcutSettings
               values={draft.shortcuts ?? {}}
@@ -666,53 +631,6 @@ export function SettingsPage({
                     保存
                   </Button>
                 </div>
-            </form>
-          </TabsContent>
-          <TabsContent value="platform">
-            <form onSubmit={save} className="settings-form">
-              <div className="settings-section">
-                <h2>平台连接</h2>
-                <FieldGroup>
-                  <Field>
-                    <FieldLabel htmlFor="settings-platform">
-                      运维平台地址
-                    </FieldLabel>
-                    <Input
-                      id="settings-platform"
-                      type="url"
-                      placeholder="https://ops.example.com"
-                      value={draft.platformAddress}
-                      onChange={(event) =>
-                        update("platformAddress", event.target.value)
-                      }
-                    />
-                    <FieldDescription>
-                      填写平台根地址，不含 /api/v1。仅本机开发允许
-                      HTTP。修改地址会断开平台会话。
-                    </FieldDescription>
-                  </Field>
-                </FieldGroup>
-                <div className="platform-explanation">
-                  <Building2 />
-                  <div>
-                    <h3>统一身份与资源授权</h3>
-                    <p>
-                      平台模式支持账号密码和钉钉弹窗登录，主机、账号、访问通道和审计沿用平台。离线模式始终无需登录。
-                    </p>
-                  </div>
-                </div>
-                {error ? (
-                  <Alert variant="destructive">
-                    <AlertDescription>{error}</AlertDescription>
-                  </Alert>
-                ) : null}
-                <div className="settings-save settings-save-inset">
-                  <span>平台地址保存到本机，登录密码不会保存在这里。</span>
-                  <Button size="sm" disabled={saving}>
-                    保存
-                  </Button>
-                </div>
-              </div>
             </form>
           </TabsContent>
         </div>
