@@ -6,8 +6,16 @@ use uuid::Uuid;
 pub(crate) const TERMINAL_THEME: &str = "pixiu-shell";
 // The window is transparent; lower values blend the whole surface into the desktop.
 pub(crate) const MIN_WINDOW_OPACITY: u8 = 20;
-/// 旧品牌版本把终端配色名存成这个值，读到就换成当前默认配色。
-const LEGACY_TERMINAL_THEME: &str = "tshell";
+/// 终端配色白名单。不在名单里的值（含历史版本写入的旧标识）一律回退到默认配色。
+pub(crate) const TERMINAL_THEMES: [&str; 7] = [
+    TERMINAL_THEME,
+    "windterm",
+    "catppuccin",
+    "dracula",
+    "nord",
+    "solarized",
+    "paper",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,16 +155,7 @@ impl Preferences {
             "主题无效"
         );
         ensure!(
-            [
-                TERMINAL_THEME,
-                "windterm",
-                "catppuccin",
-                "dracula",
-                "nord",
-                "solarized",
-                "paper"
-            ]
-            .contains(&self.terminal_theme.as_str()),
+            TERMINAL_THEMES.contains(&self.terminal_theme.as_str()),
             "终端配色无效"
         );
         ensure!(
@@ -281,7 +280,8 @@ pub(crate) fn load(db: &Connection) -> Result<Preferences> {
         Some(json) => serde_json::from_str(&json)?,
         None => Preferences::default(),
     };
-    if prefs.terminal_theme == LEGACY_TERMINAL_THEME {
+    // 历史版本可能写入已下线的配色名，统一回退到当前默认配色，避免启动时校验失败。
+    if !TERMINAL_THEMES.contains(&prefs.terminal_theme.as_str()) {
         prefs.terminal_theme = TERMINAL_THEME.into();
     }
     if prefs.ai_gateways.is_empty() && !prefs.ai_base_url.is_empty() {

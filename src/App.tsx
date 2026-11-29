@@ -140,18 +140,16 @@ function paneTitle(session: Session) {
   return session.terminalTitle || sessionTitle(session);
 }
 const cacheKey = "pixiu-shell:preferences:v2";
-// Written by the previous TShell-branded build; adopted once on first read.
-const legacyCacheKey = "tshell:preferences:v2";
 function cachedPreferences(): Preferences {
   try {
+    // 早期版本用过别的缓存前缀，这里一并清掉，避免无用的历史键长期留在本地。
+    for (const key of Object.keys(localStorage)) {
+      if (key !== cacheKey && key.endsWith(":preferences:v2")) {
+        localStorage.removeItem(key);
+      }
+    }
     const stored = localStorage.getItem(cacheKey);
     if (stored) return { ...defaultPreferences, ...JSON.parse(stored) };
-    const legacy = localStorage.getItem(legacyCacheKey);
-    if (legacy) {
-      localStorage.setItem(cacheKey, legacy);
-      localStorage.removeItem(legacyCacheKey);
-      return { ...defaultPreferences, ...JSON.parse(legacy) };
-    }
   } catch {
     return defaultPreferences;
   }
