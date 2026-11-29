@@ -3,6 +3,7 @@ name = "pixiu-shell"
 version = "0.9.28"
 edition = "2024"
 description = "Pixiu Shell operations terminal"
+license = "Apache-2.0"
 publish = false
 
 [lib]
