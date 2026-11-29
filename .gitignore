@@ -48,5 +48,5 @@ known_hosts.bak-*
 .env.*
 *.pem
 
-README.md
+# 仅本地使用的 AI 协作说明，不随仓库发布
 AGENTS.md
