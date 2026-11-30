@@ -1,0 +1,260 @@
+{
+  "ai_cancel": [
+    "request_id"
+  ],
+  "ai_chat": [
+    "request",
+    "channel"
+  ],
+  "ai_history_create": [
+    "item"
+  ],
+  "ai_history_delete": [
+    "id"
+  ],
+  "ai_history_list": [],
+  "ai_history_retention": [
+    "days"
+  ],
+  "ai_history_update": [
+    "item"
+  ],
+  "ai_key_configured": [
+    "gateway_id"
+  ],
+  "ai_key_save": [
+    "gateway_id",
+    "api_key",
+    "clear"
+  ],
+  "ai_models": [
+    "base_url",
+    "api_key",
+    "gateway_id"
+  ],
+  "batch_hosts_import": [
+    "path"
+  ],
+  "batch_hosts_preview": [
+    "path"
+  ],
+  "batch_hosts_template_save": [
+    "format"
+  ],
+  "command_history_delete": [
+    "id",
+    "all_scopes"
+  ],
+  "command_history_list": [
+    "scope",
+    "query",
+    "limit"
+  ],
+  "command_history_record": [
+    "scope",
+    "host_name",
+    "host_address",
+    "command"
+  ],
+  "delete_host": [
+    "id"
+  ],
+  "duplicate_host": [
+    "id",
+    "name"
+  ],
+  "file_chmod": [
+    "target",
+    "path",
+    "mode"
+  ],
+  "file_close": [
+    "target"
+  ],
+  "file_delete": [
+    "target",
+    "path"
+  ],
+  "file_download": [
+    "target",
+    "path"
+  ],
+  "file_download_progress": [
+    "target",
+    "path",
+    "display_name",
+    "id",
+    "channel"
+  ],
+  "file_home": [
+    "target"
+  ],
+  "file_list": [
+    "target",
+    "path"
+  ],
+  "file_mkdir": [
+    "target",
+    "directory",
+    "name"
+  ],
+  "file_read": [
+    "target",
+    "path"
+  ],
+  "file_rename": [
+    "target",
+    "path",
+    "name"
+  ],
+  "file_transfer_cancel": [
+    "id"
+  ],
+  "file_upload": [
+    "target",
+    "directory"
+  ],
+  "file_upload_progress": [
+    "target",
+    "directory",
+    "id",
+    "channel"
+  ],
+  "file_write": [
+    "target",
+    "path",
+    "content"
+  ],
+  "group_delete": [
+    "name"
+  ],
+  "group_move": [
+    "source",
+    "target"
+  ],
+  "group_save": [
+    "previous",
+    "name"
+  ],
+  "groups_list": [],
+  "host_capture_clear": [
+    "capture_id"
+  ],
+  "host_capture_export": [
+    "capture_id",
+    "suggested_name"
+  ],
+  "host_capture_interfaces": [
+    "host_id"
+  ],
+  "host_capture_start": [
+    "host_id",
+    "capture_id",
+    "options",
+    "channel"
+  ],
+  "host_capture_stop": [
+    "capture_id"
+  ],
+  "host_import_commit": [
+    "sessions"
+  ],
+  "host_import_pick_dir": [],
+  "host_import_pick_files": [],
+  "host_import_scan": [
+    "source",
+    "dir"
+  ],
+  "host_import_scan_files": [
+    "paths"
+  ],
+  "host_import_sources": [],
+  "host_key_answer": [
+    "id",
+    "accept",
+    "remember"
+  ],
+  "host_key_stored": [
+    "address",
+    "port"
+  ],
+  "host_metrics_probe": [
+    "host_id",
+    "monitor_id"
+  ],
+  "host_metrics_stop": [
+    "host_id",
+    "monitor_id"
+  ],
+  "host_os_get": [
+    "id"
+  ],
+  "identities_list": [],
+  "identity_delete": [
+    "id"
+  ],
+  "identity_file_pick": [],
+  "identity_file_save_pick": [
+    "algorithm"
+  ],
+  "identity_generate": [
+    "request"
+  ],
+  "identity_passphrase_save": [
+    "id",
+    "passphrase",
+    "clear"
+  ],
+  "identity_public_key": [
+    "id"
+  ],
+  "identity_reveal": [
+    "id",
+    "public_key"
+  ],
+  "identity_save": [
+    "identity"
+  ],
+  "local_connectivity_test": [
+    "host",
+    "password",
+    "proxy_password"
+  ],
+  "local_hosts": [],
+  "lock_configure": [
+    "current_password",
+    "new_password"
+  ],
+  "lock_status": [],
+  "openssh_config_import": [],
+  "preferences_load": [],
+  "preferences_save": [
+    "preferences"
+  ],
+  "save_host": [
+    "host",
+    "password",
+    "clear_password",
+    "proxy_password",
+    "clear_proxy_password"
+  ],
+  "screen_lock": [],
+  "screen_unlock": [
+    "password"
+  ],
+  "system_shell_info": [],
+  "terminal_close": [
+    "id"
+  ],
+  "terminal_input": [
+    "id",
+    "input"
+  ],
+  "terminal_open": [
+    "target",
+    "channel",
+    "cols",
+    "rows"
+  ],
+  "workspace_restore": []
+}

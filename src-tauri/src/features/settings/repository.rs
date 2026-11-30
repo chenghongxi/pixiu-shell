@@ -1,0 +1,111 @@
+use anyhow::Result;
+
+use rusqlite::{Connection, OptionalExtension};
+
+use super::model::*;
+use uuid::Uuid;
+pub(crate) fn load(db: &Connection) -> Result<Preferences> {
+    let json: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='preferences'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut prefs = match json {
+        Some(json) => serde_json::from_str(&json)?,
+        None => Preferences::default(),
+    };
+    // 历史版本可能写入已下线的配色名，统一回退到当前默认配色，避免启动时校验失败。
+    if !TERMINAL_THEMES.contains(&prefs.terminal_theme.as_str()) {
+        prefs.terminal_theme = TERMINAL_THEME.into();
+    }
+    if prefs.ai_gateways.is_empty() && !prefs.ai_base_url.is_empty() {
+        prefs.ai_gateways.push(AiGateway {
+            id: Uuid::nil(),
+            name: prefs.ai_name.clone(),
+            base_url: prefs.ai_base_url.clone(),
+            model: prefs.ai_model.clone(),
+        });
+        prefs.active_ai_gateway_id = Some(Uuid::nil());
+    }
+    prefs.validate()?;
+    Ok(prefs)
+}
+
+pub(crate) fn save(db: &mut Connection, prefs: &Preferences) -> Result<()> {
+    prefs.validate()?;
+    let tx = db.transaction()?;
+    tx.execute("INSERT INTO settings(key,value) VALUES('preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(prefs)?])?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_survive_reopening() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("data.db");
+        let prefs = Preferences {
+            theme: "light".into(),
+            terminal_theme: "dracula".into(),
+            font_size: 16,
+            ai_panel_width: 620,
+            ..Preferences::default()
+        };
+        save(&mut crate::storage::open(&path)?, &prefs)?;
+        let restored = load(&crate::storage::open(&path)?)?;
+        assert_eq!(restored.theme, "light");
+        assert_eq!(restored.font_size, 16);
+        assert_eq!(restored.ai_panel_width, 620);
+        Ok(())
+    }
+    #[test]
+    fn window_opacity_stays_within_readable_range() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.window_opacity, 100);
+        prefs.window_opacity = MIN_WINDOW_OPACITY;
+        assert!(prefs.validate().is_ok());
+        prefs.window_opacity = MIN_WINDOW_OPACITY - 1;
+        assert!(prefs.validate().is_err());
+        prefs.window_opacity = 101;
+        assert!(prefs.validate().is_err());
+    }
+    #[test]
+    fn stored_preferences_tolerate_legacy_and_unknown_keys() {
+        let stored = r#"{
+            "theme": "dark",
+            "panelOpacity": 45,
+            "someFieldFromANewerBuild": true
+        }"#;
+        let prefs: Preferences = serde_json::from_str(stored).unwrap();
+        assert_eq!(prefs.window_opacity, 45);
+        assert_eq!(prefs.font_size, Preferences::default().font_size);
+    }
+    #[test]
+    fn capture_preferences_validate_bounds() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.capture_interface, "any");
+        assert_eq!(prefs.capture_packet_limit, 200);
+        assert_eq!(prefs.capture_duration_secs, 30);
+        assert_eq!(prefs.capture_snaplen, 1500);
+        assert!(!prefs.capture_use_sudo);
+        assert!(prefs.validate().is_ok());
+
+        prefs.capture_interface = "eth0; rm -rf /".into();
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_interface = "eth0.100".into();
+        prefs.capture_packet_limit = 5;
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_packet_limit = 500;
+        prefs.capture_snaplen = 32;
+        assert!(prefs.validate().is_err());
+
+        prefs.capture_snaplen = 0;
+        assert!(prefs.validate().is_ok());
+    }
+}

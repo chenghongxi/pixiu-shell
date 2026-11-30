@@ -16,6 +16,14 @@ test-results
 test-results-chromium
 .learnings
 tests
+!/tests/
+/tests/*
+!/tests/ai-history-queue.test.cjs
+!/tests/command-history.test.cjs
+!/tests/architecture.test.cjs
+!/tests/fixtures/
+/tests/fixtures/*
+!/tests/fixtures/ipc-contract.json
 playwright-report
 .workbuddy/
 *.local

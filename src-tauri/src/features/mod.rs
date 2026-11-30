@@ -1,0 +1,10 @@
+pub(crate) mod ai;
+pub(crate) mod capture;
+pub(crate) mod files;
+pub(crate) mod history;
+pub(crate) mod hosts;
+pub(crate) mod identities;
+pub(crate) mod monitor;
+pub(crate) mod security;
+pub(crate) mod settings;
+pub(crate) mod terminal;

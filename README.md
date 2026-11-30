@@ -86,6 +86,7 @@ npm run tauri build
 npm run lint        # oxlint
 npm run build       # tsc + vite build
 npm run test:rust   # Rust 单元测试
+npm run test:unit   # 纯逻辑、IPC 契约与架构约束
 ```
 
 ## 项目结构
@@ -94,10 +95,14 @@ npm run test:rust   # Rust 单元测试
 pixiu-shell/
 ├── src/                    # React 19 前端
 │   ├── components/         # 终端、监控、文件、AI、抓包等界面组件
-│   ├── lib/                # Tauri 命令封装与本地状态
-│   └── store/              # 传输任务等全局状态
+│   └── lib/                # Tauri 命令封装与本地状态
 ├── src-tauri/              # Rust 后端
-│   └── src/                # SSH 会话、SFTP、抓包解析、偏好与迁移
+│   └── src/
+│       ├── app/            # 启动装配、跨功能编排、生命周期
+│       ├── ipc/            # 命令注册、控制器、桌面适配
+│       ├── features/       # 按功能划分的模型、服务、repository
+│       ├── storage/        # SQLite 连接与 schema 迁移
+│       └── infra/          # SSH/SFTP、凭据、事件与平台适配
 └── scripts/                # 发布脚本
 ```
 
