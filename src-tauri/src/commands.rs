@@ -12,6 +12,9 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// 模板导入的单次行数上限：仅用于挡住误传的超大文件，正常模板远小于此值。
+const MAX_IMPORT_ROWS: usize = 10_000;
+
 #[tauri::command]
 pub(crate) async fn preferences_load(
     state: State<'_, AppState>,
@@ -315,7 +318,10 @@ fn import_batch_file(path: &Path) -> Result<Vec<BatchImportHost>> {
 fn prepare_batch_import(path: &Path, database: &Path) -> Result<PreparedBatchImport> {
     let hosts = import_batch_file(path)?;
     ensure!(!hosts.is_empty(), "导入文件中没有主机记录");
-    ensure!(hosts.len() <= 200, "一次最多导入 200 台主机");
+    ensure!(
+        hosts.len() <= MAX_IMPORT_ROWS,
+        "单次最多导入 {MAX_IMPORT_ROWS} 台主机"
+    );
 
     let existing_addresses: std::collections::HashSet<_> = storage::list(&storage::open(database)?)?
         .into_iter()
@@ -381,7 +387,10 @@ fn save_batch_hosts(
     mut hosts: Vec<BatchImportHost>,
 ) -> Result<usize> {
     ensure!(!hosts.is_empty(), "导入文件中没有主机记录");
-    ensure!(hosts.len() <= 200, "一次最多导入 200 台主机");
+    ensure!(
+        hosts.len() <= MAX_IMPORT_ROWS,
+        "单次最多导入 {MAX_IMPORT_ROWS} 台主机"
+    );
     let prepared: Vec<_> = hosts
         .iter()
         .enumerate()
@@ -683,6 +692,92 @@ pub(crate) async fn batch_hosts_template_save(format: String) -> CommandResult<V
     .map_err(error)?
     .map_err(error)?;
     Ok(json!({"cancelled": false}))
+}
+
+#[tauri::command]
+pub(crate) async fn host_import_sources() -> CommandResult<Value> {
+    let sources = tokio::task::spawn_blocking(crate::importers::probe)
+        .await
+        .map_err(error)?;
+    Ok(json!({ "sources": sources }))
+}
+
+#[tauri::command]
+pub(crate) async fn host_import_scan(
+    state: State<'_, AppState>,
+    source: String,
+    dir: Option<String>,
+) -> CommandResult<crate::importers::ScanResult> {
+    let Some(source) = crate::importers::Source::parse(&source) else {
+        return Err("不支持的导入来源".into());
+    };
+    let database = state.database.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::importers::scan(&database, source, dir.as_deref().map(Path::new))
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn host_import_commit(
+    state: State<'_, AppState>,
+    sessions: Vec<crate::importers::ImportedSession>,
+) -> CommandResult<crate::importers::CommitResult> {
+    let database = state.database.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::importers::commit(&database, sessions))
+        .await
+        .map_err(error)?
+        .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn host_import_pick_dir() -> CommandResult<Option<String>> {
+    tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择 SSH 客户端会话目录")
+            .pick_folder()
+            .map(|path| path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(error)
+}
+
+/// 让用户挑选客户端导出的会话文件，支持多选。
+#[tauri::command]
+pub(crate) async fn host_import_pick_files() -> CommandResult<Vec<String>> {
+    tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择客户端导出的会话文件")
+            .add_filter("会话文件", &["xsh", "xts", "ini", "xml"])
+            .pick_files()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(error)
+}
+
+/// 解析用户上传的会话文件，只读不落库。
+#[tauri::command]
+pub(crate) async fn host_import_scan_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> CommandResult<crate::importers::ScanResult> {
+    let database = state.database.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        crate::importers::scan_files(&database, &paths)
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
 }
 
 #[tauri::command]

@@ -34,8 +34,39 @@ type BatchImportUnavailableRow = {
   reason: string;
 };
 
+/** 客户端会话解析结果，字段与后端 `ImportedSession` 一致。 */
+type ImportedSession = {
+  name: string;
+  address: string;
+  port: number;
+  username: string;
+  group: string;
+  identityFile: string;
+  note: string;
+  source: string;
+  warnings: string[];
+};
+
+type ScanItem = ImportedSession & {
+  status: "new" | "duplicate" | "invalid";
+  reason: string;
+};
+
+type ScanResult = {
+  source: string;
+  path: string;
+  scanned: number;
+  items: ScanItem[];
+};
+
+/** 模板文件（Excel / YAML）与客户端导出文件的扩展名。 */
+const TEMPLATE_PATTERN = /\.(xlsx|xls|yaml|yml)$/i;
+const CLIENT_PATTERN = /\.(xsh|xts|ini|xml)$/i;
+const FORMAT_HINT =
+  "支持 .xlsx / .xls / .yaml / .yml / .xsh / .xts / .ini / .xml 格式";
+
 /** 与主机管理页面一致的 Element Plus InfoFilled 图标。 */
-function NoticeInfoIcon() {
+export function NoticeInfoIcon() {
   return (
     <svg
       className="batch-import-note__icon"
@@ -50,9 +81,32 @@ function NoticeInfoIcon() {
   );
 }
 
+function toSession(item: ScanItem): ImportedSession {
+  return {
+    name: item.name,
+    address: item.address,
+    port: item.port,
+    username: item.username,
+    group: item.group,
+    identityFile: item.identityFile,
+    note: item.note,
+    source: item.source,
+    warnings: item.warnings,
+  };
+}
+
+function statusLabel(item: ScanItem) {
+  // 状态列只放短标签，具体原因由单元格 title 承载，避免长句被表格截断。
+  if (item.status === "duplicate") return "已存在";
+  if (item.status === "invalid") return "无效";
+  return item.warnings.some((warning) => warning.includes("密码"))
+    ? "待补录密码"
+    : "可导入";
+}
+
 /**
- * 批量导入：拖拽或通过系统文件选择器上传 Excel / YAML。
- * 版式对齐 pixiu-ui 的 host-batch-import 弹窗。
+ * 批量导入：Excel / YAML 模板与 Xshell / SecureCRT 导出的会话文件共用一条入口。
+ * 「点击上传」选模板，「客户端导入」选会话文件，结果都进同一张预览表。
  */
 export function BatchImportDialog({
   open,
@@ -65,6 +119,8 @@ export function BatchImportDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<BatchImportPreview | null>(null);
+  const [scan, setScan] = useState<ScanResult | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
   const busyRef = useRef(false);
 
   async function previewFile(path?: string) {
@@ -76,7 +132,11 @@ export function BatchImportDialog({
         "batch_hosts_preview",
         { path: path ?? null },
       );
-      if (result) setPreview(result);
+      if (result) {
+        setPreview(result);
+        setScan(null);
+        setSelected(new Set());
+      }
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -85,16 +145,81 @@ export function BatchImportDialog({
     }
   }
 
-  async function runImport() {
-    if (!preview || !preview.valid.length || busyRef.current) return;
+  /** 解析客户端导出的会话文件，可传文件，也可传整个导出目录。 */
+  async function scanClientFiles(paths: string[]) {
+    if (!paths.length || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      const result = await command<{ count: number }>("batch_hosts_import", {
-        path: preview.path,
+      const result = await command<ScanResult>("host_import_scan_files", {
+        paths,
       });
-      await onImported();
-      toast.success(`已导入 ${result.count} 台主机`);
+      setScan(result);
+      setPreview(null);
+      const next = new Set<number>();
+      result.items.forEach((item, index) => {
+        if (item.status === "new") next.add(index);
+      });
+      setSelected(next);
+      if (!result.items.length) toast.info("文件中没有找到 SSH 会话");
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function pickClientFiles() {
+    if (busyRef.current) return;
+    try {
+      const paths = await command<string[]>("host_import_pick_files");
+      if (paths.length) await scanClientFiles(paths);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  }
+
+  async function runImport() {
+    if (busyRef.current) return;
+    if (scan ? !selected.size : !preview?.valid.length) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      if (scan) {
+        const sessions = [...selected]
+          .sort((left, right) => left - right)
+          .map((index) => scan.items[index])
+          .filter(Boolean)
+          .map(toSession);
+        const result = await command<{
+          imported: number;
+          skipped: number;
+          needsPassword: number;
+        }>("host_import_commit", { sessions });
+        await onImported();
+        if (!result.imported) {
+          toast.warning("没有导入新主机，选中的会话都已存在");
+          return;
+        }
+        const summary = [`已导入 ${result.imported} 台主机`];
+        if (result.skipped) summary.push(`跳过 ${result.skipped} 台已存在`);
+        if (result.needsPassword) {
+          summary.push(`${result.needsPassword} 台待补录密码`);
+        }
+        toast.success(summary.join("，"));
+      } else if (preview) {
+        const result = await command<{ count: number }>("batch_hosts_import", {
+          path: preview.path,
+        });
+        await onImported();
+        toast.success(`已导入 ${result.count} 台主机`);
+      }
+      setScan(null);
+      setSelected(new Set());
+      setPreview(null);
+      // 导入期间 busyRef 锁着，这里先解锁再收尾，避免被关闭守卫挡回去。
+      busyRef.current = false;
       onOpenChange(false);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -107,6 +232,8 @@ export function BatchImportDialog({
   useEffect(() => {
     if (!open) {
       setPreview(null);
+      setScan(null);
+      setSelected(new Set());
       return;
     }
     let disposed = false;
@@ -116,12 +243,24 @@ export function BatchImportDialog({
         const { getCurrentWebview } = await import("@tauri-apps/api/webview");
         const stop = await getCurrentWebview().onDragDropEvent((event) => {
           if (event.payload.type !== "drop") return;
-          const file = event.payload.paths.find((path) =>
-            /\.(xlsx|xls|yaml|yml)$/i.test(path),
+          const paths = event.payload.paths;
+          const template = paths.find((path) => TEMPLATE_PATTERN.test(path));
+          if (template) {
+            void previewFile(template);
+            return;
+          }
+          // 目录没有扩展名，交给后端递归收集导出文件。
+          const client = paths.filter(
+            (path) => CLIENT_PATTERN.test(path) || !/\.[^\\/]+$/.test(path),
           );
-          if (file) void previewFile(file);
-          else if (event.payload.paths.length)
-            toast.error("仅支持 .xlsx、.xls、.yaml 或 .yml 文件");
+          if (client.length) {
+            void scanClientFiles(client);
+            return;
+          }
+          if (paths.length)
+            toast.error(
+              `仅支持 .xlsx / .xls / .yaml / .yml / .xsh / .xts / .ini / .xml 文件`,
+            );
         });
         if (disposed) stop();
         else unlisten = stop;
@@ -133,7 +272,7 @@ export function BatchImportDialog({
       disposed = true;
       unlisten?.();
     };
-    // previewFile 只用到 ref 与 setState，无需进依赖。
+    // previewFile / scanClientFiles 只用到 ref 与 setState，无需进依赖。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -150,6 +289,31 @@ export function BatchImportDialog({
     }
   }
 
+  const importable = scan
+    ? scan.items.filter((item) => item.status === "new").length
+    : 0;
+  const allSelected = importable > 0 && selected.size === importable;
+  const canImport = scan ? selected.size > 0 : Boolean(preview?.valid.length);
+
+  function toggle(index: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    const next = new Set<number>();
+    if (!allSelected) {
+      scan?.items.forEach((item, index) => {
+        if (item.status === "new") next.add(index);
+      });
+    }
+    setSelected(next);
+  }
+
   return (
     <Dialog
       open={open}
@@ -161,22 +325,25 @@ export function BatchImportDialog({
         <DialogHeader>
           <DialogTitle>批量导入</DialogTitle>
           <DialogDescription className="sr-only">
-            支持 Excel 与 YAML 文件，密码仅写入系统凭据库。
+            支持 Excel 与 YAML 模板，也可导入 Xshell / SecureCRT
+            会话文件，密码仅写入系统凭据库。
           </DialogDescription>
         </DialogHeader>
         <div className="batch-import-body">
           <div className="batch-import-note">
             <NoticeInfoIcon />
             <span>
-              请先下载模板，按模板格式填写后上传。仅支持密码认证方式，单次最多
-              200 行。
+              {
+                "支持模板批量导入，Xshell、SecureCRT 会话文件批量导入；模板仅支持密码认证方式。"
+              }
             </span>
           </div>
-          <button
-            type="button"
+          <div
             className="batch-import-drop"
-            disabled={busy}
-            onClick={() => void previewFile()}
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) void previewFile();
+            }}
           >
             {busy ? (
               <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -184,12 +351,105 @@ export function BatchImportDialog({
               <UploadCloud aria-hidden="true" />
             )}
             <span className="batch-import-drop__text">
-              将文件拖到此处，或<em>点击上传</em>
+              将文件拖到此处，或
+              <button
+                type="button"
+                className="batch-import-drop__link"
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void previewFile();
+                }}
+              >
+                点击上传
+              </button>
+              ，或
+              <button
+                type="button"
+                className="batch-import-drop__link"
+                disabled={busy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void pickClientFiles();
+                }}
+              >
+                客户端导入
+              </button>
             </span>
-            <span className="batch-import-drop__hint">
-              支持 .xlsx / .xls / .yaml / .yml 格式
-            </span>
-          </button>
+            <span className="batch-import-drop__hint">{FORMAT_HINT}</span>
+          </div>
+          {scan ? (
+            <>
+              <div className="batch-import-summary">
+                <span>
+                  {scan.path}，共 {scan.scanned} 个会话，可导入 {importable} 台
+                </span>
+                <span>已选 {selected.size} 台</span>
+              </div>
+              <div className="batch-import-preview batch-import-preview--check">
+                <table className="batch-import-table batch-import-table--check">
+                  <thead>
+                    <tr>
+                      <th>
+                        <input
+                          type="checkbox"
+                          className="batch-import-check"
+                          aria-label="全选可导入会话"
+                          checked={allSelected}
+                          disabled={!importable || busy}
+                          onChange={toggleAll}
+                        />
+                      </th>
+                      <th>主机名称</th>
+                      <th>IP 地址</th>
+                      <th>端口</th>
+                      <th>用户名</th>
+                      <th>分组</th>
+                      <th>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scan.items.map((item, index) => (
+                      <tr key={`${item.address}-${item.port}-${index}`}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            className="batch-import-check"
+                            aria-label={`选择 ${item.name}`}
+                            checked={selected.has(index)}
+                            disabled={item.status !== "new" || busy}
+                            onChange={() => toggle(index)}
+                          />
+                        </td>
+                        <td>{item.name}</td>
+                        <td>{item.address}</td>
+                        <td>{item.port}</td>
+                        <td>{item.username}</td>
+                        <td>{item.group || "-"}</td>
+                        <td
+                          title={
+                            [...item.warnings, item.reason]
+                              .filter(Boolean)
+                              .join("；") || undefined
+                          }
+                        >
+                          <span
+                            className={
+                              item.status === "new"
+                                ? "batch-import-status"
+                                : "batch-import-muted"
+                            }
+                          >
+                            {statusLabel(item)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : null}
           {preview?.valid.length ? (
             <div className="batch-import-preview">
               <table className="batch-import-table">
@@ -211,7 +471,9 @@ export function BatchImportDialog({
                       <td>{row.username}</td>
                       <td>{row.port}</td>
                       <td>****</td>
-                      <td><span className="batch-import-status">待导入</span></td>
+                      <td>
+                        <span className="batch-import-status">待导入</span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -276,12 +538,16 @@ export function BatchImportDialog({
             >
               关闭
             </Button>
-            {preview ? (
+            {scan || preview ? (
               <Button
-                disabled={busy || !preview.valid.length}
+                disabled={busy || !canImport}
                 onClick={() => void runImport()}
               >
-                {busy ? "导入中..." : "导入"}
+                {busy
+                  ? "导入中..."
+                  : scan && selected.size
+                    ? `导入 ${selected.size} 台`
+                    : "导入"}
               </Button>
             ) : null}
           </div>

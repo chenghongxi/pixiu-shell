@@ -12,6 +12,7 @@ mod files;
 mod hostkey;
 mod host_os;
 mod identity;
+mod importers;
 mod migrate;
 mod monitor;
 mod preferences;
@@ -454,6 +455,12 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 commands::group_move,
                 commands::group_delete,
                 commands::openssh_config_import,
+                commands::host_import_sources,
+                commands::host_import_scan,
+                commands::host_import_commit,
+                commands::host_import_pick_dir,
+                commands::host_import_pick_files,
+                commands::host_import_scan_files,
                 commands::batch_hosts_preview,
                 commands::batch_hosts_import,
                 commands::batch_hosts_template_save,

@@ -1433,11 +1433,11 @@
     border-color 0.12s ease,
     background-color 0.12s ease;
 }
-.batch-import-drop:hover:not(:disabled) {
+.batch-import-drop:hover:not([aria-disabled="true"]) {
   border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   background: color-mix(in srgb, var(--primary) 4%, var(--surface));
 }
-.batch-import-drop:disabled {
+.batch-import-drop[aria-disabled="true"] {
   cursor: progress;
   opacity: 0.7;
 }
@@ -1450,10 +1450,23 @@
   color: var(--secondary-foreground);
   font-size: 12px;
 }
-.batch-import-drop__text em {
+/* 与主色一致的文字链接，用于「点击上传 / 客户端导入」两个入口。 */
+.batch-import-drop__link {
   margin-left: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--primary);
-  font-style: normal;
+  font: inherit;
+  cursor: pointer;
+}
+.batch-import-drop__link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.batch-import-drop__link:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+  text-decoration: none;
 }
 .batch-import-drop__hint {
   margin-top: 0;
@@ -1491,6 +1504,41 @@
   height: 32px;
   padding: 0 14px;
   font-size: 13px;
+}
+/* 客户端会话预览：首列是勾选框，状态列区分可导入 / 已存在 / 无效。 */
+.batch-import-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.batch-import-table--check {
+  min-width: 600px;
+}
+.batch-import-table--check th:first-child,
+.batch-import-table--check td:first-child {
+  width: 34px;
+  padding-right: 0;
+}
+/* 会话预览可能几百行，限高后弹窗不会被撑出屏幕。 */
+.batch-import-preview--check {
+  max-height: 260px;
+}
+.batch-import-check {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.batch-import-check:disabled {
+  cursor: default;
+}
+.batch-import-muted {
+  color: var(--muted-foreground);
 }
 /* 导入模板：采用参考页的轻量双选项样式，主机批量导入入口与模板下载各司其职。 */
 .host-template-dialog[data-slot="dialog-content"] {
@@ -6621,7 +6669,7 @@ body,
   border-color: #4c4d4f;
   background: transparent;
 }
-.dark .batch-import-drop:hover:not(:disabled) {
+.dark .batch-import-drop:hover:not([aria-disabled="true"]) {
   border-color: #5d87ff;
   background: rgb(93 135 255 / 4%);
 }
