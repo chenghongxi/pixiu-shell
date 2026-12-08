@@ -1,5 +1,11 @@
 import { ArrowRight, ChevronDown, Tag, TerminalSquare } from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import type { Host } from "@/lib/api";
 import { ObjectStorageFolderIcon } from "./ObjectStorageFolderIcon";
 interface Branch {
@@ -15,6 +21,7 @@ export function HostTree({
   expanded,
   onExpand,
   selected,
+  selectedGroup,
   onSelect,
   onGroupSelect,
   onConnect,
@@ -30,6 +37,7 @@ export function HostTree({
   expanded: ReadonlySet<string>;
   onExpand: (key: string) => void;
   selected: string | null;
+  selectedGroup?: string | null;
   onSelect: (host: Host) => void;
   onGroupSelect?: (path: string) => void;
   onConnect: (host: Host) => void;
@@ -41,10 +49,12 @@ export function HostTree({
   tags: boolean;
 }) {
   const [draggingItem, setDraggingItem] = useState<DragItem | null>(null);
-  const pointerDrag = useRef<
-    | { item: DragItem; startX: number; startY: number; dragging: boolean }
-    | null
-  >(null);
+  const pointerDrag = useRef<{
+    item: DragItem;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  } | null>(null);
   const suppressClick = useRef(false);
   const suppressGroupClick = useRef(false);
   const dropGroupRef = useRef<string | null>(null);
@@ -66,7 +76,10 @@ export function HostTree({
       if (!current || tags) return;
       if (
         !current.dragging &&
-        Math.hypot(event.clientX - current.startX, event.clientY - current.startY) < 5
+        Math.hypot(
+          event.clientX - current.startX,
+          event.clientY - current.startY,
+        ) < 5
       )
         return;
       if (!current.dragging) {
@@ -93,10 +106,11 @@ export function HostTree({
         current?.dragging &&
         target &&
         (current.item.kind === "group" || current.item.host.group !== target)
-      )
-        current.item.kind === "host"
-          ? onHostDrop?.(current.item.host, target)
-          : onGroupDrop?.(current.item.path, target);
+      ) {
+        if (current.item.kind === "host")
+          onHostDrop?.(current.item.host, target);
+        else onGroupDrop?.(current.item.path, target);
+      }
     };
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
@@ -129,6 +143,7 @@ export function HostTree({
         open={open}
         className="host-group"
         data-group-name={branch.path}
+        data-selected={selectedGroup === branch.path || undefined}
         data-depth={depth}
         data-host-tree-group={branch.path}
         data-drop-target={dropGroup === branch.path || undefined}
@@ -167,14 +182,21 @@ export function HostTree({
           }}
         >
           <ChevronDown />
-          {tags ? <Tag /> : <ObjectStorageFolderIcon className="storage-folder-icon" />}
+          {tags ? (
+            <Tag />
+          ) : (
+            <ObjectStorageFolderIcon className="storage-folder-icon" />
+          )}
           <span>{branch.label}</span>
         </summary>
         <div className="host-group-children">
-          {[...branch.children.values()].map((child) => render(child, depth + 1))}
+          {[...branch.children.values()].map((child) =>
+            render(child, depth + 1),
+          )}
           {branch.hosts.map((host) => (
             <button
               key={host.id}
+              data-host-id={host.id}
               className={`host-row${host.id === selected ? " selected" : ""}${draggingItem?.kind === "host" && draggingItem.host.id === host.id ? " dragging" : ""}`}
               onClick={(event) => {
                 if (suppressClick.current) {

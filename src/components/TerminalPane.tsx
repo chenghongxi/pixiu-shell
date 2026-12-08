@@ -6,7 +6,11 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
-import { isAutomaticReadOnly, cleanDiagnosticOutput, hasDiagnosticPrompt } from "@/lib/diagnosis";
+import {
+  isAutomaticReadOnly,
+  cleanDiagnosticOutput,
+  hasDiagnosticPrompt,
+} from "@/lib/diagnosis";
 import {
   cleanTerminalTitle,
   extractShellInputState,
@@ -35,16 +39,12 @@ import {
   useImperativeHandle,
   type Ref,
   type CSSProperties,
-  type ButtonHTMLAttributes,
 } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import {
-  PlugZap,
-  Unplug,
   X,
-  GripVertical,
   Search,
   ChevronUp,
   ChevronDown,
@@ -54,7 +54,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
 
 import {
   command,
@@ -137,26 +136,18 @@ export function TerminalPane({
   active,
   preferences,
   ref,
-  title,
   baseTitle,
   hostName,
-  terminalTitle,
   onTitleUpdate,
-  onClose,
-  dragHandleProps,
 }: {
   target: Target;
   address: string;
   active: boolean;
   preferences: Preferences;
   ref?: Ref<TerminalHandle>;
-  title?: string;
   baseTitle: string;
   hostName?: string;
-  terminalTitle?: string;
   onTitleUpdate?: (title: string | null) => void;
-  onClose?: () => void;
-  dragHandleProps?: ButtonHTMLAttributes<HTMLButtonElement>;
 }) {
   const isWindowsShell =
     target.mode === "shell" && /Win/i.test(navigator.platform);
@@ -249,13 +240,9 @@ export function TerminalPane({
   const inputBuffer = useRef("");
   const inputNeedsSnapshot = useRef(false);
   const lastCommand = useRef("");
-  const [generation, setGeneration] = useState(0);
   const [status, setStatus] = useState<
     "connecting" | "connected" | "closed" | "error"
   >("connecting");
-  // Live connect stage reported by the backend ("正在认证"…), shown while
-  // connecting so a slow host does not look frozen.
-  const [stage, setStage] = useState("");
   const statusRef = useRef(status);
   const readyWaiters = useRef<Array<() => void>>([]);
   useEffect(() => {
@@ -319,7 +306,8 @@ export function TerminalPane({
     }
     const buffer = instance.buffer.active;
     const lineText =
-      buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
+      buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ??
+      "";
     if (isSensitiveTerminalPrompt(lineText)) {
       clearSuggestions();
       return;
@@ -389,7 +377,8 @@ export function TerminalPane({
         Math.round(surfaceRect.width - maxWidth - 8),
       ),
     );
-    const placeBelow = surfaceRect.height - cursorBottom >= 176 || cursorTop < 140;
+    const placeBelow =
+      surfaceRect.height - cursorBottom >= 176 || cursorTop < 140;
 
     const sameQueryAndList =
       suggestionInputRef.current.query === query &&
@@ -496,7 +485,10 @@ export function TerminalPane({
     };
     window.addEventListener(COMMAND_HISTORY_CHANGED_EVENT, onHistoryChanged);
     return () => {
-      window.removeEventListener(COMMAND_HISTORY_CHANGED_EVENT, onHistoryChanged);
+      window.removeEventListener(
+        COMMAND_HISTORY_CHANGED_EVENT,
+        onHistoryChanged,
+      );
     };
   }, [status, loadHistoryCache]);
   useImperativeHandle(ref, () => ({
@@ -594,7 +586,9 @@ export function TerminalPane({
       if (terminal.current?.buffer.active.type !== "normal")
         throw new Error("请退出交互式程序后再自动排查");
       if (!terminal.current || !visibleShellPrompt(terminal.current))
-        throw new Error("无法确认终端处于空闲的 Shell 提示符，请等待命令结束后重试");
+        throw new Error(
+          "无法确认终端处于空闲的 Shell 提示符，请等待命令结束后重试",
+        );
       signal?.throwIfAborted();
       const capture = {
         text: "",
@@ -686,7 +680,12 @@ export function TerminalPane({
       if (
         Array.from(text).some((char) => {
           const code = char.charCodeAt(0);
-          return code !== 9 && code !== 10 && code !== 13 && (code < 32 || code === 127);
+          return (
+            code !== 9 &&
+            code !== 10 &&
+            code !== 13 &&
+            (code < 32 || code === 127)
+          );
         })
       )
         throw new Error("字符串包含不支持的控制符");
@@ -703,7 +702,10 @@ export function TerminalPane({
           recordCommand(submitted);
         }
       }
-      inputBuffer.current = text.includes("\r") || text.includes("\n") ? "" : inputBuffer.current + text;
+      inputBuffer.current =
+        text.includes("\r") || text.includes("\n")
+          ? ""
+          : inputBuffer.current + text;
       terminal.current?.focus();
     },
   }));
@@ -795,7 +797,8 @@ export function TerminalPane({
         event.preventDefault();
         event.stopPropagation();
         const chosen =
-          currentSuggestions[activeSuggestionRef.current] ?? currentSuggestions[0];
+          currentSuggestions[activeSuggestionRef.current] ??
+          currentSuggestions[0];
         if (chosen) acceptSuggestionRef.current(chosen, false);
         return false;
       }
@@ -808,7 +811,8 @@ export function TerminalPane({
         event.preventDefault();
         event.stopPropagation();
         const chosen =
-          currentSuggestions[activeSuggestionRef.current] ?? currentSuggestions[0];
+          currentSuggestions[activeSuggestionRef.current] ??
+          currentSuggestions[0];
         if (chosen) acceptSuggestionRef.current(chosen, false);
         return false;
       }
@@ -816,7 +820,8 @@ export function TerminalPane({
         event.preventDefault();
         event.stopPropagation();
         const chosen =
-          currentSuggestions[activeSuggestionRef.current] ?? currentSuggestions[0];
+          currentSuggestions[activeSuggestionRef.current] ??
+          currentSuggestions[0];
         if (chosen) acceptSuggestionRef.current(chosen, true);
         return false;
       }
@@ -835,7 +840,6 @@ export function TerminalPane({
       return true;
     });
 
-    // Reconnect generation starts a fresh native session.
     // oxlint-disable-next-line react/set-state-in-effect
     setStatus("connecting");
     instance.writeln(
@@ -857,7 +861,9 @@ export function TerminalPane({
     }
     const onData = instance.onData((data) => {
       if (commandCapture.current) {
-        toast.info("自动排查采集中，请等待或在 AI 面板中停止", { id: "diagnosis-input" });
+        toast.info("自动排查采集中，请等待或在 AI 面板中停止", {
+          id: "diagnosis-input",
+        });
         return;
       }
       if (
@@ -993,9 +999,8 @@ export function TerminalPane({
           event.type === "status" &&
           !event.data.includes("connected")
         ) {
-          // Progress stages only move the status label; writing them into the
-          // buffer would push five grey lines above the login banner.
-          setStage(event.data);
+          // Keep intermediate connection progress out of the terminal buffer.
+          return;
         } else {
           if (commandCapture.current && event.type === "error")
             commandCapture.current.failure = event.data;
@@ -1050,7 +1055,7 @@ export function TerminalPane({
       fit.current = null;
       searchAddon.current = null;
     };
-  }, [target, generation, performTransfer, baseTitle, recordCommand, clearSuggestions]);
+  }, [target, performTransfer, baseTitle, recordCommand, clearSuggestions]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -1093,7 +1098,8 @@ export function TerminalPane({
   useEffect(() => {
     if (terminal.current) {
       const theme = (
-        terminalThemes[preferences.terminalTheme] ?? terminalThemes["pixiu-shell"]
+        terminalThemes[preferences.terminalTheme] ??
+        terminalThemes["pixiu-shell"]
       ).theme;
       // The window itself is blended once from preferences, so the theme keeps
       // its opaque background here.
@@ -1106,7 +1112,6 @@ export function TerminalPane({
     preferences.terminalTheme,
     preferences.fontSize,
     preferences.scrollback,
-    generation,
     active,
   ]);
 
@@ -1118,19 +1123,6 @@ export function TerminalPane({
     }
     syncSuggestionsRef.current();
   }, [active]);
-  async function disconnect() {
-    const current = id.current;
-    if (current) {
-      try {
-        await command("terminal_close", { id: current });
-        id.current = null;
-        clearSuggestions();
-        setStatus("closed");
-      } catch (error) {
-        toast.error(errorMessage(error));
-      }
-    }
-  }
   const showSuggestions =
     active &&
     status === "connected" &&
@@ -1156,16 +1148,6 @@ export function TerminalPane({
       </>
     );
   }
-  const statusLabel =
-    status === "connected"
-      ? target.mode === "shell"
-        ? "本机 Shell"
-        : "SSH 进程已启动"
-      : status === "connecting"
-        ? stage || "连接中"
-        : status === "error"
-          ? "连接异常"
-          : "已断开";
   return (
     <div
       className="terminal-pane"
@@ -1256,79 +1238,6 @@ export function TerminalPane({
           >
             <X />
           </Button>
-        </div>
-      ) : null}
-      {title ? (
-        <div
-          className="terminal-meta"
-          title="10 分钟无终端输入后自动断开；心跳和终端输出不延长空闲时间"
-        >
-          {title ? (
-            <button
-              type="button"
-              className="pane-drag-bar"
-              aria-label={`拖动窗格 ${title}`}
-              title="双击标题栏最大化 / 恢复；拖动边缘重排、中心交换；Alt 拖动终端区域"
-              {...dragHandleProps}
-            >
-              <GripVertical className="pane-grip" />
-              <span className={`connection-dot ${status}`} />
-              <strong className="pane-title">{title}</strong>
-              {terminalTitle ? (
-                <span className="pane-host-label">{baseTitle}</span>
-              ) : null}
-              <span className="pane-connection-label">{statusLabel}</span>
-            </button>
-          ) : (
-            <span className="terminal-status">
-              <span className={`connection-dot ${status}`} />
-              <span>{statusLabel}</span>
-            </span>
-          )}
-          {!title && terminalTitle ? (
-            <div className="terminal-runtime-title">
-              <strong>{terminalTitle}</strong>
-              <small>{baseTitle}</small>
-            </div>
-          ) : null}
-          {target.mode !== "shell" ? (
-            <CopyButton
-              className="terminal-address"
-              label={`复制 IP：${address}`}
-              value={address}
-            >
-              <span>{address}</span>
-            </CopyButton>
-          ) : (
-            <span className="terminal-address">本机</span>
-          )}
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              disabled={status === "connecting"}
-              aria-label={status === "connected" ? "断开终端" : "连接终端"}
-              title={status === "connected" ? "断开" : "连接"}
-              onClick={() =>
-                status === "connected"
-                  ? void disconnect()
-                  : setGeneration((value) => value + 1)
-              }
-            >
-              {status === "connected" ? <Unplug /> : <PlugZap />}
-            </Button>
-            {onClose ? (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`关闭窗格 ${title}`}
-                title="关闭窗格"
-                onClick={onClose}
-              >
-                <X />
-              </Button>
-            ) : null}
-          </div>
         </div>
       ) : null}
       <Dialog
@@ -1474,7 +1383,9 @@ export function TerminalPane({
                             void deleteCommandHistory(
                               entry.id,
                               !entry.sameScope,
-                            ).catch((error) => toast.error(errorMessage(error)));
+                            ).catch((error) =>
+                              toast.error(errorMessage(error)),
+                            );
                           }}
                         >
                           <X />

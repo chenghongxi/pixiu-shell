@@ -1,6 +1,10 @@
 import { ScreenLock } from "@/components/ScreenLock";
 import { HostKeyPrompt } from "@/components/HostKeyPrompt";
-import { effectiveShortcuts, shortcutMatches, userShortcutText } from "@/lib/shortcuts";
+import {
+  effectiveShortcuts,
+  shortcutMatches,
+  userShortcutText,
+} from "@/lib/shortcuts";
 import type { LockStatus } from "@/lib/api";
 import { applyWindowOpacity, GRAPHITE_BACKGROUND } from "@/lib/themes";
 import { HostSearch } from "@/components/HostSearch";
@@ -16,34 +20,28 @@ import {
 } from "react";
 import {
   LockKeyhole,
-  ListChecks,
-  Copy,
-  Columns2,
-  Rows2,
-  Maximize2,
-  PanelsTopLeft,
+  ArrowRightLeft,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
+  Copy,
   Folder,
   FolderPlus,
+  ListChecks,
   LoaderCircle,
   Moon,
-  Minus,
-  Pencil,
-  Plus,
   PackageSearch,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
   RefreshCw,
   Search,
   Server,
-  Square,
-  Settings2,
   Sun,
   Tag,
   TerminalSquare,
   Trash2,
   X,
-  ArrowRightLeft,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -70,13 +68,20 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Toaster } from "@/components/ui/sonner";
 import { ObjectStorageFolderIcon } from "@/components/ObjectStorageFolderIcon";
 import { AssistantIcon, MonitorIcon } from "@/components/MonitorIcon";
 import { HostEditor } from "@/components/HostEditor";
-import { Choice } from "@/components/Choice";
 import { SettingsPage } from "@/components/SettingsPage";
+import { DatabasesPage } from "@/components/DatabasesPage";
+import { HostTree } from "@/components/HostTree";
+import {
+  APP_NAV_ACTIONS,
+  APP_NAV_PLACES,
+  type AppNavItem,
+  type AppView,
+} from "@/lib/app-nav";
 import { listAiHistory, type AiConversation } from "@/lib/ai-history";
 import { BatchImportDialog } from "@/components/BatchImportDialog";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
@@ -106,21 +111,6 @@ const AiAssistant = lazy(() =>
 );
 import type { TerminalHandle } from "@/lib/terminal-ai";
 import { PanelDock } from "@/components/PanelDock";
-import { ResizeHandle } from "@/components/ResizeHandle";
-import {
-  measurePanes,
-  paneIds,
-  paneStyle,
-  removePane,
-  resizePane,
-  splitPane,
-  movePane,
-  swapPanes,
-  type PaneLayout,
-  type SplitAxis,
-} from "@/lib/pane-layout";
-import { usePaneDrag, type PaneDrop } from "@/hooks/use-pane-drag";
-import { HostTree } from "@/components/HostTree";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
 import { PacketCapture } from "@/components/PacketCapture";
@@ -135,9 +125,6 @@ interface Session {
 }
 function sessionTitle(session: Session) {
   return session.label || session.host.name;
-}
-function paneTitle(session: Session) {
-  return session.terminalTitle || sessionTitle(session);
 }
 const cacheKey = "pixiu-shell:preferences:v2";
 function cachedPreferences(): Preferences {
@@ -206,17 +193,12 @@ export default function App() {
         : "bash",
   );
   const [ready, setReady] = useState(!desktop);
-  const [view, setView] = useState<"workspace" | "settings" | "scripts">(
-    "workspace",
-  );
+  const [view, setView] = useState<AppView>("workspace");
   const [settingsTab, setSettingsTab] = useState("appearance");
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
   const [hostCreateOpen, setHostCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [resourceGroupFilter, setResourceGroupFilter] = useState<string | null>(
-    null,
-  );
   const [resourcePage, setResourcePage] = useState(1);
   const [workspaceHostPageSize, setWorkspaceHostPageSize] = useState(10);
   const [workspaceHostPageJump, setWorkspaceHostPageJump] = useState("1");
@@ -231,58 +213,56 @@ export default function App() {
   const [inlineEditingHostId, setInlineEditingHostId] = useState<string | null>(
     null,
   );
-  const [workspaceDeleteHosts, setWorkspaceDeleteHosts] = useState<
-    LocalHost[]
-  >([]);
+  const [workspaceDeleteHosts, setWorkspaceDeleteHosts] = useState<LocalHost[]>(
+    [],
+  );
   const [workspaceDeletingHosts, setWorkspaceDeletingHosts] = useState(false);
   const [workspaceHostKeyword, setWorkspaceHostKeyword] = useState("");
   const [workspaceHostNotice, setWorkspaceHostNotice] = useState(true);
   const [workspaceBatchImportOpen, setWorkspaceBatchImportOpen] =
     useState(false);
+  const [resourceGroupFilter, setResourceGroupFilter] = useState<string | null>(
+    null,
+  );
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(),
   );
+  const [hostTreeOpen, setHostTreeOpen] = useState(true);
+  const hostTreeRef = useRef<HTMLDivElement>(null);
+  const hostTreeMenuRef = useRef<HTMLDivElement>(null);
   const [hostTreeMenu, setHostTreeMenu] = useState<
     | { kind: "root"; x: number; y: number }
     | { kind: "group"; group: string; x: number; y: number }
     | { kind: "host"; host: LocalHost; x: number; y: number }
     | null
   >(null);
-  const [folderCreateParent, setFolderCreateParent] = useState<
-    string | null | undefined
-  >(undefined);
+  const [folderDialog, setFolderDialog] = useState<
+    | { kind: "create"; parent: string | null }
+    | { kind: "rename"; path: string }
+    | null
+  >(null);
   const [folderName, setFolderName] = useState("");
   const [folderSaving, setFolderSaving] = useState(false);
-  const [folderRenamePath, setFolderRenamePath] = useState<string | null>(null);
   const [folderDeletePath, setFolderDeletePath] = useState<string | null>(null);
   const [folderDeleting, setFolderDeleting] = useState(false);
   const [movingHost, setMovingHost] = useState<LocalHost | null>(null);
   const [moveTarget, setMoveTarget] = useState("");
   const [movingHostSaving, setMovingHostSaving] = useState(false);
   const [revealRevision, setRevealRevision] = useState(0);
-  const hostTree = useRef<HTMLDivElement>(null);
   const sessionBarRef = useRef<HTMLDivElement>(null);
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
-  const [keyword, setKeyword] = useState("");
-  const [loading] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [layouts, setLayouts] = useState<PaneLayout[]>([]);
-  const [maximizedLayoutPaneId, setMaximizedPaneId] = useState<string | null>(
-    null,
-  );
   const [fullscreen, setFullscreen] = useState(false);
-  const isWindowsPlatform = /Win/.test(navigator.platform);
-  const [attachPane, setAttachPane] = useState<{
-    id: string;
-    axis: SplitAxis;
-  } | null>(null);
-  const paneContainer = useRef<HTMLDivElement>(null);
-  const splitNumber = useRef(1);
+  const shellNumber = useRef(1);
   const [active, setActive] = useState("home");
   const [batchOpen, setBatchOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [aiResume, setAiResume] = useState<{ destination: string; item: AiConversation } | null>(null);
+  const [aiResume, setAiResume] = useState<{
+    destination: string;
+    item: AiConversation;
+  } | null>(null);
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const terminalHandles = useRef(new Map<string, TerminalHandle>());
@@ -293,20 +273,20 @@ export default function App() {
   } | null>(null);
   const [hostProfileTab, setHostProfileTab] =
     useState<HostProfileTab>("overview");
-  const search = useRef<HTMLInputElement>(null);
   const preferenceQueue = useRef<Promise<void>>(Promise.resolve());
   const prefsRef = useRef(preferences);
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("dark");
   useEffect(() => {
     if (!desktop || !ready || lockStatus.locked) return;
-    const clean = () => { void listAiHistory().catch((value) => toast.error(`清理 AI 会话失败：${errorMessage(value)}`)); };
+    const clean = () => {
+      void listAiHistory().catch((value) =>
+        toast.error(`清理 AI 会话失败：${errorMessage(value)}`),
+      );
+    };
     clean();
     const timer = window.setInterval(clean, 60 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [ready, lockStatus.locked]);
-  useEffect(() => {
-    setHostProfileTab("overview");
-  }, [selectedId]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     function apply() {
@@ -373,6 +353,7 @@ export default function App() {
   }, []);
   const refreshLocal = useCallback(async () => {
     if (!desktop) return;
+    setLoading(true);
     try {
       const [hosts, groups] = await Promise.all([
         command<LocalHost[]>("local_hosts"),
@@ -389,88 +370,70 @@ export default function App() {
       setLocalGroups(groups);
     } catch (error) {
       toast.error(errorMessage(error));
+    } finally {
+      setLoading(false);
     }
   }, []);
-  function folderLabel(path: string) {
-    return path.split("/").filter(Boolean).pop() ?? path;
+  function isHostFolder(path: string) {
+    return localGroups.some(
+      (name) => name === path || name.startsWith(`${path}/`),
+    );
   }
-  function folderParent(path: string) {
-    const parts = path.split("/").filter(Boolean);
-    return parts.length > 1 ? parts.slice(0, -1).join("/") : null;
-  }
-  function remapGroupKeys(current: Set<string>, from: string, to: string) {
+  function remapGroup(from: string, to: string | null) {
     const prefix = `local:group:${from}`;
-    const next = new Set<string>();
-    for (const key of current) {
-      if (key === prefix || key.startsWith(`${prefix}/`)) {
-        next.add(`local:group:${to}${key.slice(prefix.length)}`);
-      } else next.add(key);
-    }
-    return next;
+    setExpandedGroups((current) => {
+      const next = new Set<string>();
+      for (const key of current) {
+        if (key === prefix || key.startsWith(`${prefix}/`)) {
+          if (to) next.add(`local:group:${to}${key.slice(prefix.length)}`);
+        } else next.add(key);
+      }
+      return next;
+    });
+    setResourceGroupFilter((current) => {
+      if (preferences.groupBy !== "group" || !current) return current;
+      if (current === from) return to;
+      if (current.startsWith(`${from}/`))
+        return to ? `${to}${current.slice(from.length)}` : null;
+      return current;
+    });
   }
   function openFolderCreate(parent: string | null) {
     setHostTreeMenu(null);
-    setFolderRenamePath(null);
-    setFolderCreateParent(parent);
+    setFolderDialog({ kind: "create", parent });
     setFolderName("");
   }
   function openFolderRename(path: string) {
     setHostTreeMenu(null);
-    setFolderCreateParent(undefined);
-    setFolderRenamePath(path);
-    setFolderName(folderLabel(path));
-  }
-  function remapGroupFilter(from: string, to: string | null) {
-    setResourceGroupFilter((current) => {
-      if (!current) return current;
-      if (current === from) return to;
-      if (current.startsWith(`${from}/`)) {
-        return to ? `${to}${current.slice(from.length)}` : null;
-      }
-      return current;
-    });
+    setFolderDialog({ kind: "rename", path });
+    setFolderName(path.split("/").at(-1) ?? path);
   }
   async function saveFolder() {
+    if (!folderDialog || folderSaving) return;
     const name = folderName.trim();
-    if (!name) {
-      toast.error("请输入文件夹名称");
+    if (!name || name.includes("/")) {
+      toast.error(!name ? "请输入文件夹名称" : "文件夹名称不能包含 /");
       return;
     }
-    if (name.includes("/")) {
-      toast.error("文件夹名称不能包含 /");
-      return;
-    }
+    const previous = folderDialog.kind === "rename" ? folderDialog.path : null;
+    const parent =
+      folderDialog.kind === "create"
+        ? folderDialog.parent
+        : folderDialog.path.split("/").slice(0, -1).join("/");
+    const path = parent ? `${parent}/${name}` : name;
     setFolderSaving(true);
     try {
-      if (folderRenamePath) {
-        const parent = folderParent(folderRenamePath);
-        const path = parent ? `${parent}/${name}` : name;
-        if (path !== folderRenamePath) {
-          await command("group_save", {
-            previous: folderRenamePath,
-            name: path,
-          });
+      if (path !== previous) {
+        await command("group_save", { previous, name: path });
+        if (previous) remapGroup(previous, path);
+        else if (parent)
           setExpandedGroups((current) =>
-            remapGroupKeys(current, folderRenamePath, path),
+            new Set(current).add(`local:group:${parent}`),
           );
-          remapGroupFilter(folderRenamePath, path);
-          toast.success("文件夹已重命名");
-        }
-        setFolderRenamePath(null);
-      } else {
-        const path = folderCreateParent
-          ? `${folderCreateParent}/${name}`
-          : name;
-        await command("group_save", { previous: null, name: path });
-        setExpandedGroups((current) => {
-          const next = new Set(current);
-          if (folderCreateParent) next.add(`local:group:${folderCreateParent}`);
-          return next;
-        });
-        setFolderCreateParent(undefined);
-        toast.success("文件夹已创建");
+        await refreshLocal();
+        toast.success(previous ? "文件夹已重命名" : "文件夹已创建");
       }
-      await refreshLocal();
+      setFolderDialog(null);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -478,19 +441,11 @@ export default function App() {
     }
   }
   async function deleteFolder() {
-    if (!folderDeletePath) return;
+    if (!folderDeletePath || folderDeleting) return;
     setFolderDeleting(true);
     try {
       await command("group_delete", { name: folderDeletePath });
-      setExpandedGroups((current) => {
-        const prefix = `local:group:${folderDeletePath}`;
-        return new Set(
-          [...current].filter(
-            (key) => key !== prefix && !key.startsWith(`${prefix}/`),
-          ),
-        );
-      });
-      remapGroupFilter(folderDeletePath, null);
+      remapGroup(folderDeletePath, null);
       setFolderDeletePath(null);
       await refreshLocal();
       toast.success("文件夹已删除");
@@ -500,20 +455,21 @@ export default function App() {
       setFolderDeleting(false);
     }
   }
-  function openMoveHost(host: LocalHost) {
-    setHostTreeMenu(null);
-    setMovingHost(host);
-    setMoveTarget(host.group || "__unassigned__");
+  async function moveLocalHostToGroup(host: LocalHost, group: string) {
+    await command("save_host", {
+      host: { ...host, group },
+      password: null,
+    });
+    await refreshLocal();
   }
   async function moveHostToGroup() {
-    if (!movingHost) return;
+    if (!movingHost || movingHostSaving) return;
     setMovingHostSaving(true);
     try {
       await moveLocalHostToGroup(
         movingHost,
         moveTarget === "__unassigned__" ? "" : moveTarget,
       );
-      await refreshLocal();
       setMovingHost(null);
       toast.success("主机分组已更新");
     } catch (error) {
@@ -522,30 +478,18 @@ export default function App() {
       setMovingHostSaving(false);
     }
   }
-  async function moveLocalHostToGroup(host: LocalHost, group: string) {
-    await command("save_host", {
-      host: { ...host, group },
-      password: null,
-    });
-  }
   async function duplicateLocalHost(host: LocalHost) {
-    if (!host.id) {
-      toast.error("无法复制未保存的主机");
-      return;
-    }
     setHostTreeMenu(null);
+    if (!host.id) return;
     try {
       await command("duplicate_host", {
         id: host.id,
         name: uniqueLocalHostCopyName(host.name, localHosts, host.group),
       });
-      if (host.group) {
-        setExpandedGroups((current) => {
-          const next = new Set(current);
-          next.add(`local:group:${host.group}`);
-          return next;
-        });
-      }
+      if (host.group)
+        setExpandedGroups((current) =>
+          new Set(current).add(`local:group:${host.group}`),
+        );
       await refreshLocal();
       toast.success("已在当前分组创建副本");
     } catch (error) {
@@ -553,25 +497,40 @@ export default function App() {
     }
   }
   async function dropHostIntoGroup(host: Host, group: string) {
-    if (!host.local || host.local.group === group) return;
+    if (!host.local || host.group === group || preferences.groupBy !== "group")
+      return;
     try {
-      await moveLocalHostToGroup(host.local, group);
-      await refreshLocal();
+      await moveLocalHostToGroup(
+        host.local,
+        group === "未分组" && !isHostFolder(group) ? "" : group,
+      );
       toast.success(`已将“${host.name}”移动到“${group}”`);
     } catch (error) {
       toast.error(errorMessage(error));
     }
   }
   async function dropGroupIntoGroup(source: string, target: string) {
+    if (
+      preferences.groupBy !== "group" ||
+      !isHostFolder(source) ||
+      !isHostFolder(target)
+    )
+      return;
     const name = source.split("/").filter(Boolean).at(-1);
-    if (!name || `${target}/${name}` === source) return;
+    const path = `${target}/${name}`;
+    if (
+      !name ||
+      path === source ||
+      source === target ||
+      target.startsWith(`${source}/`)
+    )
+      return;
     try {
       await command("group_move", { source, target });
-      setExpandedGroups((current) => {
-        const next = new Set(current);
-        next.add(`local:group:${target}`);
-        return next;
-      });
+      remapGroup(source, path);
+      setExpandedGroups((current) =>
+        new Set(current).add(`local:group:${target}`),
+      );
       await refreshLocal();
       toast.success(`已将“${name}”移动到“${target}”`);
     } catch (error) {
@@ -591,6 +550,12 @@ export default function App() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [hostTreeMenu]);
+  useLayoutEffect(() => {
+    const menu = hostTreeMenuRef.current;
+    if (!hostTreeMenu || !menu) return;
+    menu.style.left = `${Math.max(8, Math.min(hostTreeMenu.x, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(hostTreeMenu.y, window.innerHeight - menu.offsetHeight - 8))}px`;
+  }, [hostTreeMenu]);
   useEffect(() => {
     // Synchronize native SQLite data once bootstrap has completed.
     // oxlint-disable-next-line react/set-state-in-effect
@@ -605,7 +570,7 @@ export default function App() {
     try {
       const value = await command<LockStatus>("screen_lock");
       setHostSearchOpen(false);
-      setAttachPane(null);
+      setHostTreeMenu(null);
       setLockStatus(value);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -648,11 +613,7 @@ export default function App() {
       });
       return;
     }
-    if (
-      !["search", "lock", "settings"].includes(action) &&
-      blocked
-    )
-      return;
+    if (!["search", "lock", "settings"].includes(action) && blocked) return;
     event.preventDefault();
     event.stopPropagation();
     if (action === "search") {
@@ -673,10 +634,6 @@ export default function App() {
     }
     if (action === "newShell") {
       newSystemShell();
-      return;
-    }
-    if (action === "splitRight" || action === "splitDown") {
-      splitActive(action === "splitRight" ? "row" : "column");
       return;
     }
     if (action === "closeTab") {
@@ -748,7 +705,10 @@ export default function App() {
     if (!model.trim()) {
       return Promise.reject(new Error("请选择有效的模型"));
     }
-    if (current.activeAiGatewayId !== gatewayId || !current.aiGateways.some((gateway) => gateway.id === gatewayId)) {
+    if (
+      current.activeAiGatewayId !== gatewayId ||
+      !current.aiGateways.some((gateway) => gateway.id === gatewayId)
+    ) {
       return Promise.reject(new Error("当前网关已变更，请重新选择模型"));
     }
     return patchPreferences({
@@ -776,7 +736,9 @@ export default function App() {
       });
       toast.success(`${host.address} SSH 连通正常`);
     } catch (error) {
-      toast.error(`${host.name}（${host.address}:${host.port}）：${errorMessage(error)}`);
+      toast.error(
+        `${host.name}（${host.address}:${host.port}）：${errorMessage(error)}`,
+      );
     } finally {
       setWorkspaceCheckingHosts((current) => {
         const next = new Set(current);
@@ -809,22 +771,32 @@ export default function App() {
   }
   function revealHost(host: Host, select = true) {
     setInlineEditingHostId(null);
-    const group =
-      preferences.groupBy === "tag" ? host.tags[0] || "无标签" : host.group;
-    if (select) setSelectedId(host.id);
-    setKeyword("");
-    const parts = group.split("/").filter(Boolean);
-    const expansionKeys = parts.map(
-      (_, index) =>
-        `local:${preferences.groupBy}:${parts.slice(0, index + 1).join("/")}`,
-    );
-    setExpandedGroups(new Set(expansionKeys));
-    setRevealRevision((value) => value + 1);
+    if (select) {
+      if (host.id !== selectedId) setHostProfileTab("overview");
+      setSelectedId(host.id);
+    }
+    const paths =
+      preferences.groupBy === "tag"
+        ? host.tags.length
+          ? host.tags
+          : ["无标签"]
+        : (host.groupPaths ?? [host.group]);
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      for (const path of paths) {
+        const parts = preferences.groupBy === "tag" ? [path] : path.split("/");
+        for (let index = 1; index <= parts.length; index++) {
+          next.add(
+            `local:${preferences.groupBy}:${parts.slice(0, index).join("/")}`,
+          );
+        }
+      }
+      return next;
+    });
+    setRevealRevision((current) => current + 1);
   }
   function openHostProfile(host: Host) {
-    setInlineEditingHostId(null);
-    setSelectedId(host.id);
-    setResourceGroupFilter(null);
+    revealHost(host);
     setView("workspace");
     setActive("home");
   }
@@ -877,29 +849,11 @@ export default function App() {
     setAiResume({ destination: match.id, item: { ...item } });
     setAiOpen(true);
   }
-  function dropLayoutSessions(ids: string[]) {
-    setLayouts((current) =>
-      current.flatMap((root) => {
-        let next: PaneLayout | null = root;
-        for (const id of ids) if (next) next = removePane(next, id);
-        return next ? [next] : [];
-      }),
-    );
-  }
   function closeSession(id: string) {
-    const siblings = layouts.find((root) => paneIds(root).includes(id));
-    const next = siblings
-      ? paneIds(siblings).find((pane) => pane !== id)
-      : undefined;
     setSessions((current) => current.filter((session) => session.id !== id));
-    dropLayoutSessions([id]);
     if (active === id) {
-      if (maximizedPaneId === id) setMaximizedPaneId(null);
       const index = sessions.findIndex((session) => session.id === id);
-      const survivor =
-        sessions.find((session) => session.id === next) ??
-        sessions[index + 1] ??
-        sessions[index - 1];
+      const survivor = sessions[index + 1] ?? sessions[index - 1];
       if (survivor) activateSession(survivor);
       else {
         setActive("home");
@@ -920,7 +874,7 @@ export default function App() {
   function systemSession(id = crypto.randomUUID()): Session {
     return {
       id,
-      label: `本机 ${systemShell} · ${splitNumber.current++}`,
+      label: `本机 ${systemShell} · ${shellNumber.current++}`,
       host: {
         id,
         name: `本机 ${systemShell}`,
@@ -932,16 +886,6 @@ export default function App() {
       },
       target: { mode: "shell", id },
     };
-  }
-  function toggleMaximizedPane(id: string) {
-    setActive(id);
-    if (
-      !layouts.some(
-        (root) => paneIds(root).includes(id) && paneIds(root).length > 1,
-      )
-    )
-      return;
-    setMaximizedPaneId(maximizedPaneId === id ? null : id);
   }
   async function toggleFullscreen() {
     if (!desktop) return;
@@ -981,148 +925,7 @@ export default function App() {
   function newSystemShell() {
     const next = systemSession();
     setSessions((current) => [...current, next]);
-    setLayouts((current) => [...current, { kind: "pane", id: next.id }]);
     activateSession(next);
-  }
-  function splitActive(axis: SplitAxis) {
-    const original = sessions.find((session) => session.id === active);
-    if (!original) {
-      newSystemShell();
-      return;
-    }
-    const group = layouts.find((root) => paneIds(root).includes(active));
-    if (group && paneIds(group).length >= 8) {
-      toast.info("每组最多支持 8 个窗格，可新建标签继续连接");
-      return;
-    }
-    const id = crypto.randomUUID(),
-      splitId = crypto.randomUUID();
-    const next =
-      original.target.mode === "shell"
-        ? systemSession(id)
-        : {
-            ...original,
-            id,
-            label: `${original.host.name} · ${splitNumber.current++}`,
-            terminalTitle: undefined,
-            target: { ...original.target },
-          };
-    setSessions((current) => [...current, next]);
-    setLayouts((current) => {
-      if (current.some((root) => paneIds(root).includes(active)))
-        return current.map((root) =>
-          splitPane(root, active, id, axis, splitId),
-        );
-      return [
-        ...current,
-        splitPane({ kind: "pane", id: active }, active, id, axis, splitId),
-      ];
-    });
-    activateSession(next);
-    setMaximizedPaneId(null);
-  }
-  function mergeSession() {
-    if (!attachPane) return;
-    const incoming = sessions.find((session) => session.id === attachPane.id);
-    const original = sessions.find((session) => session.id === active);
-    if (!incoming || !original || incoming.id === original.id) return;
-    const group = layouts.find((root) => paneIds(root).includes(active));
-    if (group && paneIds(group).length >= 8) {
-      toast.info("每组最多支持 8 个窗格");
-      return;
-    }
-    const splitId = crypto.randomUUID();
-    setLayouts((current) => {
-      const detached = current.flatMap((root) => {
-        const next = removePane(root, incoming.id);
-        return next ? [next] : [];
-      });
-      if (detached.some((root) => paneIds(root).includes(active)))
-        return detached.map((root) =>
-          splitPane(root, active, incoming.id, attachPane.axis, splitId),
-        );
-      return [
-        ...detached,
-        splitPane(
-          { kind: "pane", id: active },
-          active,
-          incoming.id,
-          attachPane.axis,
-          splitId,
-        ),
-      ];
-    });
-    setAttachPane(null);
-    activateSession(incoming);
-    setMaximizedPaneId(null);
-  }
-  function dockSession(sourceId: string, drop: PaneDrop) {
-    const incoming = sessions.find((session) => session.id === sourceId);
-    const target = sessions.find((session) => session.id === drop.targetId);
-    if (!incoming || !target || incoming.id === target.id) return false;
-    const targetGroup = layouts.find((root) =>
-      paneIds(root).includes(target.id),
-    );
-    if (
-      targetGroup &&
-      !paneIds(targetGroup).includes(sourceId) &&
-      paneIds(targetGroup).length >= 8
-    ) {
-      toast.info("每组最多支持 8 个窗格");
-      return false;
-    }
-    const splitId = crypto.randomUUID();
-    setLayouts((current) =>
-      drop.edge === "center"
-        ? swapPanes(current, sourceId, target.id)
-        : movePane(current, sourceId, target.id, drop.edge, splitId),
-    );
-    activateSession(incoming);
-    setMaximizedPaneId(null);
-    return true;
-  }
-  function reorderSession(sourceId: string, targetId: string, before: boolean) {
-    setSessions((current) => {
-      const from = current.findIndex((session) => session.id === sourceId);
-      if (from < 0) return current;
-      const next = current.slice();
-      const [item] = next.splice(from, 1);
-      let to = next.findIndex((session) => session.id === targetId);
-      if (to < 0 || !item) return current;
-      if (!before) to += 1;
-      next.splice(to, 0, item);
-      return next;
-    });
-  }
-  const { drag, bind: bindPaneDrag } = usePaneDrag({
-    activeId: active,
-    onDrop: dockSession,
-    onReorder: (sourceId, reorder) =>
-      reorderSession(sourceId, reorder.targetId, reorder.before),
-    onPreview: (id) => {
-      if (sessions.some((session) => session.id === id)) {
-        setActive(id);
-        setView("workspace");
-      }
-    },
-    onCancel: (id) =>
-      setActive(
-        id === "home" || sessions.some((session) => session.id === id)
-          ? id
-          : "home",
-      ),
-  });
-  function separatePanes() {
-    setMaximizedPaneId(null);
-    const group = layouts.find((root) => paneIds(root).includes(active));
-    if (!group) return;
-    setLayouts((current) =>
-      current.flatMap((root) =>
-        root === group
-          ? paneIds(root).map((id) => ({ kind: "pane" as const, id }))
-          : [root],
-      ),
-    );
   }
   function openConnection(host: Host, purpose: "terminal" | "files") {
     const target: Target = { mode: host.mode, id: host.id };
@@ -1135,7 +938,6 @@ export default function App() {
     else {
       const id = crypto.randomUUID();
       setSessions((current) => [...current, { id, host, target }]);
-      setLayouts((current) => [...current, { kind: "pane", id }]);
       setActive(id);
       revealHost(host, false);
     }
@@ -1164,6 +966,8 @@ export default function App() {
   const hosts = localHosts.map(fromLocal);
   const selected = hosts.find((host) => host.id === selectedId);
   const activeSession = sessions.find((session) => session.id === active);
+  const filesUnavailable =
+    !activeSession || activeSession.target.mode === "shell";
   const hostProfileOpen =
     view === "workspace" && active === "home" && !!selected;
   const filesInHostProfile = !!(
@@ -1184,54 +988,28 @@ export default function App() {
     view === "workspace" &&
     !!activeSession &&
     activeSession.target.mode !== "shell";
-  const activeLayout =
-    layouts.find((root) => paneIds(root).includes(active)) ??
-    (activeSession ? { kind: "pane" as const, id: active } : null);
-  const geometry = activeLayout
-    ? measurePanes(activeLayout)
-    : { panes: new Map(), dividers: [] };
-  const isSplit = geometry.panes.size > 1;
-  // Maximization belongs to the split group, while the visible pane follows
-  // its active tab. Other groups and the connection page remain accessible.
-  const maximizedPaneId =
-    isSplit &&
-    maximizedLayoutPaneId &&
-    geometry.panes.has(maximizedLayoutPaneId)
-      ? active
-      : null;
-  const otherSessions = sessions.filter(
-    (session) => !geometry.panes.has(session.id),
-  );
-  const normalizedKeyword = keyword.trim().toLowerCase();
-  const filtered = hosts.filter((host) =>
-    [
-      host.name,
-      host.address,
-      ...(host.searchAddresses ?? []),
-      host.group,
-      ...(host.groupPaths ?? [host.group]),
-      ...host.tags,
-    ].some((value) => value.toLowerCase().includes(normalizedKeyword)),
-  );
-  const resourceFiltered = filtered.filter((host) => {
-    if (!resourceGroupFilter) return true;
-    return preferences.groupBy === "tag"
-      ? host.tags.includes(resourceGroupFilter)
-      : (host.groupPaths ?? [host.group]).some(
-          (path) =>
-            path === resourceGroupFilter ||
-            path.startsWith(`${resourceGroupFilter}/`),
-        );
-  });
   const normalizedWorkspaceHostKeyword = workspaceHostKeyword
     .trim()
     .toLowerCase();
-  const workspaceResourceFiltered = resourceFiltered.filter(
+  const keywordFiltered = hosts.filter(
     (host) =>
       !normalizedWorkspaceHostKeyword ||
       [host.name, host.address, host.group, ...(host.groupPaths ?? [])].some(
         (value) => value.toLowerCase().includes(normalizedWorkspaceHostKeyword),
       ),
+  );
+  const workspaceResourceFiltered = keywordFiltered.filter(
+    (host) =>
+      !resourceGroupFilter ||
+      (preferences.groupBy === "tag"
+        ? (host.tags.length ? host.tags : ["无标签"]).includes(
+            resourceGroupFilter,
+          )
+        : (host.groupPaths ?? [host.group]).some(
+            (path) =>
+              path === resourceGroupFilter ||
+              path.startsWith(`${resourceGroupFilter}/`),
+          )),
   );
   const resourcePageCount = Math.max(
     1,
@@ -1242,6 +1020,24 @@ export default function App() {
     (safeWorkspaceHostPage - 1) * workspaceHostPageSize,
     safeWorkspaceHostPage * workspaceHostPageSize,
   );
+  function toggleHostGroup(key: string) {
+    setExpandedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+  function selectHostGroup(path: string | null) {
+    setResourceGroupFilter(path);
+    setInlineEditingHostId(null);
+    setSelectedId(null);
+    setWorkspaceSelectedHosts([]);
+    setResourcePage(1);
+    setWorkspaceHostPageJump("1");
+    setActive("home");
+    setView("workspace");
+  }
   const workspaceHostPageNumbers = Array.from(
     { length: Math.min(resourcePageCount, 5) },
     (_, index) => {
@@ -1258,10 +1054,10 @@ export default function App() {
     setWorkspaceHostPageJump(String(next));
   }
   const groups = new Map<string, Host[]>();
-  if (preferences.groupBy === "group" && !normalizedKeyword) {
+  if (preferences.groupBy === "group") {
     for (const name of localGroups) groups.set(name, []);
   }
-  for (const host of filtered) {
+  for (const host of hosts) {
     for (const name of preferences.groupBy === "tag"
       ? host.tags.length
         ? host.tags
@@ -1272,56 +1068,27 @@ export default function App() {
       else groups.set(name, [host]);
     }
   }
-  const dropTargetGroup = drag?.drop
-    ? layouts.find((root) => paneIds(root).includes(drag.drop!.targetId))
-    : undefined;
-  const dropBlocked = !!(
-    drag &&
-    dropTargetGroup &&
-    !paneIds(dropTargetGroup).includes(drag.sourceId) &&
-    paneIds(dropTargetGroup).length >= 8
-  );
-  const projectedLayouts =
-    drag?.drop && !dropBlocked
-      ? drag.drop.edge === "center"
-        ? swapPanes(layouts, drag.sourceId, drag.drop.targetId)
-        : movePane(
-            layouts,
-            drag.sourceId,
-            drag.drop.targetId,
-            drag.drop.edge,
-            "preview",
-          )
-      : [];
-  const projectedRoot = drag
-    ? projectedLayouts.find((root) => paneIds(root).includes(drag.sourceId))
-    : undefined;
-  const dropBounds =
-    projectedRoot && drag
-      ? measurePanes(projectedRoot).panes.get(drag.sourceId)
-      : drag?.drop
-        ? geometry.panes.get(drag.drop.targetId)
-        : undefined;
   useLayoutEffect(() => {
-    if (!revealRevision || preferences.sidebarHidden || loading) return;
-    const tree = hostTree.current;
-    const row = tree?.querySelector<HTMLElement>(
-      ".host-group[open] .host-row.selected",
-    );
+    if (!revealRevision || preferences.sidebarHidden || !hostTreeOpen) return;
+    const tree = hostTreeRef.current;
+    const id = activeSession?.host.id ?? selectedId;
+    const row = [
+      ...(tree?.querySelectorAll<HTMLElement>(".host-row") ?? []),
+    ].find((element) => element.dataset.hostId === id);
     if (!tree || !row) return;
-    const treeBounds = tree.getBoundingClientRect();
+    const bounds = tree.getBoundingClientRect();
     const rowBounds = row.getBoundingClientRect();
-    // Scroll only the host tree; never move the toolbar or terminal viewport.
-    if (rowBounds.top < treeBounds.top)
-      tree.scrollTop += rowBounds.top - treeBounds.top;
-    else if (rowBounds.bottom > treeBounds.bottom)
-      tree.scrollTop += rowBounds.bottom - treeBounds.bottom;
+    if (rowBounds.top < bounds.top)
+      tree.scrollTop += rowBounds.top - bounds.top;
+    else if (rowBounds.bottom > bounds.bottom)
+      tree.scrollTop += rowBounds.bottom - bounds.bottom;
   }, [
     revealRevision,
     expandedGroups,
     preferences.sidebarHidden,
-    loading,
-    localHosts,
+    hostTreeOpen,
+    selectedId,
+    activeSession?.host.id,
   ]);
   useLayoutEffect(() => {
     const bar = sessionBarRef.current;
@@ -1342,6 +1109,77 @@ export default function App() {
     else if (tabEnd > bar.scrollLeft + usableWidth)
       bar.scrollLeft = tabEnd - usableWidth;
   }, [active, sessions.length, view]);
+  function isNavActive(item: AppNavItem) {
+    return !!item.view && view === item.view;
+  }
+  function selectNav(item: AppNavItem) {
+    if (item.id === "local-shell") {
+      newSystemShell();
+      return;
+    }
+    if (item.id === "lock") {
+      void lockWorkspace();
+      return;
+    }
+    if (item.view === "settings") {
+      settings();
+      return;
+    }
+    if (item.id === "hosts") {
+      if (!preferences.sidebarHidden) {
+        setHostTreeOpen((current) => view !== "workspace" || !current);
+      }
+      selectHostGroup(null);
+      return;
+    }
+    if (item.view) setView(item.view);
+  }
+  function renderNavItem(item: AppNavItem) {
+    const Icon = item.icon;
+    const active = isNavActive(item);
+    return (
+      <Button
+        key={item.id}
+        type="button"
+        variant="ghost"
+        className="app-nav__item"
+        aria-label={item.label}
+        title={
+          item.id === "hosts" &&
+          !preferences.sidebarHidden &&
+          view === "workspace"
+            ? hostTreeOpen
+              ? "收起主机树"
+              : "展开主机树"
+            : item.label
+        }
+        aria-current={item.kind === "page" && active ? "page" : undefined}
+        aria-expanded={
+          item.id === "hosts"
+            ? hostTreeOpen && !preferences.sidebarHidden
+            : undefined
+        }
+        aria-controls={item.id === "hosts" ? "sidebar-host-tree" : undefined}
+        data-active={active}
+        onClick={() => selectNav(item)}
+        onContextMenu={
+          item.id === "hosts"
+            ? (event) => {
+                event.preventDefault();
+                setHostTreeMenu({
+                  kind: "root",
+                  x: event.clientX,
+                  y: event.clientY,
+                });
+              }
+            : undefined
+        }
+      >
+        <Icon />
+        <span className="app-nav__label">{item.label}</span>
+      </Button>
+    );
+  }
   return (
     <>
       <div
@@ -1351,9 +1189,8 @@ export default function App() {
           "app-shell",
           desktop && /Mac/.test(navigator.platform) && "native-macos",
         )}
-        data-sidebar-hidden={preferences.sidebarHidden || view !== "workspace"}
         data-view={view}
-        data-pane-dragging={!!drag}
+        data-sidebar-hidden={preferences.sidebarHidden ? "true" : undefined}
         data-fullscreen={fullscreen}
       >
         <header
@@ -1362,71 +1199,63 @@ export default function App() {
         >
           <div className="window-leading">
             <div className="traffic-light-space" aria-hidden="true" />
-            <strong>Pixiu Shell</strong>
+            <div className="traffic-lights" aria-label="窗口控制">
+              <button
+                type="button"
+                className="traffic-light traffic-light--close"
+                aria-label="关闭窗口"
+                title="关闭"
+                onClick={() => void closeWindow()}
+              >
+                <svg viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M3 3l4 4M7 3l-4 4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="traffic-light traffic-light--min"
+                aria-label="最小化窗口"
+                title="最小化"
+                onClick={() => void minimizeWindow()}
+              >
+                <svg viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M2.5 5h5" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="traffic-light traffic-light--max"
+                aria-label="最大化或还原窗口"
+                title="最大化 / 还原"
+                onClick={() => void toggleMaximizeWindow()}
+              >
+                <svg viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M5 2.5v5M2.5 5h5" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div className="window-drag-space" />
           <div className="window-actions">
             {view === "workspace" ? (
               <>
-                {activeSession ? (
-                  <>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="左右分屏"
-                      title="左右分屏（本机 Shell）"
-                      onClick={() => splitActive("row")}
-                    >
-                      <Columns2 />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="上下分屏"
-                      title="上下分屏（本机 Shell）"
-                      onClick={() => splitActive("column")}
-                    >
-                      <Rows2 />
-                    </Button>
-                    {otherSessions.length ? (
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label="合并标签分屏"
-                        title="将其他主机标签加入分屏"
-                        onClick={() =>
-                          setAttachPane({
-                            id: otherSessions[0].id,
-                            axis: "row",
-                          })
-                        }
-                      >
-                        <PanelsTopLeft />
-                      </Button>
-                    ) : null}
-                    {isSplit ? (
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label="取消分屏"
-                        title="恢复为独立标签，保留连接"
-                        onClick={separatePanes}
-                      >
-                        <Maximize2 />
-                      </Button>
-                    ) : null}
-                  </>
-                ) : null}
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="批量命令"
+                  title="批量命令"
+                  data-active={batchOpen}
+                  onClick={() => setBatchOpen((value) => !value)}
+                >
+                  <ListChecks />
+                </Button>
                 <Button
                   size="icon-sm"
                   variant="ghost"
                   aria-label="文件"
-                  title="文件管理"
+                  title={filesUnavailable ? "文件管理，请连接主机" : "文件管理"}
                   data-active={!!fileTarget}
-                  disabled={
-                    activeSession?.target.mode === "shell" ||
-                    (!activeSession && !selected)
-                  }
+                  disabled={filesUnavailable}
                   onClick={() => {
                     // 三个侧边面板可以同时打开，这里只切换自己。
                     if (activeSession) {
@@ -1442,9 +1271,6 @@ export default function App() {
                               username: activeSession.host.local?.username,
                             },
                       );
-                    } else if (selected) {
-                      setHostProfileTab("files");
-                      void connect(selected, "files");
                     }
                   }}
                 >
@@ -1466,7 +1292,10 @@ export default function App() {
                       size="icon-sm"
                       variant="ghost"
                       aria-label="主机监控"
-                      title="主机监控"
+                      title={
+                        activeSession ? "主机监控" : "主机监控，请连接主机"
+                      }
+                      disabled={!activeSession}
                       data-active={monitorOpen}
                       onClick={() => setMonitorOpen((value) => !value)}
                     >
@@ -1477,9 +1306,7 @@ export default function App() {
                       variant="ghost"
                       aria-label="网络抓包"
                       title={
-                        activeSession
-                          ? "网络抓包"
-                          : "请先连接主机后再使用网络抓包"
+                        activeSession ? "网络抓包" : "网络抓包，请连接主机"
                       }
                       disabled={!activeSession}
                       data-active={capturePanelOpen}
@@ -1491,275 +1318,147 @@ export default function App() {
                 ) : null}
               </>
             ) : null}
-          </div>
-          {isWindowsPlatform ? (
-            <div className="windows-controls" aria-label="窗口控制">
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="最小化窗口"
-                title="最小化"
-                onClick={() => void minimizeWindow()}
-              >
-                <Minus />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="最大化或还原窗口"
-                title="最大化 / 还原"
-                onClick={() => void toggleMaximizeWindow()}
-              >
-                <Square />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="windows-close"
-                aria-label="关闭窗口"
-                title="关闭"
-                onClick={() => void closeWindow()}
-              >
-                <X />
-              </Button>
-            </div>
-          ) : null}
-        </header>
-        <nav className="activity-rail" aria-label="主导航">
-          <div className="rail-brand">
-            <TerminalSquare />
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="主机管理"
-            title={
-              view !== "workspace"
-                ? "返回终端"
-                : preferences.sidebarHidden
-                  ? "展开主机列表"
-                  : "收起主机列表"
-            }
-            aria-expanded={view === "workspace" && !preferences.sidebarHidden}
-            aria-controls="host-sidebar"
-            data-active={view === "workspace"}
-            onClick={() => {
-              if (view !== "workspace") {
-                setView("workspace");
-                return;
-              }
-              void patchPreferences({
-                sidebarHidden: !prefsRef.current.sidebarHidden,
-              }).catch((error) => toast.error(errorMessage(error)));
-            }}
-          >
-            <Server />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="批量命令"
-            title="批量命令"
-            data-active={batchOpen && view === "workspace"}
-            onClick={() => {
-              setView("workspace");
-              setBatchOpen((value) => (view === "workspace" ? !value : true));
-            }}
-          >
-            <ListChecks />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="新建本机终端"
-            title="新建本机终端"
-            onClick={newSystemShell}
-          >
-            <TerminalSquare />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="配置中心"
-            title="配置中心"
-            data-active={view === "settings"}
-            onClick={() => settings()}
-          >
-            <Settings2 />
-          </Button>
-          <div className="rail-spacer" />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="锁定工作区"
-            title="锁定工作区"
-            onClick={() => void lockWorkspace()}
-          >
-            <LockKeyhole />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="切换黑白主题"
-            onClick={() =>
-              void patchPreferences({
-                theme: resolvedTheme === "dark" ? "light" : "dark",
-              }).catch((error) => toast.error(errorMessage(error)))
-            }
-          >
-            {resolvedTheme === "dark" ? <Sun /> : <Moon />}
-          </Button>
-        </nav>
-        <aside
-          className="sidebar"
-          id="host-sidebar"
-          hidden={preferences.sidebarHidden || view !== "workspace"}
-        >
-          <div className="sidebar-heading">
-            <span className="sidebar-heading__title">
-              主机
-            </span>
             <Button
+              size="icon-sm"
               variant="ghost"
-              size="icon-xs"
-              className="sidebar-heading__icon"
-              aria-label="刷新主机"
-              title="刷新主机"
-              disabled={loading}
-              onClick={() => void refreshLocal()}
+              aria-label="切换主题"
+              title={resolvedTheme === "dark" ? "切换亮色模式" : "切换深色模式"}
+              onClick={() =>
+                void patchPreferences({
+                  theme: resolvedTheme === "dark" ? "light" : "dark",
+                }).catch((error) => toast.error(errorMessage(error)))
+              }
             >
-              <RefreshCw className={loading ? "animate-spin" : undefined} />
+              {resolvedTheme === "dark" ? <Sun /> : <Moon />}
             </Button>
-            <div className="sidebar-heading__actions">
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="sidebar-heading__icon"
-                aria-label="添加主机"
-                title="添加主机"
-                onClick={() => setHostCreateOpen(true)}
+          </div>
+        </header>
+        <aside className="sidebar app-nav" aria-label="主导航">
+          <button
+            type="button"
+            className="app-nav__brand"
+            title="Pixiu Shell"
+            aria-label="Pixiu Shell"
+            onClick={() => setView("workspace")}
+          >
+            <span className="app-nav__mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none">
+                <path
+                  d="M7 8l12 8-12 8"
+                  stroke="currentColor"
+                  strokeWidth="5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M17.2 24h10"
+                  stroke="currentColor"
+                  strokeWidth="5.4"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+            <span className="app-nav__brand-name">Pixiu</span>
+          </button>
+          <nav className="app-nav__list app-nav__places" aria-label="功能模块">
+            <div className="app-nav__host-section">
+              {APP_NAV_PLACES.filter((item) => item.id === "hosts").map(
+                renderNavItem,
+              )}
+              <div
+                ref={hostTreeRef}
+                id="sidebar-host-tree"
+                className="host-tree app-nav__host-tree"
+                role="region"
+                aria-label="主机树"
+                hidden={preferences.sidebarHidden || !hostTreeOpen}
               >
-                <Plus />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="sidebar-heading__icon"
-                aria-label="切换分组方式"
-                title={
-                  preferences.groupBy === "group"
-                    ? "当前按分组，切换为标签"
-                    : "当前按标签，切换为分组"
-                }
-                onClick={() =>
-                  void patchPreferences({
-                    groupBy: preferences.groupBy === "group" ? "tag" : "group",
-                  }).catch((error) => toast.error(errorMessage(error)))
-                }
-              >
-                {preferences.groupBy === "group" ? <Folder /> : <Tag />}
-              </Button>
+                <HostTree
+                  groups={groups}
+                  prefix={`local:${preferences.groupBy}:`}
+                  expanded={expandedGroups}
+                  onExpand={toggleHostGroup}
+                  selected={activeSession?.host.id ?? selectedId}
+                  selectedGroup={resourceGroupFilter}
+                  tags={preferences.groupBy === "tag"}
+                  onGroupSelect={selectHostGroup}
+                  onSelect={openHostProfile}
+                  onConnect={(host) => void connect(host)}
+                  onRootContextMenu={(event) => {
+                    setHostTreeMenu({
+                      kind: "root",
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                  onGroupContextMenu={(group, event) => {
+                    const isFolder =
+                      preferences.groupBy === "group" && isHostFolder(group);
+                    setHostTreeMenu(
+                      isFolder
+                        ? {
+                            kind: "group",
+                            group,
+                            x: event.clientX,
+                            y: event.clientY,
+                          }
+                        : { kind: "root", x: event.clientX, y: event.clientY },
+                    );
+                  }}
+                  onHostContextMenu={(host, event) => {
+                    if (!host.local) return;
+                    setHostTreeMenu({
+                      kind: "host",
+                      host: host.local,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                  onHostDrop={(host, group) =>
+                    void dropHostIntoGroup(host, group)
+                  }
+                  onGroupDrop={(source, target) =>
+                    void dropGroupIntoGroup(source, target)
+                  }
+                />
+                {!hosts.length ? (
+                  <div className="sidebar-empty">暂无主机</div>
+                ) : null}
+              </div>
             </div>
-          </div>
-          <div className="host-search">
-            <SearchInput
-              ref={search}
-              aria-label="搜索主机"
-              placeholder="搜索主机、IP、标签"
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setResourcePage(1);
-              }}
-            />
-          </div>
-          <div className="host-tree" ref={hostTree}>
-            {loading || !ready ? (
-              <div className="table-empty">
-                <LoaderCircle className="animate-spin" />
-                加载中
-              </div>
-            ) : groups.size ? (
-              <HostTree
-                groups={groups}
-                prefix={`local:${preferences.groupBy}:`}
-                expanded={
-                  keyword.trim()
-                    ? new Set(
-                        [...groups.keys()].flatMap((path) => {
-                          const parts = path.split("/").filter(Boolean);
-                          return parts.map(
-                            (_, index) =>
-                              `local:${preferences.groupBy}:${parts
-                                .slice(0, index + 1)
-                                .join("/")}`,
-                          );
-                        }),
-                      )
-                    : expandedGroups
-                }
-                onExpand={(key) =>
-                  setExpandedGroups((current) => {
-                    const next = new Set(current);
-                    if (next.has(key)) next.delete(key);
-                    else next.add(key);
-                    return next;
-                  })
-                }
-                selected={selectedId}
-                tags={preferences.groupBy === "tag"}
-                onGroupSelect={(path) => {
-                  setInlineEditingHostId(null);
-                  setResourceGroupFilter(path);
-                  setResourcePage(1);
-                  setSelectedId(null);
-                }}
-                onSelect={openHostProfile}
-                onConnect={(host) => void connect(host)}
-                onRootContextMenu={(event) => {
-                  if (preferences.groupBy !== "group") return;
-                  setHostTreeMenu({
-                    kind: "root",
-                    x: event.clientX,
-                    y: event.clientY,
-                  });
-                }}
-                onGroupContextMenu={(group, event) => {
-                  if (preferences.groupBy !== "group") return;
-                  setHostTreeMenu({
-                    kind: "group",
-                    group,
-                    x: event.clientX,
-                    y: event.clientY,
-                  });
-                }}
-                onHostContextMenu={(host, event) => {
-                  if (!host.local) return;
-                  setHostTreeMenu({
-                    kind: "host",
-                    host: host.local,
-                    x: event.clientX,
-                    y: event.clientY,
-                  });
-                }}
-                onHostDrop={(host, group) => {
-                  if (preferences.groupBy !== "group") return;
-                  void dropHostIntoGroup(host, group);
-                }}
-                onGroupDrop={(source, target) => {
-                  if (preferences.groupBy !== "group") return;
-                  void dropGroupIntoGroup(source, target);
-                }}
-              />
-            ) : (
-              <div className="sidebar-empty">
-                {keyword ? "没有匹配的主机" : "暂无主机"}
-              </div>
+            {APP_NAV_PLACES.filter((item) => item.id !== "hosts").map(
+              renderNavItem,
             )}
-          </div>
+          </nav>
+          <div className="app-nav__spacer" />
+          <nav className="app-nav__list" aria-label="快捷操作">
+            {APP_NAV_ACTIONS.map(renderNavItem)}
+            <Button
+              type="button"
+              variant="ghost"
+              className="app-nav__item"
+              aria-label={preferences.sidebarHidden ? "展开菜单" : "收起菜单"}
+              title={preferences.sidebarHidden ? "展开菜单" : "收起菜单"}
+              onClick={() =>
+                void patchPreferences({
+                  sidebarHidden: !preferences.sidebarHidden,
+                }).catch((error) => toast.error(errorMessage(error)))
+              }
+            >
+              {preferences.sidebarHidden ? (
+                <PanelLeftOpen />
+              ) : (
+                <PanelLeftClose />
+              )}
+              <span className="app-nav__label">
+                {preferences.sidebarHidden ? "展开" : "收起"}
+              </span>
+            </Button>
+          </nav>
         </aside>
         {hostTreeMenu ? (
           <div
+            ref={hostTreeMenuRef}
             className="host-tree-menu"
             role="menu"
             style={{ left: hostTreeMenu.x, top: hostTreeMenu.y }}
@@ -1781,9 +1480,7 @@ export default function App() {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    void duplicateLocalHost(hostTreeMenu.host);
-                  }}
+                  onClick={() => void duplicateLocalHost(hostTreeMenu.host)}
                 >
                   <Copy />
                   拷贝
@@ -1791,7 +1488,11 @@ export default function App() {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => openMoveHost(hostTreeMenu.host)}
+                  onClick={() => {
+                    setMovingHost(hostTreeMenu.host);
+                    setMoveTarget(hostTreeMenu.host.group || "__unassigned__");
+                    setHostTreeMenu(null);
+                  }}
                 >
                   <ArrowRightLeft />
                   移动至分组
@@ -1800,8 +1501,8 @@ export default function App() {
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    setHostTreeMenu(null);
                     setWorkspaceDeleteHosts([hostTreeMenu.host]);
+                    setHostTreeMenu(null);
                   }}
                 >
                   <Trash2 />
@@ -1810,41 +1511,64 @@ export default function App() {
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() =>
-                    openFolderCreate(
-                      hostTreeMenu.kind === "group" ? hostTreeMenu.group : null,
-                    )
-                  }
-                >
-                  <FolderPlus />
-                  创建文件夹
-                </button>
-                {hostTreeMenu.kind === "group" ? (
+                {preferences.groupBy === "group" ? (
                   <>
                     <button
                       type="button"
                       role="menuitem"
-                      onClick={() => openFolderRename(hostTreeMenu.group)}
+                      onClick={() =>
+                        openFolderCreate(
+                          hostTreeMenu.kind === "group"
+                            ? hostTreeMenu.group
+                            : null,
+                        )
+                      }
                     >
-                      <Pencil />
-                      重命名
+                      <FolderPlus />
+                      创建文件夹
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setHostTreeMenu(null);
-                        setFolderDeletePath(hostTreeMenu.group);
-                      }}
-                    >
-                      <Trash2 />
-                      删除
-                    </button>
+                    {hostTreeMenu.kind === "group" ? (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openFolderRename(hostTreeMenu.group)}
+                        >
+                          <Pencil />
+                          重命名
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFolderDeletePath(hostTreeMenu.group);
+                            setHostTreeMenu(null);
+                          }}
+                        >
+                          <Trash2 />
+                          删除
+                        </button>
+                      </>
+                    ) : null}
                   </>
                 ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setHostTreeMenu(null);
+                    selectHostGroup(null);
+                    void patchPreferences({
+                      groupBy:
+                        preferences.groupBy === "group" ? "tag" : "group",
+                    }).catch((error) => toast.error(errorMessage(error)));
+                  }}
+                >
+                  {preferences.groupBy === "group" ? <Tag /> : <Folder />}
+                  {preferences.groupBy === "group"
+                    ? "按标签分组"
+                    : "按文件夹分组"}
+                </button>
               </>
             )}
           </div>
@@ -1874,6 +1598,9 @@ export default function App() {
               onTab={setSettingsTab}
               onContinueAi={continueAiConversation}
             />
+          </div>
+          <div className="module-page" hidden={view !== "databases"}>
+            <DatabasesPage />
           </div>
           <div className="terminal-workspace" hidden={view !== "workspace"}>
             <div
@@ -1920,22 +1647,12 @@ export default function App() {
                         )}
                         data-session-tab-id={session.id}
                         data-tauri-drag-region="false"
-                        data-drag-source={drag?.sourceId === session.id}
-                        data-reorder={
-                          drag?.reorder?.targetId === session.id
-                            ? drag.reorder.before
-                              ? "before"
-                              : "after"
-                            : undefined
-                        }
-                        {...bindPaneDrag(session.id)}
                       >
                         <button
-                          className="session-tab-drag"
+                          className="session-tab-label"
                           type="button"
-                          title="拖动调整标签顺序，或拖到终端边缘分屏"
+                          title={session.terminalTitle || sessionTitle(session)}
                           onClick={() => activateSession(session)}
-                          onDoubleClick={() => toggleMaximizedPane(session.id)}
                         >
                           <TerminalSquare />
                           <span>{sessionTitle(session)}</span>
@@ -1957,33 +1674,33 @@ export default function App() {
                   />
                 </div>
               ) : null}
-              <div className="session-content" ref={paneContainer}>
+              <div className="session-content">
                 <section className="connection-page" hidden={active !== "home"}>
                   {!selected && workspaceHostNotice ? (
                     <div className="workspace-host-tools">
                       <div className="host-notice">
-                          <svg
-                            className="host-notice__icon"
-                            viewBox="0 0 1024 1024"
-                            aria-hidden="true"
-                          >
-                            <path
-                              fill="currentColor"
-                              d="M512 64a448 448 0 1 1 0 896.064A448 448 0 0 1 512 64m67.2 275.072c33.28 0 60.288-23.104 60.288-57.344s-27.072-57.344-60.288-57.344c-33.28 0-60.16 23.104-60.16 57.344s26.88 57.344 60.16 57.344M590.912 699.2c0-6.848 2.368-24.64 1.024-34.752l-52.608 60.544c-10.88 11.456-24.512 19.392-30.912 17.28a12.99 12.99 0 0 1-8.256-14.72l87.68-276.992c7.168-35.136-12.544-67.2-54.336-71.296-44.096 0-108.992 44.736-148.48 101.504 0 6.784-1.28 23.68.064 33.792l52.544-60.608c10.88-11.328 23.552-19.328 29.952-17.152a12.8 12.8 0 0 1 7.808 16.128L388.48 728.576c-10.048 32.256 8.96 63.872 55.04 71.04 67.84 0 107.904-43.648 147.456-100.416z"
-                            />
-                          </svg>
-                          <span>
-                            管理主机，支持新增、编辑、删除、批量导入节点。节点可用于远程
-                            SSH 连接。
-                          </span>
-                          <button
-                            type="button"
-                            className="host-notice__close"
-                            aria-label="关闭提示"
-                            onClick={() => setWorkspaceHostNotice(false)}
-                          >
-                            <X />
-                          </button>
+                        <svg
+                          className="host-notice__icon"
+                          viewBox="0 0 1024 1024"
+                          aria-hidden="true"
+                        >
+                          <path
+                            fill="currentColor"
+                            d="M512 64a448 448 0 1 1 0 896.064A448 448 0 0 1 512 64m67.2 275.072c33.28 0 60.288-23.104 60.288-57.344s-27.072-57.344-60.288-57.344c-33.28 0-60.16 23.104-60.16 57.344s26.88 57.344 60.16 57.344M590.912 699.2c0-6.848 2.368-24.64 1.024-34.752l-52.608 60.544c-10.88 11.456-24.512 19.392-30.912 17.28a12.99 12.99 0 0 1-8.256-14.72l87.68-276.992c7.168-35.136-12.544-67.2-54.336-71.296-44.096 0-108.992 44.736-148.48 101.504 0 6.784-1.28 23.68.064 33.792l52.544-60.608c10.88-11.328 23.552-19.328 29.952-17.152a12.8 12.8 0 0 1 7.808 16.128L388.48 728.576c-10.048 32.256 8.96 63.872 55.04 71.04 67.84 0 107.904-43.648 147.456-100.416z"
+                          />
+                        </svg>
+                        <span>
+                          管理主机，支持新增、编辑、删除、批量导入节点。节点可用于远程
+                          SSH 连接。
+                        </span>
+                        <button
+                          type="button"
+                          className="host-notice__close"
+                          aria-label="关闭提示"
+                          onClick={() => setWorkspaceHostNotice(false)}
+                        >
+                          <X />
+                        </button>
                       </div>
                     </div>
                   ) : null}
@@ -2053,16 +1770,7 @@ export default function App() {
                         ))}
                       </div>
                       <div className="host-toolbar workspace-host-list-toolbar">
-                        {workspaceSelectedHosts.length === 0 ? (
-                          <Button
-                            className="host-primary-action"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setHostCreateOpen(true)}
-                          >
-                            新增主机
-                          </Button>
-                        ) : (
+                        {workspaceSelectedHosts.length ? (
                           <div className="host-toolbar__selected">
                             <span>已选 {workspaceSelectedHosts.length} 项</span>
                             <button
@@ -2089,7 +1797,18 @@ export default function App() {
                               批量删除
                             </Button>
                           </div>
-                        )}
+                        ) : null}
+                        {workspaceSelectedHosts.length === 0 ? (
+                          <div className="host-toolbar__links">
+                            <button
+                              type="button"
+                              className="host-link"
+                              onClick={() => setHostCreateOpen(true)}
+                            >
+                              新增主机
+                            </button>
+                          </div>
+                        ) : null}
                         <div className="host-toolbar__right">
                           <div className="host-toolbar__links">
                             <button
@@ -2118,6 +1837,7 @@ export default function App() {
                               variant="outline"
                               size="icon-sm"
                               aria-label="刷新主机列表"
+                              title="刷新主机列表"
                               disabled={loading}
                               onClick={() => void refreshLocal()}
                             >
@@ -2128,124 +1848,186 @@ export default function App() {
                           </div>
                         </div>
                       </div>
-                      <div className="data-table-wrap">
-                        <table className="data-table workspace-host-table">
-                          <thead>
-                            <tr>
-                              <th className="workspace-host-table__check">
-                                <input
-                                  type="checkbox"
-                                  aria-label="全选主机"
-                                  checked={
-                                    workspaceResourceFiltered.length > 0 &&
-                                    workspaceResourceFiltered.every((host) =>
-                                      workspaceSelectedHosts.includes(host.id),
-                                    )
-                                  }
-                                  onChange={(event) =>
-                                    setWorkspaceSelectedHosts(
-                                      event.target.checked
-                                        ? workspaceResourceFiltered.map(
-                                            (host) => host.id,
-                                          )
-                                        : [],
-                                    )
-                                  }
-                                />
-                              </th>
-                              <th>主机名称</th>
-                              <th>IP</th>
-                              <th className="workspace-host-table__port">
-                                端口
-                              </th>
-                              <th>认证类型</th>
-                              <th>分组</th>
-                              <th className="workspace-host-table__actions-head">
-                                操作
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {pagedResources.map((host) => (
-                              <tr
-                                key={host.id}
-                                data-selected={workspaceSelectedHosts.includes(
-                                  host.id,
-                                )}
-                                onDoubleClick={() => void connect(host)}
-                              >
-                                <td className="workspace-host-table__check">
+                      <div
+                        id="workspace-host-content"
+                        className="data-table-wrap"
+                      >
+                        <div className="workspace-host-table-scroll">
+                          <table
+                            className="data-table workspace-host-table"
+                            aria-label="主机列表"
+                          >
+                            <colgroup>
+                              <col className="workspace-host-table__col-check" />
+                              <col className="workspace-host-table__col-name" />
+                              <col className="workspace-host-table__col-address" />
+                              <col className="workspace-host-table__col-port" />
+                              <col className="workspace-host-table__col-auth" />
+                              <col className="workspace-host-table__col-group" />
+                              <col className="workspace-host-table__col-actions" />
+                            </colgroup>
+                            <thead>
+                              <tr>
+                                <th className="workspace-host-table__check">
                                   <input
                                     type="checkbox"
-                                    aria-label={`选择 ${host.name}`}
-                                    checked={workspaceSelectedHosts.includes(
-                                      host.id,
-                                    )}
+                                    aria-label="全选主机"
+                                    checked={
+                                      workspaceResourceFiltered.length > 0 &&
+                                      workspaceResourceFiltered.every((host) =>
+                                        workspaceSelectedHosts.includes(
+                                          host.id,
+                                        ),
+                                      )
+                                    }
                                     onChange={(event) =>
-                                      setWorkspaceSelectedHosts((current) =>
+                                      setWorkspaceSelectedHosts(
                                         event.target.checked
-                                          ? [...current, host.id]
-                                          : current.filter(
-                                              (id) => id !== host.id,
-                                            ),
+                                          ? workspaceResourceFiltered.map(
+                                              (host) => host.id,
+                                            )
+                                          : [],
                                       )
                                     }
                                   />
-                                </td>
-                                <td className="workspace-host-table__name">
-                                  {host.local ? (
-                                    <button
-                                      type="button"
-                                      className="workspace-host-table__name-link"
-                                      onClick={() =>
-                                        setWorkspaceEditingHost(host.local!)
-                                      }
-                                    >
-                                      {host.name}
-                                    </button>
-                                  ) : (
-                                    host.name
+                                </th>
+                                <th>主机名称</th>
+                                <th>IP</th>
+                                <th className="workspace-host-table__port">
+                                  端口
+                                </th>
+                                <th>认证类型</th>
+                                <th>分组</th>
+                                <th className="workspace-host-table__actions-head">
+                                  操作
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pagedResources.map((host) => (
+                                <tr
+                                  key={host.id}
+                                  className="workspace-host-row"
+                                  data-selected={workspaceSelectedHosts.includes(
+                                    host.id,
                                   )}
-                                </td>
-                                <td className="mono">{host.address}</td>
-                                <td className="workspace-host-table__port mono">
-                                  {host.port}
-                                </td>
-                                <td>
-                                  {host.local?.identityFile
-                                    ? "私钥"
-                                    : host.local?.hasPassword
-                                      ? "密码"
-                                      : "交互"}
-                                </td>
-                                <td className="workspace-host-table__group">
-                                  <GroupPath path={host.group} />
-                                </td>
-                                <td>
-                                  {host.local ? (
-                                    <div className="workspace-host-table__actions">
+                                  onDoubleClick={() => void connect(host)}
+                                >
+                                  <td className="workspace-host-table__check">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`选择 ${host.name}`}
+                                      checked={workspaceSelectedHosts.includes(
+                                        host.id,
+                                      )}
+                                      onChange={(event) =>
+                                        setWorkspaceSelectedHosts((current) =>
+                                          event.target.checked
+                                            ? [...current, host.id]
+                                            : current.filter(
+                                                (id) => id !== host.id,
+                                              ),
+                                        )
+                                      }
+                                    />
+                                  </td>
+                                  <td className="workspace-host-table__name">
+                                    {host.local ? (
                                       <button
                                         type="button"
-                                        className="host-link workspace-host-table__test"
-                                        disabled={
-                                          workspaceCheckingHosts.has(host.id)
-                                        }
+                                        className="workspace-host-table__name-link"
+                                        title={host.name}
                                         onClick={() =>
-                                          void testWorkspaceHost(host.local!)
+                                          setWorkspaceEditingHost(host.local!)
                                         }
                                       >
-                                        {workspaceCheckingHosts.has(host.id) ? (
-                                          <>
-                                            <LoaderCircle
-                                              className="animate-spin"
-                                              aria-hidden="true"
-                                            />
-                                            检测中
-                                          </>
-                                        ) : (
-                                          "检测连通性"
-                                        )}
+                                        {host.name}
                                       </button>
+                                    ) : (
+                                      host.name
+                                    )}
+                                  </td>
+                                  <td className="mono">{host.address}</td>
+                                  <td className="workspace-host-table__port mono">
+                                    {host.port}
+                                  </td>
+                                  <td>
+                                    {host.local?.identityFile
+                                      ? "私钥"
+                                      : host.local?.hasPassword
+                                        ? "密码"
+                                        : "交互"}
+                                  </td>
+                                  <td className="workspace-host-table__group">
+                                    <GroupPath path={host.group} />
+                                  </td>
+                                  <td>
+                                    {host.local ? (
+                                      <div className="workspace-host-table__actions">
+                                        <button
+                                          type="button"
+                                          className="host-link workspace-host-table__test"
+                                          disabled={workspaceCheckingHosts.has(
+                                            host.id,
+                                          )}
+                                          onClick={() =>
+                                            void testWorkspaceHost(host.local!)
+                                          }
+                                        >
+                                          {workspaceCheckingHosts.has(
+                                            host.id,
+                                          ) ? (
+                                            <>
+                                              <LoaderCircle
+                                                className="animate-spin"
+                                                aria-hidden="true"
+                                              />
+                                              检测中
+                                            </>
+                                          ) : (
+                                            "检测连通性"
+                                          )}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="host-link"
+                                          onClick={() => void connect(host)}
+                                        >
+                                          登录
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="host-link"
+                                          onClick={() =>
+                                            setWorkspaceEditingHost(host.local!)
+                                          }
+                                        >
+                                          编辑
+                                        </button>
+                                        <DropdownMenu>
+                                          <DropdownMenuTrigger asChild>
+                                            <button
+                                              type="button"
+                                              className="host-link workspace-host-more__trigger"
+                                            >
+                                              更多
+                                              <ChevronDown />
+                                            </button>
+                                          </DropdownMenuTrigger>
+                                          <DropdownMenuContent align="end">
+                                            <DropdownMenuItem
+                                              onSelect={() =>
+                                                setWorkspaceDeleteHosts([
+                                                  host.local!,
+                                                ])
+                                              }
+                                            >
+                                              删除
+                                            </DropdownMenuItem>
+                                          </DropdownMenuContent>
+                                        </DropdownMenu>
+                                      </div>
+                                    ) : (
                                       <button
                                         type="button"
                                         className="host-link"
@@ -2253,58 +2035,25 @@ export default function App() {
                                       >
                                         登录
                                       </button>
-                                      <button
-                                        type="button"
-                                        className="host-link"
-                                        onClick={() =>
-                                          setWorkspaceEditingHost(host.local!)
-                                        }
-                                      >
-                                        编辑
-                                      </button>
-                                      <DropdownMenu>
-                                        <DropdownMenuTrigger asChild>
-                                          <button
-                                            type="button"
-                                            className="host-link workspace-host-more__trigger"
-                                          >
-                                            更多
-                                            <ChevronDown />
-                                          </button>
-                                        </DropdownMenuTrigger>
-                                        <DropdownMenuContent align="end">
-                                          <DropdownMenuItem
-                                            onSelect={() =>
-                                              setWorkspaceDeleteHosts([
-                                                host.local!,
-                                              ])
-                                            }
-                                          >
-                                            删除
-                                          </DropdownMenuItem>
-                                        </DropdownMenuContent>
-                                      </DropdownMenu>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="host-link"
-                                      onClick={() => void connect(host)}
-                                    >
-                                      登录
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                         {!workspaceResourceFiltered.length ? (
                           <div className="connection-empty">
                             <TerminalSquare />
-                            <h3>准备好第一台主机</h3>
+                            <h3>
+                              {hosts.length
+                                ? "暂无匹配的主机"
+                                : "准备好第一台主机"}
+                            </h3>
                             <p>
-                              保存连接配置后，从这里打开终端或管理文件。无需登录。
+                              {hosts.length
+                                ? "当前分组或搜索条件下暂无主机。"
+                                : "保存连接配置后，从这里打开终端或管理文件。无需登录。"}
                             </p>
                             <Button
                               size="sm"
@@ -2381,7 +2130,13 @@ export default function App() {
                               >
                                 <SelectValue />
                               </SelectTrigger>
-                              <SelectContent className="host-pagination__size-content" position="popper" side="bottom" align="start" sideOffset={6}>
+                              <SelectContent
+                                className="host-pagination__size-content"
+                                position="popper"
+                                side="bottom"
+                                align="start"
+                                sideOffset={6}
+                              >
                                 {[10, 20, 30, 50, 100].map((size) => (
                                   <SelectItem key={size} value={String(size)}>
                                     {size}条/页
@@ -2426,58 +2181,7 @@ export default function App() {
                   <section
                     key={session.id}
                     className="session-view"
-                    hidden={
-                      maximizedPaneId
-                        ? session.id !== maximizedPaneId
-                        : !geometry.panes.has(session.id)
-                    }
-                    style={
-                      maximizedPaneId === session.id
-                        ? { inset: 0 }
-                        : geometry.panes.has(session.id)
-                          ? {
-                              ...paneStyle(geometry.panes.get(session.id)!),
-                              right: "auto",
-                              bottom: "auto",
-                            }
-                          : undefined
-                    }
-                    data-pane-id={session.id}
-                    data-pane-maximized={maximizedPaneId === session.id}
-                    data-pane-active={active === session.id}
-                    data-split={isSplit && !maximizedPaneId}
-                    onPointerDownCapture={(event) => {
-                      if (
-                        isSplit &&
-                        event.altKey &&
-                        (event.target as HTMLElement).closest(
-                          ".terminal-surface",
-                        )
-                      ) {
-                        bindPaneDrag<HTMLElement>(session.id).onPointerDown?.(
-                          event,
-                        );
-                        event.preventDefault();
-                        return;
-                      }
-                      if (
-                        active !== session.id &&
-                        !(event.target as HTMLElement).closest("button")
-                      )
-                        activateSession(session);
-                    }}
-                    onClickCapture={
-                      bindPaneDrag<HTMLElement>(session.id).onClickCapture
-                    }
-                    onFocusCapture={(event) => {
-                      if (
-                        active !== session.id &&
-                        (event.target as HTMLElement).closest(
-                          ".terminal-surface",
-                        )
-                      )
-                        activateSession(session);
-                    }}
+                    hidden={active !== session.id}
                   >
                     <Suspense
                       fallback={
@@ -2490,20 +2194,10 @@ export default function App() {
                             terminalHandles.current.set(session.id, handle);
                           else terminalHandles.current.delete(session.id);
                         }}
-                        dragHandleProps={{
-                          ...bindPaneDrag(session.id),
-                          onClick: () => activateSession(session),
-                          onDoubleClick: () => toggleMaximizedPane(session.id),
-                        }}
-                        title={isSplit ? paneTitle(session) : undefined}
                         baseTitle={session.label || session.host.name}
                         hostName={session.host.name}
-                        terminalTitle={session.terminalTitle}
                         onTitleUpdate={(title) =>
                           updateTerminalTitle(session.id, title)
-                        }
-                        onClose={
-                          isSplit ? () => closeSession(session.id) : undefined
                         }
                         address={session.host.address}
                         target={session.target}
@@ -2516,80 +2210,6 @@ export default function App() {
                     </Suspense>
                   </section>
                 ))}
-                {!maximizedPaneId &&
-                  geometry.dividers.map((divider) => (
-                    <ResizeHandle
-                      key={divider.id}
-                      axis={divider.axis}
-                      label={
-                        divider.axis === "row" ? "调整分屏宽度" : "调整分屏高度"
-                      }
-                      value={divider.ratio}
-                      min={0.15}
-                      max={0.85}
-                      style={
-                        divider.axis === "row"
-                          ? {
-                              left: `calc(${(divider.rect.x + divider.rect.width * divider.ratio) * 100}% - 3px)`,
-                              top: `${divider.rect.y * 100}%`,
-                              height: `${divider.rect.height * 100}%`,
-                              width: 6,
-                            }
-                          : {
-                              top: `calc(${(divider.rect.y + divider.rect.height * divider.ratio) * 100}% - 3px)`,
-                              left: `${divider.rect.x * 100}%`,
-                              width: `${divider.rect.width * 100}%`,
-                              height: 6,
-                            }
-                      }
-                      coordinate={(x, y) => {
-                        const bounds =
-                          paneContainer.current?.getBoundingClientRect();
-                        if (!bounds) return divider.ratio;
-                        return divider.axis === "row"
-                          ? ((x - bounds.left) / bounds.width -
-                              divider.rect.x) /
-                              divider.rect.width
-                          : ((y - bounds.top) / bounds.height -
-                              divider.rect.y) /
-                              divider.rect.height;
-                      }}
-                      onChange={(ratio) =>
-                        setLayouts((current) =>
-                          current.map((root) =>
-                            resizePane(root, divider.id, ratio),
-                          ),
-                        )
-                      }
-                    />
-                  ))}
-                {drag?.drop && dropBounds ? (
-                  <div
-                    className={cn(
-                      "pane-drop-preview",
-                      dropBlocked && "drop-blocked",
-                    )}
-                    style={{
-                      ...paneStyle(dropBounds),
-                      right: "auto",
-                      bottom: "auto",
-                    }}
-                    data-drop-edge={drag.drop.edge}
-                    aria-hidden="true"
-                  >
-                    <span>
-                      {dropBlocked
-                        ? "每组最多 8 个窗格"
-                        : {
-                            left: "放到左侧",
-                            right: "放到右侧",
-                            top: "放到上方",
-                            bottom: "放到下方",
-                            center: "交换窗格位置",
-                          }[drag.drop.edge]}
-                    </span>
-                  </div>
-                ) : null}
               </div>
               <PanelDock
                 width={preferences.aiPanelWidth ?? 400}
@@ -2615,13 +2235,11 @@ export default function App() {
                       key="chat"
                       preferences={preferences}
                       onSelectModel={selectAiModel}
-                      resume={aiResume?.destination === "chat" ? aiResume.item : null}
-                      historyScope=""
-                      visible={
-                        aiOpen &&
-                        !activeSession &&
-                        view === "workspace"
+                      resume={
+                        aiResume?.destination === "chat" ? aiResume.item : null
                       }
+                      historyScope=""
+                      visible={aiOpen && !activeSession && view === "workspace"}
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}
                     />
@@ -2632,7 +2250,11 @@ export default function App() {
                           key={session.id}
                           preferences={preferences}
                           onSelectModel={selectAiModel}
-                          resume={aiResume?.destination === session.id ? aiResume.item : null}
+                          resume={
+                            aiResume?.destination === session.id
+                              ? aiResume.item
+                              : null
+                          }
                           historyScope={aiHistoryScope(session)}
                           host={session.host}
                           target={session.target}
@@ -2719,58 +2341,6 @@ export default function App() {
             </span>
           </footer>
         </main>
-        <Dialog
-          open={!!attachPane}
-          onOpenChange={(open) => {
-            if (!open) setAttachPane(null);
-          }}
-        >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>将已有标签加入分屏</DialogTitle>
-              <DialogDescription>
-                保留原来的 SSH 连接，可以同时查看不同主机。
-              </DialogDescription>
-            </DialogHeader>
-            <FieldGroup>
-              <Field>
-                <FieldLabel>选择标签</FieldLabel>
-                <Choice
-                  label="选择分屏标签"
-                  value={attachPane?.id ?? ""}
-                  onChange={(id) =>
-                    setAttachPane((current) =>
-                      current ? { ...current, id } : null,
-                    )
-                  }
-                  options={otherSessions.map((session) => ({
-                    value: session.id,
-                    label: sessionTitle(session),
-                  }))}
-                />
-              </Field>
-              <Field>
-                <FieldLabel>分屏方向</FieldLabel>
-                <Choice
-                  label="分屏方向"
-                  value={attachPane?.axis ?? "row"}
-                  onChange={(axis) =>
-                    setAttachPane((current) =>
-                      current ? { ...current, axis: axis as SplitAxis } : null,
-                    )
-                  }
-                  options={[
-                    { value: "row", label: "左右并排" },
-                    { value: "column", label: "上下排列" },
-                  ]}
-                />
-              </Field>
-            </FieldGroup>
-            <DialogFooter>
-              <Button onClick={mergeSession}>加入分屏</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
         {hostSearchOpen ? (
           <HostSearch
             hosts={hosts}
@@ -2805,9 +2375,9 @@ export default function App() {
         />
       </div>
       <Dialog
-        open={folderCreateParent !== undefined}
+        open={!!folderDialog}
         onOpenChange={(open) => {
-          if (!open && !folderSaving) setFolderCreateParent(undefined);
+          if (!open && !folderSaving) setFolderDialog(null);
         }}
       >
         <DialogContent
@@ -2815,11 +2385,15 @@ export default function App() {
           showCloseButton={!folderSaving}
         >
           <DialogHeader>
-            <DialogTitle>新建文件夹</DialogTitle>
+            <DialogTitle>
+              {folderDialog?.kind === "rename" ? "重命名文件夹" : "新建文件夹"}
+            </DialogTitle>
             <DialogDescription>
-              {folderCreateParent
-                ? `将在“${folderCreateParent}”下创建子文件夹。`
-                : "创建后的文件夹可用于整理本地主机。"}
+              {folderDialog?.kind === "rename"
+                ? "请输入新的文件夹名称。"
+                : folderDialog?.parent
+                  ? `将在“${folderDialog.parent}”下创建子文件夹。`
+                  : "创建后的文件夹可用于整理本地主机。"}
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -2840,55 +2414,12 @@ export default function App() {
             <Button
               variant="outline"
               disabled={folderSaving}
-              onClick={() => setFolderCreateParent(undefined)}
+              onClick={() => setFolderDialog(null)}
             >
               取消
             </Button>
             <Button disabled={folderSaving} onClick={() => void saveFolder()}>
-              {folderSaving ? "创建中..." : "创建文件夹"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={!!folderRenamePath}
-        onOpenChange={(open) => {
-          if (!open && !folderSaving) setFolderRenamePath(null);
-        }}
-      >
-        <DialogContent
-          className="file-form-dialog gap-0 p-0 sm:max-w-[400px]"
-          showCloseButton={!folderSaving}
-        >
-          <DialogHeader>
-            <DialogTitle>重命名文件夹</DialogTitle>
-            <DialogDescription className="sr-only">
-              请输入新的文件夹名称。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="file-form">
-            <Input
-              autoFocus
-              maxLength={120}
-              placeholder="请输入名称"
-              value={folderName}
-              onFocus={(event) => event.currentTarget.select()}
-              onChange={(event) => setFolderName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void saveFolder();
-              }}
-            />
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={folderSaving}
-              onClick={() => setFolderRenamePath(null)}
-            >
-              取消
-            </Button>
-            <Button disabled={folderSaving} onClick={() => void saveFolder()}>
-              {folderSaving ? "重命名中..." : "重命名"}
+              {folderSaving ? "保存中..." : "保存"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2990,11 +2521,13 @@ export default function App() {
       >
         {workspaceDeleteHosts.length > 1 ? (
           <>
-            确定要删除选中的 <strong>{workspaceDeleteHosts.length}</strong> 台主机吗？
+            确定要删除选中的 <strong>{workspaceDeleteHosts.length}</strong>{" "}
+            台主机吗？
           </>
         ) : (
           <>
-            确定要删除主机 “<strong>{workspaceDeleteHosts[0]?.name}</strong>” 吗？
+            确定要删除主机 “<strong>{workspaceDeleteHosts[0]?.name}</strong>”
+            吗？
           </>
         )}
       </DeleteConfirmDialog>

@@ -59,8 +59,6 @@ function modifierDown(event: KeyboardEvent, name: "Meta" | "Control" | "Alt" | "
 export const shortcutActions = [
   { id: "search", label: "搜索主机与终端", default: "Mod+K" },
   { id: "newShell", label: "新建本机终端", default: "Mod+T" },
-  { id: "splitRight", label: "左右分屏", default: "Mod+D" },
-  { id: "splitDown", label: "上下分屏", default: "Mod+Shift+D" },
   { id: "closeTab", label: "关闭当前标签", default: "Mod+W" },
   { id: "nextTab", label: "下一个标签", default: "Ctrl+Tab" },
   { id: "previousTab", label: "上一个标签", default: "Ctrl+Shift+Tab" },
