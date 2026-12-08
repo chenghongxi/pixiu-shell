@@ -1,6 +1,56 @@
 import type { ITheme } from "@xterm/xterm";
 
-export const GRAPHITE_BACKGROUND = "#1b1b1b";
+type AppTheme = "light" | "dark";
+
+export function resolveAppTheme(
+  mode: AppTheme | "system",
+  systemDark: boolean,
+): AppTheme {
+  return mode === "light" || (mode === "system" && !systemDark)
+    ? "light"
+    : "dark";
+}
+
+export interface ThemeTransitionOrigin {
+  x: number;
+  y: number;
+}
+
+let activeThemeTransition: ViewTransition | undefined;
+
+export async function animateAppTheme(
+  update: () => void,
+  origin: ThemeTransitionOrigin,
+): Promise<void> {
+  activeThemeTransition?.skipTransition();
+  activeThemeTransition = undefined;
+  if (
+    !document.startViewTransition ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    update();
+    return;
+  }
+
+  const { x, y } = origin;
+  const radius = Math.hypot(
+    Math.max(x, window.innerWidth - x),
+    Math.max(y, window.innerHeight - y),
+  );
+  const root = document.documentElement;
+  root.style.setProperty("--theme-transition-x", `${x}px`);
+  root.style.setProperty("--theme-transition-y", `${y}px`);
+  root.style.setProperty("--theme-transition-radius", `${radius}px`);
+  const transition = document.startViewTransition(update);
+  activeThemeTransition = transition;
+  const cleanup = () => {
+    if (activeThemeTransition === transition) activeThemeTransition = undefined;
+  };
+  // A hidden WebView can skip snapshots while still committing the new theme.
+  void transition.ready.catch(() => {});
+  void transition.finished.then(cleanup, cleanup);
+  await transition.updateCallbackDone;
+}
 
 // 弹层不透明度始终高于页面表面（页面 60% 时弹层约 86%），
 // 避免亮色壁纸透过弹窗，同时跟随透明度设置自适应。
@@ -73,7 +123,7 @@ export const terminalThemes: Record<string, Palette> = {
   "pixiu-shell": {
     name: "Pixiu Shell Carbon",
     description: "统一石墨黑 · 清晰冷色",
-    theme: palette(GRAPHITE_BACKGROUND, "#d4d8e0", "#83b4ff", [
+    theme: palette("#1b1b1b", "#d4d8e0", "#83b4ff", [
       "#20242d",
       "#ed7a83",
       "#91c69b",

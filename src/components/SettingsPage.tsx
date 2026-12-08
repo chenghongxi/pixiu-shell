@@ -301,8 +301,8 @@ export function SettingsPage({
                           update("theme", value as Preferences["theme"])
                         }
                         options={[
-                          { value: "dark", label: "深色 · Graphite" },
-                          { value: "light", label: "浅色 · Porcelain" },
+                          { value: "dark", label: "深色模式" },
+                          { value: "light", label: "亮色模式" },
                           { value: "system", label: "跟随系统" },
                         ]}
                       />

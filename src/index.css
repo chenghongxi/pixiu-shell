@@ -10,50 +10,86 @@
   --window-opacity: 100%;
   /* Popups keep a higher opacity floor so wallpapers do not bleed through. */
   --popup-opacity: 100%;
-  --background-solid: #f4f5f7;
+  /* Match pixiu-ui's canvas, box, gray and interaction tokens. */
+  --background-solid: #f4f6fa;
   --background: color-mix(
     in srgb,
     var(--background-solid) var(--window-opacity),
     transparent
   );
-  --foreground: #24272e;
+  --foreground: #383853;
   --card-solid: #ffffff;
   --card: color-mix(in srgb, var(--card-solid) var(--window-opacity), transparent);
-  --card-foreground: #24272e;
-  --popover-solid: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover-solid: var(--card-solid);
   --popover: color-mix(
     in srgb,
     var(--popover-solid) var(--popup-opacity),
     transparent
   );
-  --popover-foreground: #24272e;
-  --primary: #335ed6;
+  --popover-foreground: var(--foreground);
+  --primary: #5d87ff;
   --primary-foreground: #ffffff;
-  --secondary: color-mix(in srgb, #e8ebef var(--window-opacity), transparent);
-  --secondary-foreground: #586273;
-  --muted: color-mix(in srgb, #eceef2 var(--window-opacity), transparent);
-  --muted-foreground: #727b8b;
-  --accent: color-mix(in srgb, #eaf0fc var(--window-opacity), transparent);
-  --accent-foreground: #335ed6;
+  --secondary: color-mix(
+    in srgb,
+    var(--secondary-solid) var(--window-opacity),
+    transparent
+  );
+  --secondary-foreground: #4d5875;
+  --muted-solid: #f2f4f5;
+  --muted: color-mix(
+    in srgb,
+    var(--muted-solid) var(--window-opacity),
+    transparent
+  );
+  --muted-foreground: #7987a1;
+  --accent-solid: #eaf1ff;
+  --accent: color-mix(
+    in srgb,
+    var(--accent-solid) var(--window-opacity),
+    transparent
+  );
+  --accent-foreground: #2f6bff;
   --destructive: #c34750;
-  --border: #dce4ee;
-  --input: color-mix(in srgb, #e9ecf1 var(--window-opacity), transparent);
+  --border: #e2e8ee;
+  --input: color-mix(
+    in srgb,
+    var(--input-solid) var(--window-opacity),
+    transparent
+  );
   /* 实色版本：供实色弹窗内部的控件使用，不吃窗口透明度 */
-  --input-solid: #e9ecf1;
-  --secondary-solid: #e8ebef;
-  --active-solid: #dce1e9;
-  --ring: #6688dd;
+  --input-solid: #ffffff;
+  --input-border: #dcdfe6;
+  --secondary-solid: #f2f4f5;
+  --active-solid: var(--secondary-solid);
+  --hover-solid: #f5f8fc;
+  --ring: var(--primary);
   --radius: 0.4rem;
-  --rail: color-mix(in srgb, #e7e9ed var(--window-opacity), transparent);
-  --sidebar: color-mix(in srgb, #eceef2 var(--window-opacity), transparent);
-  --toolbar: color-mix(in srgb, #e7e9ed var(--window-opacity), transparent);
-  --surface-solid: #f0f1f4;
-  --surface: color-mix(in srgb, #f0f1f4 var(--window-opacity), transparent);
-  --active: color-mix(in srgb, #dce1e9 var(--window-opacity), transparent);
-  --hover: color-mix(in srgb, #e3e6ec var(--window-opacity), transparent);
+  --rail: var(--card);
+  --sidebar: var(--card);
+  --toolbar: var(--rail);
+  --surface-solid: #f9fafb;
+  --surface: color-mix(
+    in srgb,
+    var(--surface-solid) var(--window-opacity),
+    transparent
+  );
+  --active: var(--secondary);
+  --hover: color-mix(
+    in srgb,
+    var(--hover-solid) var(--window-opacity),
+    transparent
+  );
   --green: #33805a;
-  --status: color-mix(in srgb, #e7e9ed var(--window-opacity), transparent);
+  --status: var(--rail);
+  --btn-tint: #ffffff;
+  --primary-subtle: color-mix(in srgb, var(--primary) 10%, var(--btn-tint));
+  --primary-hover: color-mix(in srgb, var(--primary) 70%, var(--btn-tint));
+  --primary-active: color-mix(in srgb, var(--primary) 80%, #000);
   --shadow: 0 8px 30px #15274312;
+  --panel: var(--card);
+  --gutter: var(--background);
+  --panel-shadow: 0 3px 14px #18243908;
   --tone-teal: #087f83;
   --tone-amber: #a7680b;
   --tone-violet: #7952c3;
@@ -64,54 +100,75 @@
   color-scheme: light;
 }
 :root.dark {
-  --background-solid: var(--graphite-background, #1b1b1b);
-  --background: color-mix(
-    in srgb,
-    var(--background-solid) var(--window-opacity),
-    transparent
-  );
-  --foreground: #d8dce5;
-  --card-solid: #242424;
-  --card: color-mix(in srgb, var(--card-solid) var(--window-opacity), transparent);
-  --card-foreground: #d8dce5;
-  --popover-solid: #292929;
-  --popover: color-mix(
-    in srgb,
-    var(--popover-solid) var(--popup-opacity),
-    transparent
-  );
-  --popover-foreground: #d8dce5;
-  --primary: #7b9cf5;
-  --primary-foreground: #101828;
-  --secondary: color-mix(in srgb, #303030 var(--window-opacity), transparent);
-  --secondary-foreground: #b9bbc1;
-  --muted: color-mix(in srgb, #242424 var(--window-opacity), transparent);
-  --muted-foreground: #999ba3;
-  --accent: color-mix(in srgb, #303030 var(--window-opacity), transparent);
-  --accent-foreground: #a7bfff;
+  --background-solid: #070707;
+  --foreground: #c7c7d1;
+  --card-solid: #161618;
+  --secondary-solid: #202226;
+  --secondary-foreground: #ababba;
+  --muted-solid: #17171c;
+  --muted-foreground: #8f8fa3;
+  --accent-solid: rgb(47 107 255 / 14%);
+  --accent-foreground: var(--primary);
   --destructive: #ed8187;
-  --border: #303030;
-  --input: color-mix(in srgb, #2e2e2e var(--window-opacity), transparent);
-  --input-solid: #2e2e2e;
-  --secondary-solid: #303030;
-  --active-solid: #353535;
-  --ring: #7897e9;
-  --rail: color-mix(in srgb, #181818 var(--window-opacity), transparent);
-  --sidebar: color-mix(in srgb, #202020 var(--window-opacity), transparent);
-  --toolbar: color-mix(in srgb, #181818 var(--window-opacity), transparent);
-  --surface-solid: #282828;
-  --surface: color-mix(in srgb, #282828 var(--window-opacity), transparent);
-  --active: color-mix(in srgb, #353535 var(--window-opacity), transparent);
-  --hover: color-mix(in srgb, #2d2d2d var(--window-opacity), transparent);
+  --border: rgb(255 255 255 / 10%);
+  --input-solid: #141414;
+  --input-border: #4c4d4f;
+  --hover-solid: #252530;
+  --surface-solid: #17171c;
   --green: #86bd9c;
-  --status: color-mix(in srgb, #181818 var(--window-opacity), transparent);
   --shadow: 0 8px 30px #0004;
+  --btn-tint: #000000;
+  --panel-shadow: 0 3px 14px #00000012;
   --tone-teal: #58cbbb;
   --tone-amber: #e4b568;
   --tone-violet: #b5a0ee;
-  --chart-blue: #7b9cf5;
+  --chart-blue: var(--primary);
   --chart-axis: #444;
   color-scheme: dark;
+}
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
+  transition: none !important;
+}
+/* Same circular reveal and dark-mode reverse as pixiu-ui. */
+::view-transition-group(root) {
+  animation-duration: 0.5s;
+}
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+  z-index: 1;
+}
+::view-transition-new(root) {
+  animation: pixiu-theme-clip 0.5s ease-in both;
+  mix-blend-mode: normal;
+  z-index: 9999;
+}
+.dark::view-transition-old(root) {
+  animation: pixiu-theme-clip 0.5s ease-in reverse both;
+  z-index: 9999;
+}
+.dark::view-transition-new(root) {
+  animation: none;
+  z-index: 1;
+}
+@keyframes pixiu-theme-clip {
+  from {
+    clip-path: circle(0 at var(--theme-transition-x) var(--theme-transition-y));
+  }
+  to {
+    clip-path: circle(
+      var(--theme-transition-radius) at var(--theme-transition-x)
+        var(--theme-transition-y)
+    );
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
 }
 @theme inline {
   --color-background: var(--background);
@@ -679,21 +736,15 @@
 }
 
 /* ── 按钮统一为 pixiu-ui（Element Plus）风格 ── */
-:root {
-  --btn-tint: #ffffff;
-}
-:root.dark {
-  --btn-tint: #000000;
-}
 [data-slot="button"] {
   border-radius: 4px;
 }
 /* 主按钮：hover 变浅 30%、active 加深 20% */
 [data-slot="button"][data-variant="default"]:not(:disabled):hover {
-  background: color-mix(in srgb, var(--primary) 70%, var(--btn-tint));
+  background: var(--primary-hover);
 }
 [data-slot="button"][data-variant="default"]:not(:disabled):active {
-  background: color-mix(in srgb, var(--primary) 80%, #000);
+  background: var(--primary-active);
 }
 .workspace-stats {
   display: grid;
@@ -771,20 +822,6 @@
 }
 .workspace-host-tools .host-notice {
   margin-bottom: 0;
-}
-.workspace-host-list {
-  --primary: #5d87ff;
-  --host-link: #5d87ff;
-}
-.dark .workspace-host-list {
-  --foreground: #c7c7d1;
-  --muted-foreground: #9b9ba3;
-  --border: #303030;
-  --secondary-solid: #1f1f1f;
-  --host-link: #5d87ff;
-}
-.workspace-host-list .host-link {
-  color: var(--host-link);
 }
 .workspace-host-list .workspace-stats {
   margin-bottom: 16px;
@@ -903,7 +940,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #5d87ff;
+  color: var(--primary);
   font: inherit;
   font-weight: 500;
   cursor: default;
@@ -914,7 +951,7 @@
   vertical-align: middle;
 }
 .workspace-host-table__name-link:hover {
-  color: #415eb2;
+  color: var(--primary-hover);
 }
 .workspace-host-table__actions {
   display: flex;
@@ -927,17 +964,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #5d87ff;
+  color: var(--primary);
   font-size: 12px;
   text-decoration: none;
 }
 .workspace-host-table__actions .host-link:hover,
 .workspace-host-more__trigger:hover {
-  color: #415eb2;
+  color: var(--primary-hover);
   text-decoration: none;
 }
 .workspace-host-table__actions .host-link:disabled {
-  color: #2e437f;
+  color: var(--muted-foreground);
 }
 .workspace-host-table__actions .workspace-host-table__test {
   gap: 4px;
@@ -1073,22 +1110,21 @@
 .host-toolbar__fields {
   gap: 8px;
 }
-/* 主操作按钮：对齐 pixiu-ui 的 ElButton 默认态（36px、#141414 底、主色描边）。 */
+/* Match pixiu-ui's outlined primary action in both themes. */
 .host-primary-action[data-slot="button"][data-variant="outline"] {
   height: 36px;
   padding: 0 15px;
   border: 1px solid var(--primary);
   border-radius: 4px;
-  background: #141414;
+  background: var(--input);
   box-shadow: none;
   color: var(--primary);
   font-size: 14px;
   font-weight: 400;
 }
 .host-primary-action[data-slot="button"][data-variant="outline"]:hover {
-  /* pixiu-ui's dark ElButton: --el-color-primary-light-9. */
   border-color: var(--primary);
-  background: #090d19;
+  background: var(--primary-subtle);
   color: var(--primary);
 }
 /* 图标按钮（刷新）：pixiu-ui 是 32px 无描边的小方块，比 36px 的按钮矮一档 */
@@ -1096,14 +1132,8 @@
   width: 32px;
   height: 32px;
   border-color: transparent;
-  background: #1f1f24;
+  background: var(--secondary);
   color: var(--muted-foreground);
-}
-.dark
-  .host-toolbar
-  [data-slot="button"][data-variant="outline"][data-size="icon-sm"] {
-  border-color: transparent;
-  background: var(--secondary-solid);
 }
 .host-toolbar
   [data-slot="button"][data-variant="outline"][data-size="icon-sm"]:hover {
@@ -1132,13 +1162,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #5d87ff;
+  color: var(--primary);
   font-weight: 400;
   text-decoration: none;
   transition: color 0.1s;
 }
 .host-toolbar__links .host-link:hover {
-  color: #2e437f;
+  color: var(--primary-hover);
   text-decoration: none;
 }
 .host-link:disabled {
@@ -1155,14 +1185,10 @@
   max-width: 100%;
   height: 36px;
   padding: 0 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input-border);
   border-radius: 4px;
-  background: #141414;
+  background: var(--input);
   color: var(--muted-foreground);
-}
-/* 暗色描边比填充亮一档（pixiu-ui 的 el-input 是 #4c4d4f 压 #141414），否则框线糊在底色里 */
-.dark .host-filter {
-  border-color: #4c4d4f;
 }
 .host-filter:focus-within {
   border-color: var(--ring);
@@ -1206,7 +1232,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 1px solid #4c4d4f;
+  border: 1px solid var(--input-border);
   border-radius: 4px;
   background: transparent;
   color: var(--secondary-foreground);
@@ -1231,7 +1257,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 1px solid #4c4d4f;
+  border: 1px solid var(--input-border);
   border-radius: 4px;
   background: transparent;
   color: var(--foreground);
@@ -1252,9 +1278,9 @@
   height: 32px;
   margin-left: 8px;
   padding: 0 10px;
-  border: 1px solid #4c4d4f;
+  border: 1px solid var(--input-border);
   border-radius: 4px;
-  background: #141414;
+  background: var(--input);
   color: var(--foreground);
   font-size: 12px;
 }
@@ -1268,9 +1294,9 @@
   width: 70px;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid #4c4d4f;
+  border: 1px solid var(--input-border);
   border-radius: 4px;
-  background: #141414;
+  background: var(--input);
   color: var(--foreground);
   font-size: 12px;
   text-align: center;
@@ -1319,7 +1345,7 @@
 }
 /* 模态弹窗全实色：亮色壁纸前不再透光发灰；层次感靠阴影与遮罩 */
 [data-slot="dialog-content"] {
-  background: var(--background-solid);
+  background: var(--card-solid);
 }
 /* 弹窗内部控件改用实色底：半透明底叠在实色面板上会发虚 */
 [data-slot="dialog-content"] [data-slot="input"],
@@ -7766,19 +7792,6 @@ body,
 }
 
 /* Borderless surfaces: neutral depth, compact gutters and readable focus states. */
-:root {
-  --panel: color-mix(in srgb, #ffffff var(--window-opacity), transparent);
-  --gutter: color-mix(in srgb, #e7e9ed var(--window-opacity), transparent);
-  --panel-shadow: 0 3px 14px #18243908;
-}
-:root.dark {
-  --panel: color-mix(in srgb, #242424 var(--window-opacity), transparent);
-  --gutter: color-mix(in srgb, #181818 var(--window-opacity), transparent);
-  --panel-shadow: 0 3px 14px #00000012;
-}
-[data-slot="input"],
-[data-slot="textarea"],
-[data-slot="select-trigger"],
 [data-slot="card"],
 [data-slot="dialog-content"],
 [data-slot="select-content"],
@@ -7791,6 +7804,7 @@ body,
 [data-slot="input"],
 [data-slot="textarea"],
 [data-slot="select-trigger"] {
+  border: 1px solid var(--input-border);
   background: var(--input);
 }
 [data-slot="input"]:not(:focus-visible),
@@ -7819,8 +7833,6 @@ body,
 [data-slot="select-content"] {
   background: var(--popover);
   box-shadow: var(--shadow);
-}
-[data-slot="select-content"] {
   max-height: min(360px, 55dvh);
   overflow-y: auto;
 }
@@ -8154,12 +8166,12 @@ body .host-search-dialog > .host-search-results {
 }
 .shortcut-page__toolbar-actions [data-variant="outline"] {
   border: 1px solid var(--primary);
-  background: #141414;
+  background: var(--input);
   color: var(--primary);
 }
 .shortcut-page__toolbar-actions [data-variant="outline"]:hover {
   border-color: var(--primary);
-  background: #090d19;
+  background: var(--primary-subtle);
   color: var(--primary);
 }
 .shortcut-page__toolbar-actions [data-variant="default"] {
@@ -10292,9 +10304,9 @@ body .host-search-dialog > .host-search-results {
   border-radius: 8px;
   background: transparent;
   box-shadow: none;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .sidebar .app-nav__item[data-slot="button"] svg {
   width: 14px;
@@ -10302,11 +10314,10 @@ body .host-search-dialog > .host-search-results {
 }
 .sidebar .app-nav__item[data-slot="button"]:hover {
   background: var(--hover);
-  color: var(--foreground);
 }
 .sidebar .app-nav__item[data-slot="button"][data-active="true"] {
-  background: color-mix(in srgb, var(--primary) 16%, transparent);
-  color: var(--primary);
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 .module-page {
   flex: 1;

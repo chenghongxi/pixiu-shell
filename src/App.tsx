@@ -6,7 +6,12 @@ import {
   userShortcutText,
 } from "@/lib/shortcuts";
 import type { LockStatus } from "@/lib/api";
-import { applyWindowOpacity, GRAPHITE_BACKGROUND } from "@/lib/themes";
+import {
+  animateAppTheme,
+  applyWindowOpacity,
+  resolveAppTheme,
+  type ThemeTransitionOrigin,
+} from "@/lib/themes";
 import { HostSearch } from "@/components/HostSearch";
 import {
   lazy,
@@ -18,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   LockKeyhole,
   ArrowRightLeft,
@@ -275,7 +281,12 @@ export default function App() {
     useState<HostProfileTab>("overview");
   const preferenceQueue = useRef<Promise<void>>(Promise.resolve());
   const prefsRef = useRef(preferences);
-  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("dark");
+  const [resolvedTheme, setResolvedTheme] = useState(() =>
+    resolveAppTheme(
+      preferences.theme,
+      window.matchMedia("(prefers-color-scheme: dark)").matches,
+    ),
+  );
   useEffect(() => {
     if (!desktop || !ready || lockStatus.locked) return;
     const clean = () => {
@@ -287,26 +298,31 @@ export default function App() {
     const timer = window.setInterval(clean, 60 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [ready, lockStatus.locked]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const root = document.documentElement;
+    let frame = 0;
     function apply() {
-      const theme =
-        preferences.theme === "system"
-          ? media.matches
-            ? "dark"
-            : "light"
-          : preferences.theme;
-      document.documentElement.style.setProperty(
-        "--graphite-background",
-        GRAPHITE_BACKGROUND,
-      );
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      document.documentElement.dataset.theme = theme;
+      const theme = resolveAppTheme(preferences.theme, media.matches);
+      // Keep surfaces and controls on the same frame during a theme change.
+      root.dataset.themeSwitching = "";
+      root.classList.toggle("dark", theme === "dark");
+      root.dataset.theme = theme;
       setResolvedTheme(theme);
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(() => {
+          delete root.dataset.themeSwitching;
+        });
+      });
     }
     apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    if (preferences.theme === "system") media.addEventListener("change", apply);
+    return () => {
+      media.removeEventListener("change", apply);
+      window.cancelAnimationFrame(frame);
+      delete root.dataset.themeSwitching;
+    };
   }, [preferences.theme]);
   useEffect(() => {
     // Surface colors blend with the desktop via --window-opacity so text,
@@ -684,21 +700,34 @@ export default function App() {
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   }, []);
-  function savePreferences(next: Preferences): Promise<void> {
+  function savePreferences(
+    next: Preferences,
+    themeOrigin?: ThemeTransitionOrigin,
+  ): Promise<void> {
     const previous = prefsRef.current;
     prefsRef.current = next;
     const operation = preferenceQueue.current.then(async () => {
       if (desktop) await command("preferences_save", { preferences: next });
       localStorage.setItem(cacheKey, JSON.stringify(next));
-      setPreferences(next);
+      if (themeOrigin) {
+        await animateAppTheme(() => {
+          // Commit React and the layout effect before the new snapshot is taken.
+          flushSync(() => setPreferences(next));
+        }, themeOrigin);
+      } else {
+        setPreferences(next);
+      }
     });
     preferenceQueue.current = operation.catch(() => {
       prefsRef.current = previous;
     });
     return operation;
   }
-  function patchPreferences(patch: Partial<Preferences>) {
-    return savePreferences({ ...prefsRef.current, ...patch });
+  function patchPreferences(
+    patch: Partial<Preferences>,
+    themeOrigin?: ThemeTransitionOrigin,
+  ) {
+    return savePreferences({ ...prefsRef.current, ...patch }, themeOrigin);
   }
   function selectAiModel(gatewayId: string, model: string): Promise<void> {
     const current = prefsRef.current;
@@ -1323,11 +1352,20 @@ export default function App() {
               variant="ghost"
               aria-label="切换主题"
               title={resolvedTheme === "dark" ? "切换亮色模式" : "切换深色模式"}
-              onClick={() =>
-                void patchPreferences({
-                  theme: resolvedTheme === "dark" ? "light" : "dark",
-                }).catch((error) => toast.error(errorMessage(error)))
-              }
+              onClick={(event) => {
+                const bounds = event.currentTarget.getBoundingClientRect();
+                const origin =
+                  event.detail === 0
+                    ? {
+                        x: bounds.left + bounds.width / 2,
+                        y: bounds.top + bounds.height / 2,
+                      }
+                    : { x: event.clientX, y: event.clientY };
+                void patchPreferences(
+                  { theme: resolvedTheme === "dark" ? "light" : "dark" },
+                  origin,
+                ).catch((error) => toast.error(errorMessage(error)));
+              }}
             >
               {resolvedTheme === "dark" ? <Sun /> : <Moon />}
             </Button>
