@@ -2239,6 +2239,7 @@ export default function App() {
                         }
                         address={session.host.address}
                         target={session.target}
+                        appTheme={resolvedTheme}
                         active={active === session.id && view === "workspace"}
                         preferences={{
                           ...preferences,
