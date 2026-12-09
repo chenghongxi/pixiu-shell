@@ -25,9 +25,9 @@ const CHUNK: usize = 256 * 1024;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileItem {
-    name: String,
+    pub(super) name: String,
     name_bytes: Vec<u8>,
-    path: String,
+    pub(super) path: String,
     kind: &'static str,
     size: u64,
     permissions: String,
@@ -45,8 +45,8 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileList {
-    items: Vec<FileItem>,
-    skipped: usize,
+    pub(super) items: Vec<FileItem>,
+    pub(super) skipped: usize,
 }
 
 fn normalize_remote_path(path: &str) -> Result<String> {

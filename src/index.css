@@ -124,6 +124,7 @@
   --tone-violet: #b5a0ee;
   --chart-blue: var(--primary);
   --chart-axis: #444;
+  --gutter: color-mix(in srgb, #181818 var(--window-opacity), transparent);
   color-scheme: dark;
 }
 html[data-theme-switching] *,
@@ -2417,6 +2418,9 @@ html[data-theme-switching] *::after {
   border-top: 0;
   padding: 0 14px;
 }
+:root.dark .status-bar {
+  background: color-mix(in srgb, #1b1b1b var(--window-opacity), transparent);
+}
 .status-bar > span {
   display: flex;
   align-items: center;
@@ -3565,42 +3569,18 @@ html[data-theme-switching] *::after {
   flex-shrink: 0;
   margin-left: auto;
 }
+.file-toolbar-menu .dropdown-menu-item {
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 10px;
+}
+.file-policy-option > span {
+  width: 14px;
+  height: 14px;
+}
 .file-error {
   margin: 10px;
   width: auto;
-}
-.file-transfer-task {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 7px 10px;
-  align-items: center;
-  margin: 0 10px 8px;
-  padding: 9px 10px;
-  border: 1px solid color-mix(in srgb, var(--tone-teal) 35%, var(--border));
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--tone-teal) 7%, var(--surface));
-}
-.file-transfer-task > div {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.file-transfer-task strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-}
-.file-transfer-task span {
-  color: var(--muted-foreground);
-  font-size: 10px;
-}
-.file-transfer-task progress {
-  grid-column: 1 / -1;
-  width: 100%;
-  height: 5px;
-  accent-color: var(--tone-teal);
 }
 .file-items {
   overflow: auto;
@@ -3654,6 +3634,70 @@ html[data-theme-switching] *::after {
 }
 .file-row > div {
   display: flex;
+}
+.file-row[data-located="true"] {
+  background: var(--accent);
+  box-shadow: inset 2px 0 var(--primary);
+}
+.file-row[data-transfer-status] {
+  position: relative;
+  padding-bottom: 9px;
+}
+.file-row > .file-transfer-actions {
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  gap: 2px;
+  min-width: 100px;
+}
+.file-transfer-state {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.file-row[data-transfer-status="running"] .file-transfer-state {
+  color: var(--primary);
+}
+.file-row[data-transfer-status="failed"] .file-transfer-state,
+.file-transfer-error {
+  color: var(--destructive);
+}
+.file-transfer-error {
+  padding: 4px 10px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.file-transfer-bar {
+  --file-progress-color: var(--primary);
+  position: absolute;
+  right: 5px;
+  bottom: 2px;
+  left: 5px;
+  width: calc(100% - 10px);
+  height: 2px;
+  border: 0;
+  appearance: none;
+  background: var(--muted);
+  overflow: hidden;
+}
+.file-transfer-bar::-webkit-progress-bar {
+  background: var(--muted);
+}
+.file-transfer-bar::-webkit-progress-value {
+  background: var(--file-progress-color);
+  transition: width 200ms linear;
+}
+.file-transfer-bar::-moz-progress-bar {
+  background: var(--file-progress-color);
+}
+.file-row[data-transfer-status="failed"] .file-transfer-bar {
+  --file-progress-color: var(--destructive);
+}
+@media (max-width: 680px) {
+  .file-toolbar {
+    flex-wrap: wrap;
+  }
 }
 .file-panel > footer {
   padding: 9px 12px;
@@ -7932,6 +7976,9 @@ body .host-search-dialog > .host-search-results {
   background: var(--card);
   border-radius: 0;
 }
+:root.dark .session-layout > .session-tabrow {
+  background: color-mix(in srgb, #242424 var(--window-opacity), transparent);
+}
 .session-layout > .session-tabrow .session-bar {
   padding-left: 12px;
 }
@@ -8009,6 +8056,13 @@ body .host-search-dialog > .host-search-results {
 .ai-panel > header,
 .dark .ai-panel > header {
   background: var(--panel);
+}
+/* Keep host tools' graphite surfaces independent of the global card palette. */
+:root.dark :is(.file-panel, .ai-panels, .ai-panel, .capture-expand-dialog) {
+  --panel: color-mix(in srgb, #242424 var(--window-opacity), transparent);
+  --background: color-mix(in srgb, #1b1b1b var(--window-opacity), transparent);
+  --surface: color-mix(in srgb, #282828 var(--window-opacity), transparent);
+  --input: color-mix(in srgb, #2e2e2e var(--window-opacity), transparent);
 }
 .ai-context-preview,
 .ai-markdown pre,

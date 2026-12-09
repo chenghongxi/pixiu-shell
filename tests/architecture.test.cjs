@@ -16,7 +16,7 @@ const sources = walk(root).map((name) => ({
 }));
 const read = (name) => sources.find((source) => source.name === name).text;
 
-test("native commands retain the original 76 names and frontend arguments", () => {
+test("native commands match the documented names and frontend arguments", () => {
   const commands = {};
   for (const { name, text } of sources.filter((source) => source.name.startsWith("ipc/"))) {
     const pattern = /#\[tauri::command\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([\s\S]*?)\)/g;
@@ -27,11 +27,11 @@ test("native commands retain the original 76 names and frontend arguments", () =
         .filter((argument) => argument !== "state" && argument !== "app");
     }
   }
-  assert.equal(Object.keys(contract).length, 76);
+  assert.ok(Object.keys(contract).length >= 76);
   assert.deepEqual(commands, contract);
   const registry = read("ipc/registry.rs").match(/generate_handler!\[([\s\S]*?)\]/)[1];
   const registered = [...registry.matchAll(/\b\w+::(\w+)/g)].map((match) => match[1]);
-  assert.equal(new Set(registered).size, 76);
+  assert.equal(new Set(registered).size, Object.keys(contract).length);
   assert.deepEqual(registered.sort(), Object.keys(contract).sort());
 });
 

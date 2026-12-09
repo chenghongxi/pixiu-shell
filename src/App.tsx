@@ -92,6 +92,7 @@ import { listAiHistory, type AiConversation } from "@/lib/ai-history";
 import { BatchImportDialog } from "@/components/BatchImportDialog";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { FileManager } from "@/components/FileManager";
+import { useTransferPolling } from "@/lib/file-transfers";
 import {
   command,
   desktop,
@@ -186,6 +187,7 @@ function uniqueLocalHostCopyName(
 }
 
 export default function App() {
+  useTransferPolling();
   const [preferences, setPreferences] = useState(cachedPreferences);
   const [lockStatus, setLockStatus] = useState<LockStatus>({
     configured: false,

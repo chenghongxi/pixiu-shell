@@ -2,11 +2,22 @@
 use libssh2_sys as raw;
 use ssh2::{Error, ErrorCode, FileStat, OpenFlags, OpenType, RenameFlags, Session};
 use std::{
-    ffi::CString,
-    io::{self, Read, Write},
+    ffi::{CString, c_char, c_int},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     ptr,
 };
+
+// libssh2-sys 0.3 does not expose this extension from its bundled libssh2.
+unsafe extern "C" {
+    fn libssh2_sftp_posix_rename_ex(
+        sftp: *mut raw::LIBSSH2_SFTP,
+        source: *const c_char,
+        source_len: usize,
+        destination: *const c_char,
+        destination_len: usize,
+    ) -> c_int;
+}
 
 pub(crate) struct Sftp {
     session: Session,
@@ -180,6 +191,27 @@ impl Sftp {
             )
         })
     }
+
+    pub(crate) fn atomic_replace(&self, from: &Path, to: &Path) -> Result<(), Error> {
+        let from = Self::path(from)?;
+        let to = Self::path(to)?;
+        let _guard = self.session.raw();
+        let rc = unsafe {
+            libssh2_sftp_posix_rename_ex(
+                self.raw,
+                from.as_ptr(),
+                from.as_bytes().len() as _,
+                to.as_ptr(),
+                to.as_bytes().len() as _,
+            )
+        };
+        // libssh2 can return positive FX_OP_UNSUPPORTED before sending a request.
+        if rc > 0 {
+            Err(Error::from_errno(ErrorCode::SFTP(rc)))
+        } else {
+            self.rc(rc)
+        }
+    }
 }
 
 impl Drop for Sftp {
@@ -267,5 +299,17 @@ impl Write for File<'_> {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl Seek for File<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let _guard = self.sftp.session.raw();
+        let offset = match position {
+            SeekFrom::Start(offset) => offset,
+            _ => return Err(io::Error::new(io::ErrorKind::Unsupported, "只支持绝对偏移")),
+        };
+        unsafe { raw::libssh2_sftp_seek64(self.raw, offset) };
+        Ok(offset)
     }
 }

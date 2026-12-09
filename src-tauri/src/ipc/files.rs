@@ -2,9 +2,75 @@ use crate::features::terminal::Target;
 use crate::infra::events::EventSink;
 
 use crate::app::AppState;
+use crate::features::files::{ConflictPolicy, Direction, TransferAction, TransferTask};
 use crate::ipc::{CommandResult, error};
 use serde_json::Value;
+use std::path::PathBuf;
 use tauri::{State, ipc::Channel};
+
+#[tauri::command]
+pub(crate) async fn file_transfer_enqueue(
+    state: State<'_, AppState>,
+    target: Target,
+    direction: Direction,
+    directory: String,
+    paths: Option<Vec<PathBuf>>,
+    remote_paths: Option<Vec<String>>,
+    policy: ConflictPolicy,
+    pick_directory: Option<bool>,
+) -> CommandResult<Vec<uuid::Uuid>> {
+    let Target::Local { id } = target else {
+        return Err("本机 Shell 请使用系统文件管理器".into());
+    };
+    let paths = match direction {
+        Direction::Upload => match paths {
+            Some(paths) => paths,
+            None => super::dialogs::transfer_sources(pick_directory.unwrap_or(false)).await?,
+        },
+        Direction::Download => super::dialogs::transfer_destination()
+            .await?
+            .into_iter()
+            .collect(),
+    };
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let queue = state.files.queue.clone();
+    tokio::task::spawn_blocking(move || {
+        queue.enqueue(
+            id,
+            direction,
+            directory,
+            paths,
+            remote_paths.unwrap_or_default(),
+            policy,
+        )
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn file_transfer_list(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<TransferTask>> {
+    Ok(state.files.queue.list())
+}
+
+#[tauri::command]
+pub(crate) async fn file_transfer_action(
+    state: State<'_, AppState>,
+    id: uuid::Uuid,
+    action: TransferAction,
+) -> CommandResult<()> {
+    let queue = state.files.queue.clone();
+    tokio::task::spawn_blocking(move || queue.action(id, action))
+        .await
+        .map_err(error)?
+        .map_err(error)
+}
+
 #[tauri::command]
 pub(crate) async fn file_list(
     state: State<'_, AppState>,

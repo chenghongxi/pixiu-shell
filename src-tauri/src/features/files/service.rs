@@ -12,10 +12,12 @@ pub(crate) struct FilesService {
     known_hosts: PathBuf,
     transfers: super::transfers::Transfers,
     pool: Arc<super::pool::SftpPool>,
+    pub(crate) queue: Arc<super::TransferQueue>,
 }
 impl FilesService {
     pub(crate) fn new(database: PathBuf, known_hosts: PathBuf) -> Self {
         Self {
+            queue: super::queue::TransferQueue::new(database.clone(), known_hosts.clone()),
             database,
             known_hosts,
             transfers: Default::default(),
@@ -334,6 +336,7 @@ impl FilesService {
     }
     pub(crate) fn reset(&self) {
         self.transfers.reset();
+        self.queue.reset();
         self.pool.invalidate(None);
     }
 }

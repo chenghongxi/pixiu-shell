@@ -16,6 +16,28 @@ pub(super) async fn upload() -> CommandResult<Option<PathBuf>> {
     .await
 }
 
+pub(super) async fn transfer_sources(directory: bool) -> CommandResult<Vec<PathBuf>> {
+    tokio::task::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new().set_title("上传到远程主机");
+        if directory {
+            dialog.pick_folders().unwrap_or_default()
+        } else {
+            dialog.pick_files().unwrap_or_default()
+        }
+    })
+    .await
+    .map_err(error)
+}
+
+pub(super) async fn transfer_destination() -> CommandResult<Option<PathBuf>> {
+    pick(|| {
+        rfd::FileDialog::new()
+            .set_title("选择下载目录")
+            .pick_folder()
+    })
+    .await
+}
+
 pub(super) async fn download(name: String) -> CommandResult<Option<PathBuf>> {
     pick(move || {
         rfd::FileDialog::new()

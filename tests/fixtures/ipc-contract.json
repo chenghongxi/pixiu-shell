@@ -256,5 +256,19 @@
     "cols",
     "rows"
   ],
-  "workspace_restore": []
+  "workspace_restore": [],
+  "file_transfer_enqueue": [
+    "target",
+    "direction",
+    "directory",
+    "paths",
+    "remote_paths",
+    "policy",
+    "pick_directory"
+  ],
+  "file_transfer_list": [],
+  "file_transfer_action": [
+    "id",
+    "action"
+  ]
 }

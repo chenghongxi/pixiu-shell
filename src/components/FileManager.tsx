@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Channel } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowUp,
   ArrowRight,
@@ -8,19 +13,25 @@ import {
   FileCode2,
   FileArchive,
   FileText,
-  FolderPlus,
   Image,
   LoaderCircle,
   EllipsisVertical,
   RefreshCw,
   Trash2,
   Upload,
+  Check,
   X,
 } from "lucide-react";
-import { Popover } from "radix-ui";
+import { DropdownMenu as Menu, Popover } from "radix-ui";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { FileCodeEditor } from "./FileCodeEditor";
 import {
@@ -33,6 +44,18 @@ import {
 } from "@/components/ui/dialog";
 import { command, errorMessage, type FileItem, type Target } from "@/lib/api";
 import { ObjectStorageFolderIcon } from "./ObjectStorageFolderIcon";
+import {
+  enqueueTransfer,
+  getFileTransfers,
+  settleTransfers,
+  setTransferPolicy,
+  transferBytes,
+  useTransferQueue,
+  type ConflictPolicy,
+  type TransferTask,
+} from "@/lib/file-transfers";
+import { groupFileTransfers, transferRowPath } from "@/lib/file-transfer-rows";
+import { FileTransferProgress } from "./FileTransferProgress";
 
 const directory = (file: FileItem) => ["directory", "dir"].includes(file.kind);
 function fileStyle(file: FileItem) {
@@ -41,7 +64,11 @@ function fileStyle(file: FileItem) {
     return { kind: "archive", Icon: FileArchive };
   if (/\.(png|jpg|jpeg|webp|svg|gif)$/i.test(file.name))
     return { kind: "image", Icon: Image };
-  if (/\.(sh|bash|zsh|py|js|ts|tsx|jsx|json|yaml|yml|toml|conf|cfg|ini|env|rs|go|c|h|cpp|java|rb|php|pl|lua|sql|xml|html|htm|css|vue|ps1|bat|cmd)$/i.test(file.name))
+  if (
+    /\.(sh|bash|zsh|py|js|ts|tsx|jsx|json|yaml|yml|toml|conf|cfg|ini|env|rs|go|c|h|cpp|java|rb|php|pl|lua|sql|xml|html|htm|css|vue|ps1|bat|cmd)$/i.test(
+      file.name,
+    )
+  )
     return { kind: "code", Icon: FileCode2 };
   if (/\.(log|txt|md|csv|rst)$/i.test(file.name) || /^\.[^.]+$/.test(file.name))
     return { kind: "text", Icon: FileText };
@@ -54,13 +81,6 @@ function canEdit(file: FileItem) {
   if (kind === "archive" || kind === "image") return false;
   return kind === "text" || kind === "code" || !file.name.includes(".");
 }
-const sizeLabel = (size: number) =>
-  size < 1024
-    ? `${size} B`
-    : size < 1024 ** 2
-      ? `${(size / 1024).toFixed(1)} KiB`
-      : `${(size / 1024 ** 2).toFixed(1)} MiB`;
-
 function permissionDenied(detail: string) {
   return detail === "权限不足" || /permission denied/i.test(detail);
 }
@@ -97,7 +117,9 @@ function fileActionError(
     reason = username ? `${username} 权限不足` : "当前登录用户权限不足";
   }
   const label = name?.trim();
-  return label ? `${action}「${label}」失败：${reason}` : `${action}失败：${reason}`;
+  return label
+    ? `${action}「${label}」失败：${reason}`
+    : `${action}失败：${reason}`;
 }
 
 type Prompt =
@@ -131,54 +153,115 @@ export function FileManager({
   const [skippedNames, setSkippedNames] = useState(0);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [morePath, setMorePath] = useState<string | null>(null);
-  const [transferTask, setTransferTask] = useState<{
-    id: string;
-    operation: "upload" | "download";
-    name: string;
-    transferred: number;
-    total: number;
+  const [enqueueing, setEnqueueing] = useState(false);
+  const [locatedFile, setLocatedFile] = useState<{
+    path: string;
+    generation: number;
   } | null>(null);
+  const { tasks, policy, error: transferError } = useTransferQueue();
+  const panelRef = useRef<HTMLElement>(null);
   const generation = useRef(0);
   const fileItemsRef = useRef<HTMLDivElement>(null);
-  const pendingScroll = useRef<{ generation: number; top: number } | null>(null);
-  const load = useCallback(async (restoreScrollTop?: number) => {
-    if (!path) return;
-    const current = ++generation.current;
-    pendingScroll.current = null;
-    setLoading(true);
-    setError("");
-    setFiles([]);
-    setSkippedNames(0);
-    try {
-      const result = await command<FileItem[] | { items: FileItem[]; skipped: number }>("file_list", { target, path });
-      const files = Array.isArray(result) ? result : result.items;
-      if (current === generation.current) {
-        if (restoreScrollTop !== undefined) {
-          pendingScroll.current = { generation: current, top: restoreScrollTop };
+  const pendingScroll = useRef<
+    ({ generation: number } & ({ top: number } | { path: string })) | null
+  >(null);
+  const load = useCallback(
+    async (restoreScrollTop?: number, locateUploaded = false) => {
+      if (!path) return;
+      const current = ++generation.current;
+      pendingScroll.current = null;
+      setLoading(true);
+      setError("");
+      setFiles([]);
+      setSkippedNames(0);
+      setLocatedFile(null);
+      const completed = [
+        ...groupFileTransfers(getFileTransfers(), target.id, path).values(),
+      ].filter((row) =>
+        row.tasks.every(
+          (task) =>
+            task.direction === "upload" &&
+            ["completed", "skipped"].includes(task.status),
+        ),
+      );
+      try {
+        const result = await command<
+          FileItem[] | { items: FileItem[]; skipped: number }
+        >("file_list", { target, path });
+        const files = Array.isArray(result) ? result : result.items;
+        if (current === generation.current) {
+          if (restoreScrollTop !== undefined) {
+            pendingScroll.current = {
+              generation: current,
+              top: restoreScrollTop,
+            };
+          }
+          setSkippedNames(Array.isArray(result) ? 0 : result.skipped);
+          setFiles(
+            files.sort(
+              (a, b) =>
+                Number(directory(b)) - Number(directory(a)) ||
+                a.name.localeCompare(b.name),
+            ),
+          );
+          const confirmed = new Set(files.map((file) => file.path));
+          const published = completed.filter((row) => confirmed.has(row.path));
+          try {
+            await settleTransfers(
+              published.flatMap((row) => row.tasks.map((task) => task.id)),
+            );
+          } catch (error) {
+            toast.error(errorMessage(error));
+          }
+          if (current !== generation.current) return;
+          const located = locateUploaded
+            ? published.findLast((row) =>
+                row.tasks.some((task) => task.status === "completed"),
+              )
+            : undefined;
+          if (located) {
+            pendingScroll.current = { generation: current, path: located.path };
+            setLocatedFile({ path: located.path, generation: current });
+          }
         }
-        setSkippedNames(Array.isArray(result) ? 0 : result.skipped);
-        setFiles(
-          files.sort(
-            (a, b) =>
-              Number(directory(b)) - Number(directory(a)) ||
-              a.name.localeCompare(b.name),
-          ),
-        );
+      } catch (error) {
+        if (current === generation.current)
+          setError(listError(path, username, error));
+      } finally {
+        if (current === generation.current) setLoading(false);
       }
-    } catch (error) {
-      if (current === generation.current)
-        setError(listError(path, username, error));
-    } finally {
-      if (current === generation.current) setLoading(false);
-    }
-  }, [target, path, username]);
+    },
+    [target, path, username],
+  );
   useLayoutEffect(() => {
     const pending = pendingScroll.current;
     if (!loading && pending && pending.generation === generation.current) {
-      if (fileItemsRef.current) fileItemsRef.current.scrollTop = pending.top;
+      const list = fileItemsRef.current;
+      if (!list) return;
+      if ("top" in pending) {
+        list.scrollTop = pending.top;
+      } else {
+        const row = Array.from(list.children).find(
+          (element): element is HTMLElement =>
+            element instanceof HTMLElement &&
+            element.dataset.filePath === pending.path,
+        );
+        if (!row || row.hasAttribute("data-transfer-status")) return;
+        const bounds = list.getBoundingClientRect();
+        const rowBounds = row.getBoundingClientRect();
+        list.scrollTop +=
+          rowBounds.top -
+          bounds.top -
+          (list.clientHeight - rowBounds.height) / 2;
+      }
       pendingScroll.current = null;
     }
-  }, [files, loading]);
+  }, [files, loading, tasks]);
+  useEffect(() => {
+    if (!locatedFile) return;
+    const timer = window.setTimeout(() => setLocatedFile(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [locatedFile]);
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
@@ -193,7 +276,9 @@ export function FileManager({
   }, [load]);
   useEffect(() => {
     let cancelled = false;
-    void command<string | { path: string; displayPath: string }>("file_home", { target })
+    void command<string | { path: string; displayPath: string }>("file_home", {
+      target,
+    })
       .then((home) => {
         if (!cancelled) {
           const resolved = typeof home === "string" ? home : home.path;
@@ -219,83 +304,99 @@ export function FileManager({
     setShownPath(displayed);
     setPath(next);
   }
-  async function transfer(operation: "upload" | "download", file?: FileItem) {
-    setBusy(true);
-    try {
-      if (target.mode === "local") {
-        const id = crypto.randomUUID();
-        const name =
-          operation === "download" ? (file?.name ?? "文件") : "选择的文件";
-        const channel = new Channel<{
-          eventType: string;
-          payload?: { transferred?: number; total?: number };
-        }>();
-        channel.onmessage = (event) => {
-          if (event.eventType === "progress")
-            setTransferTask((current) =>
-              current?.id === id
-                ? {
-                    ...current,
-                    transferred:
-                      event.payload?.transferred ?? current.transferred,
-                    total: event.payload?.total ?? current.total,
-                  }
-                : current,
-            );
-        };
-        setTransferTask({ id, operation, name, transferred: 0, total: 0 });
-        const result = await command<{ cancelled: boolean }>(
-          `file_${operation}_progress`,
-          {
-            target,
-            id,
-            channel,
-            ...(operation === "upload"
-              ? { directory: path }
-              : { path: file?.path, displayName: file?.name }),
-          },
-        );
-        if (!result.cancelled) {
-          toast.success(operation === "upload" ? "上传完成" : "下载完成");
-          if (operation === "upload") await load();
-        }
-        return;
-      }
-      const result = await command<{ cancelled: boolean }>(
-        `file_${operation}`,
-        {
+  const queueFiles = useCallback(
+    async (
+      operation: "upload" | "download",
+      file?: FileItem,
+      paths?: string[],
+      pickDirectory = false,
+    ) => {
+      setEnqueueing(true);
+      try {
+        const ids = await enqueueTransfer({
           target,
-          ...(operation === "upload"
-            ? { directory: path }
-            : { path: file?.path }),
-        },
-      );
-      if (!result.cancelled) {
-        toast.success(operation === "upload" ? "上传完成" : "下载完成");
-        if (operation === "upload") await load();
+          direction: operation,
+          directory: path || "/",
+          paths,
+          pickDirectory,
+          remotePaths:
+            operation === "download" && file ? [file.path] : undefined,
+        });
+        if (ids.length && fileItemsRef.current)
+          fileItemsRef.current.scrollTop = 0;
+      } catch (error) {
+        toast.error(
+          fileActionError(
+            operation === "upload" ? "上传" : "下载",
+            file?.name,
+            error,
+            username,
+          ),
+        );
+      } finally {
+        setEnqueueing(false);
       }
-    } catch (error) {
-      toast.error(
-        fileActionError(
-          operation === "upload" ? "上传" : "下载",
-          file?.name,
-          error,
-          username,
-        ),
-      );
-    } finally {
-      setBusy(false);
-      setTransferTask(null);
-    }
-  }
-  async function cancelTransfer() {
-    if (!transferTask) return;
-    try {
-      await command("file_transfer_cancel", { id: transferTask.id });
-    } catch (error) {
-      toast.error(fileActionError("取消传输", transferTask.name, error, username));
-    }
-  }
+    },
+    [target, path, username],
+  );
+  useEffect(() => {
+    let timer: number | undefined;
+    const uploaded = (event: Event) => {
+      const task = (event as CustomEvent<TransferTask>).detail;
+      if (task.hostId === target.id && transferRowPath(task, path)) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(
+          () => void load(fileItemsRef.current?.scrollTop, true),
+          150,
+        );
+      }
+    };
+    window.addEventListener("pixiu-file-uploaded", uploaded);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pixiu-file-uploaded", uploaded);
+    };
+  }, [load, path, target.id]);
+  useEffect(() => {
+    if (!local || !path) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+          if (
+            disposed ||
+            event.payload.type !== "drop" ||
+            document.querySelector('[role="dialog"]')
+          )
+            return;
+          const bounds = panelRef.current?.getBoundingClientRect();
+          const { x, y } = event.payload.position;
+          const scale = window.devicePixelRatio || 1;
+          if (
+            !bounds ||
+            !bounds.width ||
+            !bounds.height ||
+            x / scale < bounds.left ||
+            x / scale > bounds.right ||
+            y / scale < bounds.top ||
+            y / scale > bounds.bottom
+          )
+            return;
+          void queueFiles("upload", undefined, event.payload.paths);
+        });
+        if (disposed) unlisten();
+        else stop = unlisten;
+      } catch {
+        /* Browser preview does not provide native drop events. */
+      }
+    })();
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [local, path, queueFiles]);
   async function openEdit(file: FileItem) {
     if (file.kind === "symlink") {
       toast.error(`编辑「${file.name}」失败：这是符号链接，无法在线编辑`);
@@ -345,13 +446,16 @@ export function FileManager({
         toast.success("文件已保存");
       } else {
         await command("file_delete", { target, path: prompt.file.path });
-        toast.success(directory(prompt.file) ? "远程目录已删除" : "远程文件已删除");
+        toast.success(
+          directory(prompt.file) ? "远程目录已删除" : "远程文件已删除",
+        );
       }
       setPrompt(null);
-      await load(prompt.kind === "delete" ? fileItemsRef.current?.scrollTop : undefined);
+      await load(
+        prompt.kind === "delete" ? fileItemsRef.current?.scrollTop : undefined,
+      );
     } catch (error) {
-      const name =
-        prompt.kind === "mkdir" ? prompt.name : prompt.file.name;
+      const name = prompt.kind === "mkdir" ? prompt.name : prompt.file.name;
       const action =
         prompt.kind === "mkdir"
           ? "创建目录"
@@ -380,10 +484,27 @@ export function FileManager({
             ? `编辑 ${prompt.file.name}`
             : "";
   const nameCounts = new Map<string, number>();
-  for (const file of files) nameCounts.set(file.name, (nameCounts.get(file.name) ?? 0) + 1);
+  for (const file of files)
+    nameCounts.set(file.name, (nameCounts.get(file.name) ?? 0) + 1);
   const opaquePath = path !== shownPath;
+  const transferRows = groupFileTransfers(tasks, target.id, path);
+  const serverFiles = new Map(files.map((file) => [file.path, file]));
+  const displayedFiles = [
+    ...[...transferRows.values()].map(
+      (row): FileItem =>
+        serverFiles.get(row.path) ?? {
+          name: row.name,
+          path: row.path,
+          kind: row.isDirectory ? "directory" : "file",
+          size: row.total,
+          permissions: "",
+        },
+    ),
+    ...files.filter((file) => !transferRows.has(file.path)),
+  ];
   return (
     <aside
+      ref={panelRef}
       className={embedded ? "file-panel file-panel--embedded" : "file-panel"}
     >
       {embedded ? null : (
@@ -419,7 +540,8 @@ export function FileManager({
           onClick={() =>
             navigate(
               path.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/",
-              shownPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/",
+              shownPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") ||
+                "/",
             )
           }
         >
@@ -430,7 +552,11 @@ export function FileManager({
           value={input}
           disabled={busy}
           readOnly={opaquePath}
-          title={opaquePath ? "当前目录包含非 UTF-8 文件名，请通过列表或上级目录导航" : undefined}
+          title={
+            opaquePath
+              ? "当前目录包含非 UTF-8 文件名，请通过列表或上级目录导航"
+              : undefined
+          }
           onChange={(event) => setInput(event.target.value)}
         />
         <Button
@@ -450,21 +576,11 @@ export function FileManager({
             ? "读取目录…"
             : `${files.filter(directory).length} 个目录 · ${files.filter((file) => !directory(file)).length} 个文件`}
           {username ? ` · 以 ${username} 访问` : ""}
-          {skippedNames > 0 ? ` · ${skippedNames} 个文件名无法安全显示，已跳过` : ""}
+          {skippedNames > 0
+            ? ` · ${skippedNames} 个文件名无法安全显示，已跳过`
+            : ""}
         </span>
         <div className="file-toolbar-actions">
-          {local ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="新建目录"
-              title="新建目录"
-              disabled={loading || busy || !!error}
-              onClick={() => setPrompt({ kind: "mkdir", name: "" })}
-            >
-              <FolderPlus />
-            </Button>
-          ) : null}
           <Button
             variant="ghost"
             size="icon-xs"
@@ -478,42 +594,99 @@ export function FileManager({
           <Button
             size="icon-xs"
             variant="ghost"
-            disabled={busy || loading || !!error}
+            disabled={enqueueing || busy || loading || !!error}
             aria-label="上传文件"
             title="上传文件"
-            onClick={() => void transfer("upload")}
+            onClick={() => void queueFiles("upload")}
           >
-            <Upload />
+            {enqueueing ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <Upload />
+            )}
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="更多文件操作"
+                title="更多"
+                disabled={busy || loading || !!error}
+              >
+                <EllipsisVertical />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="file-toolbar-menu" align="end">
+              {local ? (
+                <DropdownMenuItem
+                  onSelect={() => setPrompt({ kind: "mkdir", name: "" })}
+                >
+                  新建目录
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem
+                disabled={enqueueing}
+                onSelect={() =>
+                  void queueFiles("upload", undefined, undefined, true)
+                }
+              >
+                上传目录
+              </DropdownMenuItem>
+              <Menu.Sub>
+                <Menu.SubTrigger className="dropdown-menu-item">
+                  同名文件
+                </Menu.SubTrigger>
+                <Menu.Portal>
+                  <Menu.SubContent
+                    className="dropdown-menu-content file-toolbar-menu"
+                    sideOffset={4}
+                    collisionPadding={8}
+                  >
+                    <Menu.RadioGroup
+                      value={policy}
+                      onValueChange={(value) =>
+                        setTransferPolicy(value as ConflictPolicy)
+                      }
+                    >
+                      {(
+                        [
+                          ["skip", "跳过"],
+                          ["overwrite", "覆盖"],
+                          ["rename", "重命名"],
+                        ] as const
+                      ).map(([value, label]) => (
+                        <Menu.RadioItem
+                          key={value}
+                          value={value}
+                          className="dropdown-menu-item file-policy-option"
+                        >
+                          <span>
+                            <Menu.ItemIndicator>
+                              <Check size={14} />
+                            </Menu.ItemIndicator>
+                          </span>
+                          {label}
+                        </Menu.RadioItem>
+                      ))}
+                    </Menu.RadioGroup>
+                  </Menu.SubContent>
+                </Menu.Portal>
+              </Menu.Sub>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
-      {transferTask ? (
-        <div className="file-transfer-task" role="status" aria-live="polite">
-          <div>
-            <strong>
-              {transferTask.operation === "upload" ? "正在上传" : "正在下载"}{" "}
-              {transferTask.name}
-            </strong>
-            <span>
-              {transferTask.total
-                ? `${sizeLabel(transferTask.transferred)} / ${sizeLabel(transferTask.total)}`
-                : "正在准备传输…"}
-            </span>
-          </div>
-          <progress
-            value={transferTask.total ? transferTask.transferred : undefined}
-            max={transferTask.total || undefined}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void cancelTransfer()}
-          >
-            取消
-          </Button>
+      {transferError ? (
+        <div className="file-transfer-error" role="alert">
+          无法更新传输进度：{transferError}
         </div>
       ) : null}
-      <div ref={fileItemsRef} className="file-items" aria-busy={loading || busy}>
+      <div
+        ref={fileItemsRef}
+        className="file-items"
+        aria-busy={loading || busy}
+      >
         {loading ? (
           <div className="table-empty">
             <LoaderCircle className="animate-spin" />
@@ -522,13 +695,30 @@ export function FileManager({
         ) : error ? (
           <div className="table-empty">{error}</div>
         ) : (
-          files.map((file) => {
+          displayedFiles.map((file) => {
             const { kind, Icon } = fileStyle(file);
+            const transfer = transferRows.get(file.path);
             return (
-              <div key={file.path} className="file-row" data-kind={kind}>
+              <div
+                key={file.path}
+                className="file-row"
+                data-kind={kind}
+                data-file-path={file.path}
+                data-located={locatedFile?.path === file.path || undefined}
+                data-transfer-status={transfer?.status}
+              >
                 <button
-                  disabled={busy || !directory(file)}
-                  onClick={() => navigate(file.path, `${shownPath.replace(/\/+$/, "")}/${file.name}`)}
+                  disabled={
+                    busy ||
+                    !directory(file) ||
+                    (!!transfer && !serverFiles.has(file.path))
+                  }
+                  onClick={() =>
+                    navigate(
+                      file.path,
+                      `${shownPath.replace(/\/+$/, "")}/${file.name}`,
+                    )
+                  }
                   title={file.name}
                 >
                   <span className="file-type-icon">
@@ -541,7 +731,7 @@ export function FileManager({
                         ? "目录"
                         : file.kind === "symlink"
                           ? "符号链接"
-                          : sizeLabel(file.size)}
+                          : transferBytes(file.size)}
                       {file.permissions ? ` · ${file.permissions}` : ""}
                       {(nameCounts.get(file.name) ?? 0) > 1 && file.nameBytes
                         ? ` · ${file.nameBytes.map((byte) => byte.toString(16).padStart(2, "0")).join(" ")}`
@@ -549,106 +739,125 @@ export function FileManager({
                     </small>
                   </span>
                 </button>
-                <div className="file-row-actions">
-                  {!directory(file) ? (
+                {transfer ? (
+                  <FileTransferProgress row={transfer} />
+                ) : (
+                  <div className="file-row-actions">
+                    {file.kind !== "symlink" ? (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={busy || enqueueing}
+                        aria-label={`下载 ${file.name}`}
+                        title="下载"
+                        onClick={() => void queueFiles("download", file)}
+                      >
+                        <Download />
+                      </Button>
+                    ) : null}
                     <Button
                       variant="ghost"
                       size="icon-xs"
                       disabled={busy}
-                      aria-label={`下载 ${file.name}`}
-                      title="下载"
-                      onClick={() => void transfer("download", file)}
+                      aria-label={`删除${directory(file) ? "目录" : "文件"} ${file.name}`}
+                      title="删除"
+                      onClick={() => setPrompt({ kind: "delete", file })}
                     >
-                      <Download />
+                      <Trash2 />
                     </Button>
-                  ) : null}
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={busy}
-                    aria-label={`删除${directory(file) ? "目录" : "文件"} ${file.name}`}
-                    title="删除"
-                    onClick={() => setPrompt({ kind: "delete", file })}
-                  >
-                    <Trash2 />
-                  </Button>
-                  <Popover.Root
-                    open={morePath === file.path}
-                    onOpenChange={(open) =>
-                      setMorePath(open ? file.path : null)
-                    }
-                  >
-                    <Popover.Trigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        className="file-row-more-trigger"
-                        disabled={busy}
-                        aria-label={`更多 ${file.name}`}
-                        title="更多"
-                      >
-                        <EllipsisVertical />
-                      </Button>
-                    </Popover.Trigger>
-                    <Popover.Portal>
-                      <Popover.Content
-                        className="file-row-more"
-                        align="end"
-                        side="bottom"
-                        sideOffset={4}
-                        collisionPadding={8}
-                        style={{ zIndex: 80 }}
-                        onOpenAutoFocus={(event) => event.preventDefault()}
-                      >
-                        {canEdit(file) ? (
+                    <Popover.Root
+                      open={morePath === file.path}
+                      onOpenChange={(open) =>
+                        setMorePath(open ? file.path : null)
+                      }
+                    >
+                      <Popover.Trigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="file-row-more-trigger"
+                          disabled={busy}
+                          aria-label={`更多 ${file.name}`}
+                          title="更多"
+                        >
+                          <EllipsisVertical />
+                        </Button>
+                      </Popover.Trigger>
+                      <Popover.Portal>
+                        <Popover.Content
+                          className="file-row-more"
+                          align="end"
+                          side="bottom"
+                          sideOffset={4}
+                          collisionPadding={8}
+                          style={{ zIndex: 80 }}
+                          onOpenAutoFocus={(event) => event.preventDefault()}
+                        >
+                          {canEdit(file) ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setMorePath(null);
+                                void openEdit(file);
+                              }}
+                            >
+                              编辑
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() => {
                               setMorePath(null);
-                              void openEdit(file);
+                              setPrompt({
+                                kind: "rename",
+                                file,
+                                name: file.name,
+                              });
                             }}
                           >
-                            编辑
+                            重命名
                           </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setMorePath(null);
-                            setPrompt({
-                              kind: "rename",
-                              file,
-                              name: file.name,
-                            });
-                          }}
-                        >
-                          重命名
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setMorePath(null);
-                            setPrompt({
-                              kind: "chmod",
-                              file,
-                              mode: file.permissions || "644",
-                            });
-                          }}
-                        >
-                          权限
-                        </button>
-                      </Popover.Content>
-                    </Popover.Portal>
-                  </Popover.Root>
-                </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setMorePath(null);
+                              setPrompt({
+                                kind: "chmod",
+                                file,
+                                mode: file.permissions || "644",
+                              });
+                            }}
+                          >
+                            权限
+                          </button>
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
+                  </div>
+                )}
+                {transfer ? (
+                  <progress
+                    className="file-transfer-bar"
+                    value={transfer.percent}
+                    max={100}
+                    aria-label={`${file.name} 传输进度`}
+                    aria-valuetext={
+                      transfer.status === "running" &&
+                      transfer.total > 0 &&
+                      transfer.transferred >= transfer.total
+                        ? "正在校验"
+                        : `${transfer.percent}%`
+                    }
+                  />
+                ) : null}
               </div>
             );
           })
         )}
-        {!loading && !error && !files.length && !skippedNames ? (
+        {!loading && !error && !displayedFiles.length && !skippedNames ? (
           <div className="table-empty">此目录为空</div>
         ) : null}
       </div>
@@ -782,10 +991,7 @@ export function FileManager({
             >
               取消
             </Button>
-            <Button
-              disabled={busy}
-              onClick={() => void submitPrompt()}
-            >
+            <Button disabled={busy} onClick={() => void submitPrompt()}>
               {prompt?.kind === "edit"
                 ? "保存"
                 : prompt?.kind === "rename"
