@@ -96,7 +96,6 @@ import { useTransferPolling } from "@/lib/file-transfers";
 import {
   command,
   desktop,
-  defaultPreferences,
   errorMessage,
   fromLocal,
   type Host,
@@ -104,6 +103,8 @@ import {
   type Preferences,
   type Target,
 } from "@/lib/api";
+import { cachedPreferences, cachePreferences } from "@/lib/preferences";
+import { failStartup, finishStartup } from "@/lib/startup";
 import { cn } from "@/lib/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 const TerminalPane = lazy(() =>
@@ -132,22 +133,6 @@ interface Session {
 }
 function sessionTitle(session: Session) {
   return session.label || session.host.name;
-}
-const cacheKey = "pixiu-shell:preferences:v2";
-function cachedPreferences(): Preferences {
-  try {
-    // 早期版本用过别的缓存前缀，这里一并清掉，避免无用的历史键长期留在本地。
-    for (const key of Object.keys(localStorage)) {
-      if (key !== cacheKey && key.endsWith(":preferences:v2")) {
-        localStorage.removeItem(key);
-      }
-    }
-    const stored = localStorage.getItem(cacheKey);
-    if (stored) return { ...defaultPreferences, ...JSON.parse(stored) };
-  } catch {
-    return defaultPreferences;
-  }
-  return defaultPreferences;
 }
 function GroupPath({ path }: { path: string }) {
   const segments = path.split("/").filter(Boolean);
@@ -334,12 +319,20 @@ export default function App() {
       preferences.windowOpacity ?? 100,
     );
   }, [preferences.windowOpacity]);
+  useLayoutEffect(() => {
+    if (ready) return finishStartup();
+  }, [ready]);
   useEffect(() => {
     if (!desktop) return;
     let cancelled = false;
     // Wait out React development replay before restoring native session state.
     queueMicrotask(() => {
       if (cancelled) return;
+      void command<{ name: string }>("system_shell_info")
+        .then((shell) => {
+          if (!cancelled && shell?.name) setSystemShell(shell.name);
+        })
+        .catch((error) => console.error("读取本机终端信息失败", error));
       void Promise.all([
         command<Preferences>("preferences_load"),
         command("workspace_restore").catch((error) => {
@@ -347,21 +340,18 @@ export default function App() {
           return null;
         }),
         command<LockStatus>("lock_status"),
-        command<{ name: string }>("system_shell_info"),
       ])
-        .then(([preferences, , lock, shell]) => {
+        .then(([preferences, , lock]) => {
           if (cancelled) return;
           prefsRef.current = preferences;
           setPreferences(preferences);
           if (lock) setLockStatus(lock);
-          if (shell?.name) setSystemShell(shell.name);
-          localStorage.setItem(cacheKey, JSON.stringify(preferences));
+          cachePreferences(preferences);
           setReady(true);
         })
         .catch((error) => {
           if (!cancelled) {
-            setError(errorMessage(error));
-            setReady(true);
+            failStartup(error);
           }
         });
     });
@@ -710,7 +700,7 @@ export default function App() {
     prefsRef.current = next;
     const operation = preferenceQueue.current.then(async () => {
       if (desktop) await command("preferences_save", { preferences: next });
-      localStorage.setItem(cacheKey, JSON.stringify(next));
+      cachePreferences(next);
       if (themeOrigin) {
         await animateAppTheme(() => {
           // Commit React and the layout effect before the new snapshot is taken.

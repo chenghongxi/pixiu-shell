@@ -1,10 +1,18 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { applyStartupTheme, failStartup } from "./lib/startup";
 import "./index.css";
-import App from "./App.tsx";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+applyStartupTheme();
+
+void import("./App.tsx")
+  .then(({ default: App }) => {
+    createRoot(document.getElementById("root")!, {
+      onUncaughtError: failStartup,
+    }).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  })
+  .catch(failStartup);

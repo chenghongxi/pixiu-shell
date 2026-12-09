@@ -1,12 +1,61 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-startup="pending">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/app-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pixiu Shell · 运维终端</title>
+    <style>
+      #startup {
+        position: fixed;
+        inset: 0;
+        z-index: 10000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 32px;
+        background: var(--background-solid, #f4f6fa);
+        color: var(--foreground, #383853);
+        font:
+          14px "Segoe UI",
+          "PingFang SC",
+          sans-serif;
+        text-align: center;
+      }
+      .dark #startup {
+        background: var(--background-solid, #070707);
+        color: var(--foreground, #c7c7d1);
+      }
+      #startup[hidden] {
+        display: none;
+      }
+      #startup strong {
+        font-size: 18px;
+        font-weight: 500;
+      }
+      #startup p {
+        max-width: 480px;
+        margin: 0;
+        overflow-wrap: anywhere;
+        line-height: 1.6;
+      }
+      #startup a {
+        color: #5d87ff;
+      }
+      html:not([data-startup="ready"]) #root {
+        visibility: hidden;
+      }
+    </style>
   </head>
   <body>
+    <div id="startup" role="status" aria-live="polite">
+      <img src="/app-icon.svg" width="40" height="40" alt="" />
+      <strong>Pixiu Shell</strong>
+      <p id="startup-message">启动尚未完成，请稍候或重新加载。</p>
+      <a href="">重新加载</a>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

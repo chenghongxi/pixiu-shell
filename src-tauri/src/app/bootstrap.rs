@@ -1,6 +1,41 @@
 use crate::app::AppState;
 use crate::{app::migration as migrate, features::settings as preferences};
-use tauri::Manager;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{Listener, Manager};
+
+fn show_main_window(window: &tauri::WebviewWindow) {
+    if let Err(error) = window.show() {
+        eprintln!("[pixiu-shell] 显示主窗口失败：{error}");
+        return;
+    }
+    let _ = window.set_focus();
+}
+
+fn attach_startup(window: tauri::WebviewWindow) {
+    let shown = Arc::new(AtomicBool::new(false));
+    let ready = Arc::clone(&shown);
+    let main = window.clone();
+    window.once("pixiu:startup-ready", move |_| {
+        if !ready.swap(true, Ordering::SeqCst) {
+            show_main_window(&main);
+        }
+    });
+    // The static startup screen remains usable if frontend loading fails.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(15));
+        if !shown.swap(true, Ordering::SeqCst) {
+            eprintln!("[pixiu-shell] 首屏启动超时");
+            show_main_window(&window);
+        }
+    });
+}
+
 /// 把窗口尺寸和位置收进当前显示器的可用工作区。
 #[cfg(target_os = "windows")]
 fn clamp_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
@@ -102,10 +137,20 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             preferences::load(&database)?;
             app.manage(AppState::new(database, known_hosts)?);
             crate::ipc::attach_hostkey(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                attach_startup(window);
+            }
             Ok(())
         })
         .invoke_handler(crate::ipc::handle)
-        .build(tauri::generate_context!())?;
+        .build(tauri::generate_context!())
+        .inspect_err(|error| {
+            rfd::MessageDialog::new()
+                .set_title("Pixiu Shell 启动失败")
+                .set_description(error.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        })?;
     app.run(|handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             let state = handle.state::<AppState>();
