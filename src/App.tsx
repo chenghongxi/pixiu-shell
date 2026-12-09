@@ -118,6 +118,15 @@ const AiAssistant = lazy(() =>
   })),
 );
 import type { TerminalHandle } from "@/lib/terminal-ai";
+import {
+  activateTerminal,
+  addTerminal,
+  removeTerminal,
+  terminalGroup,
+  terminalGroups,
+  type TerminalLayout,
+} from "@/lib/terminal-layout";
+import { TerminalWorkspace } from "@/components/TerminalWorkspace";
 import { PanelDock } from "@/components/PanelDock";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
@@ -242,11 +251,13 @@ export default function App() {
   const [moveTarget, setMoveTarget] = useState("");
   const [movingHostSaving, setMovingHostSaving] = useState(false);
   const [revealRevision, setRevealRevision] = useState(0);
-  const sessionBarRef = useRef<HTMLDivElement>(null);
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [terminalLayout, setTerminalLayout] = useState<TerminalLayout | null>(
+    null,
+  );
   const [fullscreen, setFullscreen] = useState(false);
   const shellNumber = useRef(1);
   const [active, setActive] = useState("home");
@@ -591,6 +602,11 @@ export default function App() {
   const keyboardShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (lockStatus.locked || event.isComposing) return;
     if (document.documentElement.dataset.shortcutRecording === "true") return;
+    if (document.querySelector('[data-terminal-dragging="true"]')) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const element = event.target instanceof Element ? event.target : null;
     if (element?.closest("[data-shortcut-recorder]")) return;
     const bindings = effectiveShortcuts(preferences.shortcuts);
@@ -649,15 +665,18 @@ export default function App() {
       return;
     }
     if (action === "nextTab" || action === "previousTab") {
-      const index = sessions.findIndex((session) => session.id === active);
+      const tabs =
+        terminalGroup(terminalLayout, active)?.tabs ??
+        sessions.map((session) => session.id);
+      const index = tabs.indexOf(active);
       const position =
         index < 0
           ? action === "nextTab"
             ? 0
-            : sessions.length - 1
-          : (index + (action === "nextTab" ? 1 : -1) + sessions.length) %
-            sessions.length;
-      const next = sessions[position];
+            : tabs.length - 1
+          : (index + (action === "nextTab" ? 1 : -1) + tabs.length) %
+            tabs.length;
+      const next = sessions.find((session) => session.id === tabs[position]);
       if (next) activateSession(next);
       return;
     }
@@ -826,9 +845,10 @@ export default function App() {
     setSelectedId(null);
     if (active !== "home") return;
     const fallback = sessions.at(-1);
-    if (fallback) setActive(fallback.id);
+    if (fallback) activateSession(fallback);
   }
   function activateSession(session: Session) {
+    setTerminalLayout((layout) => activateTerminal(layout, session.id));
     if (session.target.mode === "shell") {
       setView("workspace");
       setActive(session.id);
@@ -871,10 +891,16 @@ export default function App() {
     setAiOpen(true);
   }
   function closeSession(id: string) {
+    const group = terminalGroup(terminalLayout, id);
+    const layout = removeTerminal(terminalLayout, id);
+    setTerminalLayout(layout);
     setSessions((current) => current.filter((session) => session.id !== id));
     if (active === id) {
-      const index = sessions.findIndex((session) => session.id === id);
-      const survivor = sessions[index + 1] ?? sessions[index - 1];
+      const groups = terminalGroups(layout);
+      const next =
+        groups.find((item) => item.id === group?.id)?.active ??
+        groups[0]?.active;
+      const survivor = sessions.find((session) => session.id === next);
       if (survivor) activateSession(survivor);
       else {
         setActive("home");
@@ -944,9 +970,12 @@ export default function App() {
     }
   }
   function newSystemShell() {
-    const next = systemSession();
-    setSessions((current) => [...current, next]);
-    activateSession(next);
+    appendSession(systemSession());
+  }
+  function appendSession(session: Session) {
+    setSessions((current) => [...current, session]);
+    setTerminalLayout((layout) => addTerminal(layout, session.id, active));
+    activateSession(session);
   }
   function openConnection(host: Host, purpose: "terminal" | "files") {
     const target: Target = { mode: host.mode, id: host.id };
@@ -958,9 +987,7 @@ export default function App() {
       });
     else {
       const id = crypto.randomUUID();
-      setSessions((current) => [...current, { id, host, target }]);
-      setActive(id);
-      revealHost(host, false);
+      appendSession({ id, host, target });
     }
     setView("workspace");
   }
@@ -1111,25 +1138,6 @@ export default function App() {
     selectedId,
     activeSession?.host.id,
   ]);
-  useLayoutEffect(() => {
-    const bar = sessionBarRef.current;
-    if (!bar || view !== "workspace") return;
-    const tab =
-      active === "home"
-        ? bar.querySelector<HTMLElement>(".session-tab.active")
-        : [...bar.querySelectorAll<HTMLElement>("[data-session-tab-id]")].find(
-            (item) => item.dataset.sessionTabId === active,
-          );
-    if (!tab) return;
-    const barBounds = bar.getBoundingClientRect();
-    const tabBounds = tab.getBoundingClientRect();
-    const tabStart = bar.scrollLeft + tabBounds.left - barBounds.left;
-    const tabEnd = tabStart + tabBounds.width;
-    const usableWidth = bar.clientWidth - 6;
-    if (tabStart < bar.scrollLeft) bar.scrollLeft = tabStart;
-    else if (tabEnd > bar.scrollLeft + usableWidth)
-      bar.scrollLeft = tabEnd - usableWidth;
-  }, [active, sessions.length, view]);
   function isNavActive(item: AppNavItem) {
     return !!item.view && view === item.view;
   }
@@ -1633,79 +1641,76 @@ export default function App() {
             <DatabasesPage />
           </div>
           <div className="terminal-workspace" hidden={view !== "workspace"}>
-            <div
-              className={cn(
-                "session-layout",
-                !(sessions.length || selected) && "session-layout--no-tabs",
-              )}
-            >
-              {sessions.length || selected ? (
-                <div className="session-tabrow">
-                  <div className="session-bar" ref={sessionBarRef}>
-                    {selected ? (
-                      <div
-                        className={cn(
-                          "session-tab",
-                          active === "home" && "active",
-                        )}
-                        data-tauri-drag-region="false"
+            <div className="session-layout">
+              <TerminalWorkspace
+                sessions={sessions}
+                layout={terminalLayout}
+                active={active}
+                visible={view === "workspace" && !lockStatus.locked}
+                onLayoutChange={setTerminalLayout}
+                onActivate={activateSession}
+                onClose={closeSession}
+                title={sessionTitle}
+                tooltip={(session) =>
+                  session.terminalTitle || sessionTitle(session)
+                }
+                homeTab={
+                  selected ? (
+                    <div
+                      className={cn(
+                        "session-tab",
+                        active === "home" && "active",
+                      )}
+                      data-tauri-drag-region="false"
+                    >
+                      <button
+                        className="session-tab-label"
+                        title="主机详情"
+                        onClick={() => openHostProfile(selected)}
                       >
-                        <button
-                          className="session-tab-label"
-                          title="主机详情"
-                          onClick={() => openHostProfile(selected)}
-                        >
-                          <Server />
-                          <span>详情</span>
-                        </button>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label="关闭主机详情"
-                          onClick={closeHostProfile}
-                        >
-                          <X />
-                        </Button>
-                      </div>
-                    ) : null}
-                    {sessions.map((session) => (
-                      <div
-                        key={session.id}
-                        className={cn(
-                          "session-tab",
-                          active === session.id && "active",
-                        )}
-                        data-session-tab-id={session.id}
-                        data-tauri-drag-region="false"
+                        <Server />
+                        <span>详情</span>
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="关闭主机详情"
+                        onClick={closeHostProfile}
                       >
-                        <button
-                          className="session-tab-label"
-                          type="button"
-                          title={session.terminalTitle || sessionTitle(session)}
-                          onClick={() => activateSession(session)}
-                        >
-                          <TerminalSquare />
-                          <span>{sessionTitle(session)}</span>
-                        </button>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={`关闭 ${sessionTitle(session)}`}
-                          onClick={() => closeSession(session.id)}
-                        >
-                          <X />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                  <div
-                    className="session-tabrow-space"
-                    data-tauri-drag-region
-                  />
-                </div>
-              ) : null}
-              <div className="session-content">
-                <section className="connection-page" hidden={active !== "home"}>
+                        <X />
+                      </Button>
+                    </div>
+                  ) : null
+                }
+                renderSession={(session, visible) => (
+                  <Suspense
+                    fallback={<div className="table-empty">正在加载终端…</div>}
+                  >
+                    <TerminalPane
+                      ref={(handle) => {
+                        if (handle)
+                          terminalHandles.current.set(session.id, handle);
+                        else terminalHandles.current.delete(session.id);
+                      }}
+                      baseTitle={session.label || session.host.name}
+                      hostName={session.host.name}
+                      onTitleUpdate={(title) =>
+                        updateTerminalTitle(session.id, title)
+                      }
+                      address={session.host.address}
+                      target={session.target}
+                      appTheme={resolvedTheme}
+                      visible={visible}
+                      active={visible && active === session.id}
+                      preferences={{
+                        ...preferences,
+                        fontSize: session.fontSize ?? preferences.fontSize,
+                      }}
+                    />
+                  </Suspense>
+                )}
+              >
+                <section className="connection-page">
                   {!selected && workspaceHostNotice ? (
                     <div className="workspace-host-tools">
                       <div className="host-notice">
@@ -2207,41 +2212,7 @@ export default function App() {
                     </div>
                   )}
                 </section>
-                {sessions.map((session) => (
-                  <section
-                    key={session.id}
-                    className="session-view"
-                    hidden={active !== session.id}
-                  >
-                    <Suspense
-                      fallback={
-                        <div className="table-empty">正在加载终端…</div>
-                      }
-                    >
-                      <TerminalPane
-                        ref={(handle) => {
-                          if (handle)
-                            terminalHandles.current.set(session.id, handle);
-                          else terminalHandles.current.delete(session.id);
-                        }}
-                        baseTitle={session.label || session.host.name}
-                        hostName={session.host.name}
-                        onTitleUpdate={(title) =>
-                          updateTerminalTitle(session.id, title)
-                        }
-                        address={session.host.address}
-                        target={session.target}
-                        appTheme={resolvedTheme}
-                        active={active === session.id && view === "workspace"}
-                        preferences={{
-                          ...preferences,
-                          fontSize: session.fontSize ?? preferences.fontSize,
-                        }}
-                      />
-                    </Suspense>
-                  </section>
-                ))}
-              </div>
+              </TerminalWorkspace>
               <PanelDock
                 width={preferences.aiPanelWidth ?? 400}
                 onWidthChange={(aiPanelWidth) =>

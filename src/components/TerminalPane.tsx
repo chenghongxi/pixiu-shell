@@ -139,6 +139,7 @@ export function TerminalPane({
   target,
   address,
   active,
+  visible,
   preferences,
   appTheme,
   ref,
@@ -149,6 +150,7 @@ export function TerminalPane({
   target: Target;
   address: string;
   active: boolean;
+  visible: boolean;
   preferences: Preferences;
   appTheme: AppTheme;
   ref?: Ref<TerminalHandle>;
@@ -1114,14 +1116,9 @@ export function TerminalPane({
       terminal.current.options.theme = terminalTheme;
       terminal.current.options.fontSize = preferences.fontSize;
       terminal.current.options.scrollback = preferences.scrollback;
-      if (active) fit.current?.fit();
+      if (visible) fit.current?.fit();
     }
-  }, [
-    terminalTheme,
-    preferences.fontSize,
-    preferences.scrollback,
-    active,
-  ]);
+  }, [terminalTheme, preferences.fontSize, preferences.scrollback, visible]);
 
   useEffect(() => {
     const search = searchAddon.current;
@@ -1138,13 +1135,14 @@ export function TerminalPane({
   }, [terminalThemeId]);
 
   useEffect(() => {
-    if (active) {
-      fit.current?.fit();
-      if (!document.activeElement?.closest(".terminal-search-bar"))
-        terminal.current?.focus();
-    }
+    if (
+      active &&
+      visible &&
+      !document.activeElement?.closest(".terminal-search-bar")
+    )
+      terminal.current?.focus();
     syncSuggestionsRef.current();
-  }, [active]);
+  }, [active, visible]);
   const showSuggestions =
     active &&
     status === "connected" &&

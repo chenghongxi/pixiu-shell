@@ -7999,30 +7999,12 @@ body .host-search-dialog > .host-search-results {
   display: grid;
   /* 右侧只留一列给面板停靠区：面板永远贴住窗口右缘，不会留下空轨道。 */
   grid-template-columns: minmax(240px, 1fr) minmax(0, max-content);
-  grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 0;
   background: var(--gutter);
   padding: 0 6px 6px 0;
 }
-.session-layout > .session-tabrow {
-  grid-area: 1 / 1;
-  height: 34px;
-  background: var(--card);
-  border-radius: 0;
-}
-:root.dark .session-layout > .session-tabrow {
-  background: color-mix(in srgb, #242424 var(--window-opacity), transparent);
-}
-.session-layout > .session-tabrow .session-bar {
-  padding-left: 12px;
-}
 .session-layout > .session-content {
-  grid-area: 2 / 1;
-}
-.session-layout--no-tabs {
-  grid-template-rows: minmax(0, 1fr);
-}
-.session-layout--no-tabs > .session-content {
   grid-area: 1 / 1;
 }
 .session-layout > .panel-dock {
@@ -8070,9 +8052,117 @@ body .host-search-dialog > .host-search-results {
 .connection-page {
   border-radius: 7px;
 }
-.session-layout:not(.session-layout--no-tabs) .connection-page,
-.session-layout:not(.session-layout--no-tabs) .session-view {
+.session-content:has(.terminal-group-tabs) .connection-page,
+.terminal-workspace-session {
   border-radius: 0 0 7px 7px;
+}
+.terminal-workspace-layout {
+  isolation: isolate;
+}
+.terminal-workspace-home,
+.terminal-group,
+.terminal-group-tabs,
+.terminal-workspace-session {
+  position: absolute;
+  min-width: 0;
+  min-height: 0;
+}
+.terminal-workspace-home {
+  inset: 0;
+  overflow: hidden;
+}
+.terminal-group {
+  pointer-events: none;
+}
+.terminal-group-tabs {
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 34px;
+  background: var(--card);
+  pointer-events: auto;
+}
+:root.dark .terminal-group-tabs {
+  background: color-mix(in srgb, #242424 var(--window-opacity), transparent);
+}
+.terminal-group-tabs .session-bar {
+  flex: 0 1 auto;
+  padding-left: 8px;
+}
+.terminal-group-tabs .session-tab {
+  flex: 0 0 auto;
+  gap: 6px;
+  max-width: 260px;
+  height: 24px;
+  padding-inline: 8px;
+}
+.terminal-group-tabs .session-tab-label {
+  touch-action: none;
+}
+.terminal-group-tabs .session-tab-label > svg {
+  flex-shrink: 0;
+}
+.terminal-group[data-focused="false"] .session-tab.active {
+  color: var(--foreground);
+  background: var(--active);
+}
+.terminal-group-tabs .session-tab[data-dragging="true"] {
+  opacity: 0.45;
+}
+.terminal-workspace-session {
+  inset: auto;
+  z-index: 1;
+}
+.terminal-workspace-layout > .resize-handle {
+  z-index: 3;
+  background: var(--gutter);
+}
+.terminal-workspace-layout > .resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+}
+.terminal-drop-preview {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  border: 1px solid var(--primary);
+}
+.terminal-drop-preview[data-insertion="true"] {
+  background: var(--primary);
+  border: 0;
+}
+.terminal-tab-drag {
+  position: fixed;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 188px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  font-size: 11px;
+}
+.terminal-tab-drag > svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.terminal-tab-drag > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-workspace-layout[data-terminal-dragging="true"],
+.terminal-workspace-layout[data-terminal-dragging="true"] * {
+  cursor: grabbing !important;
+  user-select: none;
 }
 
 .connection-page,
