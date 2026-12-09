@@ -33,6 +33,7 @@ import { getQuickCommands } from "@/lib/quick-commands";
 import { transferCommand } from "@/lib/transfer-command";
 import {
   useEffect,
+  useLayoutEffect,
   useCallback,
   useRef,
   useState,
@@ -68,7 +69,11 @@ import {
   hasControlCharacters,
   type TerminalHandle,
 } from "@/lib/terminal-ai";
-import { terminalThemes } from "@/lib/themes";
+import {
+  resolveTerminalThemeId,
+  terminalThemes,
+  type AppTheme,
+} from "@/lib/themes";
 import { shortcutMatches } from "@/lib/shortcuts";
 
 const terminalSearchDecorations = {
@@ -135,6 +140,7 @@ export function TerminalPane({
   address,
   active,
   preferences,
+  appTheme,
   ref,
   baseTitle,
   hostName,
@@ -144,11 +150,18 @@ export function TerminalPane({
   address: string;
   active: boolean;
   preferences: Preferences;
+  appTheme: AppTheme;
   ref?: Ref<TerminalHandle>;
   baseTitle: string;
   hostName?: string;
   onTitleUpdate?: (title: string | null) => void;
 }) {
+  const terminalThemeId = resolveTerminalThemeId(
+    preferences.terminalTheme,
+    appTheme,
+  );
+  const terminalTheme = terminalThemes[terminalThemeId].theme;
+  const terminalThemeRef = useRef(terminalTheme);
   const isWindowsShell =
     target.mode === "shell" && /Win/i.test(navigator.platform);
   const container = useRef<HTMLDivElement>(null);
@@ -718,11 +731,11 @@ export function TerminalPane({
     const instance = new Terminal({
       cursorBlink: true,
       fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
-      fontSize: 13,
+      fontSize: preferencesRef.current.fontSize,
       lineHeight: 1.25,
-      scrollback: 5000,
+      scrollback: preferencesRef.current.scrollback,
       overviewRuler: { width: 6 },
-      theme: terminalThemes["pixiu-shell"].theme,
+      theme: terminalThemeRef.current,
       // SearchAddon uses xterm's decoration API to highlight and scroll to matches.
       allowProposedApi: true,
     });
@@ -843,7 +856,7 @@ export function TerminalPane({
     // oxlint-disable-next-line react/set-state-in-effect
     setStatus("connecting");
     instance.writeln(
-      `\x1b[38;5;108mPixiu Shell\x1b[0m · ${target.mode === "shell" ? "正在启动本机终端…" : "正在建立连接…"}`,
+      `\x1b[32mPixiu Shell\x1b[0m · ${target.mode === "shell" ? "正在启动本机终端…" : "正在建立连接…"}`,
     );
     // Serialize writes so separate IPC tasks cannot reorder keystrokes or resize events.
     let writes: Promise<unknown> = Promise.resolve();
@@ -1085,7 +1098,7 @@ export function TerminalPane({
     const options = {
       decorations:
         terminalSearchDecorations[
-          preferences.terminalTheme as keyof typeof terminalSearchDecorations
+          terminalThemeId as keyof typeof terminalSearchDecorations
         ] ?? terminalSearchDecorations["pixiu-shell"],
     } as const;
     const found =
@@ -1095,25 +1108,34 @@ export function TerminalPane({
     if (found === false) setSearchResult({ index: -1, count: 0 });
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    terminalThemeRef.current = terminalTheme;
     if (terminal.current) {
-      const theme = (
-        terminalThemes[preferences.terminalTheme] ??
-        terminalThemes["pixiu-shell"]
-      ).theme;
-      // The window itself is blended once from preferences, so the theme keeps
-      // its opaque background here.
-      terminal.current.options.theme = theme;
+      terminal.current.options.theme = terminalTheme;
       terminal.current.options.fontSize = preferences.fontSize;
       terminal.current.options.scrollback = preferences.scrollback;
       if (active) fit.current?.fit();
     }
   }, [
-    preferences.terminalTheme,
+    terminalTheme,
     preferences.fontSize,
     preferences.scrollback,
     active,
   ]);
+
+  useEffect(() => {
+    const search = searchAddon.current;
+    search?.clearDecorations();
+    if (searchTextRef.current) {
+      search?.findNext(searchTextRef.current, {
+        incremental: true,
+        decorations:
+          terminalSearchDecorations[
+            terminalThemeId as keyof typeof terminalSearchDecorations
+          ],
+      });
+    }
+  }, [terminalThemeId]);
 
   useEffect(() => {
     if (active) {
@@ -1167,10 +1189,7 @@ export function TerminalPane({
       data-terminal-search-match={searchResult?.count ? "true" : "false"}
       style={
         {
-          "--terminal-background": (
-            terminalThemes[preferences.terminalTheme] ??
-            terminalThemes["pixiu-shell"]
-          ).theme.background,
+          "--terminal-background": terminalTheme.background,
           background: "var(--terminal-background)",
         } as CSSProperties
       }

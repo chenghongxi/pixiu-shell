@@ -1,6 +1,6 @@
 import type { ITheme } from "@xterm/xterm";
 
-type AppTheme = "light" | "dark";
+export type AppTheme = "light" | "dark";
 
 export function resolveAppTheme(
   mode: AppTheme | "system",
@@ -121,8 +121,8 @@ function palette(
 }
 export const terminalThemes: Record<string, Palette> = {
   "pixiu-shell": {
-    name: "Pixiu Shell Carbon",
-    description: "统一石墨黑 · 清晰冷色",
+    name: "Pixiu Shell",
+    description: "跟随界面 · 深浅自适应",
     theme: palette("#1b1b1b", "#d4d8e0", "#83b4ff", [
       "#20242d",
       "#ed7a83",
@@ -275,3 +275,11 @@ export const terminalThemes: Record<string, Palette> = {
     ]),
   },
 };
+
+export function resolveTerminalThemeId(
+  selected: string,
+  appTheme: AppTheme,
+): string {
+  const id = Object.hasOwn(terminalThemes, selected) ? selected : "pixiu-shell";
+  return id === "pixiu-shell" && appTheme === "light" ? "paper" : id;
+}

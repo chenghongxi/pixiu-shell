@@ -48,7 +48,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { applyWindowOpacity, terminalThemes } from "@/lib/themes";
+import {
+  applyWindowOpacity,
+  resolveAppTheme,
+  resolveTerminalThemeId,
+  terminalThemes,
+} from "@/lib/themes";
 import {
   command,
   errorMessage,
@@ -102,7 +107,12 @@ export function SettingsPage({
         preferences.windowOpacity ?? 100,
       );
   }, [draft.windowOpacity, preferences.windowOpacity]);
-  const scheme = terminalThemes[draft.terminalTheme] ?? terminalThemes["pixiu-shell"];
+  const appTheme = resolveAppTheme(
+    draft.theme,
+    window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  const scheme =
+    terminalThemes[resolveTerminalThemeId(draft.terminalTheme, appTheme)];
   function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
   }
@@ -364,64 +374,68 @@ export function SettingsPage({
                   role="radiogroup"
                   aria-label="终端配色"
                 >
-                  {Object.entries(terminalThemes).map(([id, palette]) => (
-                    <label
-                      key={id}
-                      className="palette-option"
-                      data-selected={id === draft.terminalTheme}
-                    >
-                      <input
-                        type="radio"
-                        name="terminal-palette"
-                        value={id}
-                        checked={draft.terminalTheme === id}
-                        onChange={() => update("terminalTheme", id)}
-                      />
-                      <span
-                        className="palette-mini"
-                        style={{
-                          background: palette.theme.background,
-                          color: palette.theme.foreground,
-                        }}
+                  {Object.entries(terminalThemes).map(([id, palette]) => {
+                    const colors =
+                      terminalThemes[resolveTerminalThemeId(id, appTheme)].theme;
+                    return (
+                      <label
+                        key={id}
+                        className="palette-option"
+                        data-selected={id === draft.terminalTheme}
                       >
-                        <span style={{ color: palette.theme.green }}>
-                          ops@server
+                        <input
+                          type="radio"
+                          name="terminal-palette"
+                          value={id}
+                          checked={draft.terminalTheme === id}
+                          onChange={() => update("terminalTheme", id)}
+                        />
+                        <span
+                          className="palette-mini"
+                          style={{
+                            background: colors.background,
+                            color: colors.foreground,
+                          }}
+                        >
+                          <span style={{ color: colors.green }}>
+                            ops@server
+                          </span>
+                          <span> ~/workspace</span>
+                          <span className="palette-swatches">
+                            {[
+                              "red",
+                              "green",
+                              "yellow",
+                              "blue",
+                              "magenta",
+                              "cyan",
+                            ].map((color) => (
+                              <i
+                                key={color}
+                                style={{
+                                  background:
+                                    colors[
+                                      color as
+                                        | "red"
+                                        | "green"
+                                        | "yellow"
+                                        | "blue"
+                                        | "magenta"
+                                        | "cyan"
+                                    ],
+                                }}
+                              />
+                            ))}
+                          </span>
                         </span>
-                        <span> ~/workspace</span>
-                        <span className="palette-swatches">
-                          {[
-                            "red",
-                            "green",
-                            "yellow",
-                            "blue",
-                            "magenta",
-                            "cyan",
-                          ].map((color) => (
-                            <i
-                              key={color}
-                              style={{
-                                background:
-                                  palette.theme[
-                                    color as
-                                      | "red"
-                                      | "green"
-                                      | "yellow"
-                                      | "blue"
-                                      | "magenta"
-                                      | "cyan"
-                                  ],
-                              }}
-                            />
-                          ))}
+                        <span className="palette-label">
+                          <strong>{palette.name}</strong>
+                          {id === draft.terminalTheme ? <Check /> : null}
                         </span>
-                      </span>
-                      <span className="palette-label">
-                        <strong>{palette.name}</strong>
-                        {id === draft.terminalTheme ? <Check /> : null}
-                      </span>
-                      <small>{palette.description}</small>
-                    </label>
-                  ))}
+                        <small>{palette.description}</small>
+                      </label>
+                    );
+                  })}
                 </div>
                 <div
                   className="terminal-preview"
