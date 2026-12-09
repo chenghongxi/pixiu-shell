@@ -1,6 +1,7 @@
 //! SFTP operations using remote path bytes, without converting them to Windows paths.
+use crate::infra::ssh::Connection;
 use libssh2_sys as raw;
-use ssh2::{Error, ErrorCode, FileStat, OpenFlags, OpenType, RenameFlags, Session};
+use ssh2::{Error, ErrorCode, FileStat, OpenFlags, OpenType, RenameFlags};
 use std::{
     ffi::{CString, c_char, c_int},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -20,7 +21,7 @@ unsafe extern "C" {
 }
 
 pub(crate) struct Sftp {
-    session: Session,
+    session: Connection,
     raw: *mut raw::LIBSSH2_SFTP,
 }
 
@@ -29,7 +30,7 @@ pub(crate) struct Sftp {
 unsafe impl Send for Sftp {}
 
 impl Sftp {
-    pub(crate) fn new(session: Session) -> Result<Self, Error> {
+    pub(crate) fn new(session: Connection) -> Result<Self, Error> {
         let mut guard = session.raw();
         let ptr = &mut *guard as *mut _;
         let sftp = unsafe { raw::libssh2_sftp_init(ptr) };

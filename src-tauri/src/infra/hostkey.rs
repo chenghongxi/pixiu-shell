@@ -101,6 +101,11 @@ impl Request {
         self
     }
 
+    pub(crate) fn without_once(mut self) -> Self {
+        self.supports_once = false;
+        self
+    }
+
     /// Nobody could parse the issuer text, so it is shown verbatim. OpenSSH
     /// stores whatever it is told yes to, hence no "once" either.
     pub(crate) fn raw(prompt: &str) -> Self {

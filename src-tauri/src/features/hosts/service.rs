@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use uuid::Uuid;
 
+use super::LocalHost;
 use super::import::*;
 use super::importers::template::{write_batch_import_template, write_yaml_batch_import_template};
 pub(crate) struct HostService {
@@ -26,30 +27,35 @@ impl HostService {
     }
 }
 
-pub(crate) async fn local_hosts(
-    state: &HostService,
-) -> Result<Vec<crate::features::hosts::LocalHost>> {
+pub(crate) async fn local_hosts(state: &HostService) -> Result<Vec<LocalHost>> {
     let path = state.database.to_path_buf();
     tokio::task::spawn_blocking(move || super::repository::list(&storage::open(&path)?)).await?
 }
 
 pub(crate) async fn save_host(
     state: &HostService,
-    mut host: crate::features::hosts::LocalHost,
+    mut host: LocalHost,
     password: Option<String>,
     clear_password: Option<bool>,
     proxy_password: Option<String>,
     clear_proxy_password: Option<bool>,
-) -> Result<crate::features::hosts::LocalHost> {
+) -> Result<(LocalHost, Vec<Uuid>)> {
     let path = state.database.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<crate::features::hosts::LocalHost> {
+    tokio::task::spawn_blocking(move || -> Result<(LocalHost, Vec<Uuid>)> {
         host.validate()?;
         let db = storage::open(&path)?;
-        let existing = super::repository::list(&db)?
-            .into_iter()
+        let mut hosts = super::repository::list(&db)?;
+        let existing = hosts
+            .iter()
             .find(|item| item.id == host.id && host.id.is_some());
-        host.has_password = existing.as_ref().is_some_and(|item| item.has_password);
+        host.has_password = existing.is_some_and(|item| item.has_password);
         let id = *host.id.get_or_insert_with(Uuid::new_v4);
+        hosts.retain(|item| item.id != host.id);
+        hosts.push(host.clone());
+        for item in &hosts {
+            super::route::resolve(item.clone(), &hosts)?;
+        }
+        let affected = super::route::dependents(id, &hosts);
         let password = password.map(zeroize::Zeroizing::new);
         let update = password.as_ref().is_some_and(|value| !value.is_empty())
             || clear_password == Some(true);
@@ -60,7 +66,7 @@ pub(crate) async fn save_host(
             || proxy_password
                 .as_ref()
                 .is_some_and(|value| !value.is_empty());
-        let saved = (|| -> Result<crate::features::hosts::LocalHost> {
+        let saved = (|| -> Result<LocalHost> {
             if clear_password == Some(true) {
                 credentials::delete(id)?;
                 host.has_password = false;
@@ -80,12 +86,10 @@ pub(crate) async fn save_host(
                         .is_some_and(|value| !value.is_empty())
                         || old_proxy.is_some());
             }
-            let host = super::repository::save(&db, host)?;
-            // Pooled SFTP sessions were authenticated with the old settings.
-            Ok(host)
+            super::repository::save(&db, host)
         })();
         match saved {
-            Ok(host) => Ok(host),
+            Ok(host) => Ok((host, affected)),
             Err(error) => {
                 if proxy_update {
                     proxy::set_password(id, old_proxy.as_deref().map(String::as_str))?;
@@ -107,9 +111,9 @@ pub(crate) async fn duplicate_host(
     state: &HostService,
     id: Uuid,
     name: String,
-) -> Result<crate::features::hosts::LocalHost> {
+) -> Result<LocalHost> {
     let path = state.database.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<crate::features::hosts::LocalHost> {
+    tokio::task::spawn_blocking(move || -> Result<LocalHost> {
         let db = storage::open(&path)?;
         let mut host = super::repository::list(&db)?
             .into_iter()
@@ -127,7 +131,7 @@ pub(crate) async fn duplicate_host(
                 .as_ref()
                 .is_some_and(|value| !value.is_empty());
         }
-        let saved = (|| -> Result<crate::features::hosts::LocalHost> {
+        let saved = (|| -> Result<LocalHost> {
             if let Some(password) = password.as_ref().filter(|value| !value.is_empty()) {
                 credentials::write(new_id, password)?;
             }
@@ -158,7 +162,12 @@ pub(crate) async fn delete_host(state: &HostService, id: Uuid) -> Result<()> {
     let path = state.database.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let db = storage::open(&path)?;
-        if super::repository::list(&db)?
+        let hosts = super::repository::list(&db)?;
+        ensure!(
+            !hosts.iter().any(|host| host.jump_hosts.contains(&id)),
+            "该主机正在被用作 SSH 跳板，请先解除引用"
+        );
+        if hosts
             .iter()
             .any(|host| host.id == Some(id) && host.has_password)
         {
@@ -312,11 +321,12 @@ pub(crate) async fn host_import_scan_files(
 
 pub(crate) async fn local_connectivity_test(
     state: &HostService,
-    mut host: crate::features::hosts::LocalHost,
+    mut host: LocalHost,
     password: Option<String>,
     proxy_password: Option<String>,
 ) -> Result<Value> {
     let known = state.known_hosts.to_path_buf();
+    let database = state.database.to_path_buf();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     tokio::task::spawn_blocking(move || {
         if host.name.trim().is_empty() {
@@ -324,18 +334,22 @@ pub(crate) async fn local_connectivity_test(
         }
         let password = password.map(zeroize::Zeroizing::new);
         let proxy_password = proxy_password.map(zeroize::Zeroizing::new);
-        let result = crate::infra::ssh::connect_session_with_timeouts(
-            &host,
-            &known,
-            password.as_deref().map(String::as_str),
-            proxy_password.as_deref().map(String::as_str),
-            None,
-            crate::infra::proxy::ConnectionTimeouts {
-                resolve: Some(std::time::Duration::from_secs(2)),
-                connect: std::time::Duration::from_secs(2),
-                io: std::time::Duration::from_secs(8),
-            },
-        );
+        let result = super::list(&database)
+            .and_then(|hosts| super::route::resolve(host, &hosts))
+            .and_then(|host| {
+                crate::infra::ssh::connect_session_with_timeouts(
+                    &host,
+                    &known,
+                    password.as_deref().map(String::as_str),
+                    proxy_password.as_deref().map(String::as_str),
+                    None,
+                    crate::infra::proxy::ConnectionTimeouts {
+                        resolve: Some(std::time::Duration::from_secs(2)),
+                        connect: std::time::Duration::from_secs(2),
+                        io: std::time::Duration::from_secs(8),
+                    },
+                )
+            });
         report_connectivity_result(sender, result);
     });
     receiver.await??;

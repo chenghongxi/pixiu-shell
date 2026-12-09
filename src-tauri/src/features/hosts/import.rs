@@ -236,9 +236,10 @@ pub(super) fn import_openssh_config(path: &Path, database: &Path) -> Result<usiz
     let hosts = super::importers::openssh::parse(path)?;
     let db = storage::open(database)?;
     let count = hosts.len();
-    for host in hosts {
-        super::repository::save(&db, host)?;
+    for host in &hosts {
+        super::route::resolve(host.clone(), &hosts)?;
     }
+    super::repository::save_many(&db, hosts)?;
     Ok(count)
 }
 use uuid::Uuid;

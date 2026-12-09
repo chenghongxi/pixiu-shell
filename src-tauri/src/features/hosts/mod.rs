@@ -3,6 +3,7 @@ mod importers;
 mod model;
 mod os;
 mod repository;
+mod route;
 mod service;
 pub(crate) use import::{BatchImportPreview, CommitResult};
 pub(crate) use importers::{ImportedSession, ScanResult};
@@ -19,8 +20,10 @@ pub(crate) fn list(database: &std::path::Path) -> anyhow::Result<Vec<LocalHost>>
 }
 pub(crate) fn get(database: &std::path::Path, id: uuid::Uuid) -> anyhow::Result<LocalHost> {
     use anyhow::Context;
-    list(database)?
-        .into_iter()
+    let hosts = list(database)?;
+    let host = hosts
+        .iter()
         .find(|host| host.id == Some(id))
-        .context("本地主机不存在或已删除")
+        .context("本地主机不存在或已删除")?;
+    route::resolve(host.clone(), &hosts)
 }

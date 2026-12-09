@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 use super::model::*;
 use uuid::Uuid;
 pub(crate) fn list(connection: &Connection) -> Result<Vec<LocalHost>> {
-    let mut statement = connection.prepare("SELECT h.id,h.name,h.address,h.port,h.username,h.group_name,h.identity_id,COALESCE(i.path,h.identity_file),h.note,h.tags,h.tunnels,h.has_password,h.proxy FROM local_hosts h LEFT JOIN ssh_identities i ON i.id=h.identity_id ORDER BY h.group_name,h.name")?;
+    let mut statement = connection.prepare("SELECT h.id,h.name,h.address,h.port,h.username,h.group_name,h.identity_id,COALESCE(i.path,h.identity_file),h.note,h.tags,h.tunnels,h.has_password,h.proxy,h.jump_hosts FROM local_hosts h LEFT JOIN ssh_identities i ON i.id=h.identity_id ORDER BY h.group_name,h.name")?;
     let hosts = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         Ok((
@@ -46,6 +46,14 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<LocalHost>> {
                     )
                 })?,
                 has_password: row.get(11)?,
+                jump_hosts: serde_json::from_str(&row.get::<_, String>(13)?).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        13,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                jump_chain: vec![],
                 proxy: serde_json::from_str(&row.get::<_, String>(12)?).map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(
                         12,
@@ -65,7 +73,23 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<LocalHost>> {
         .collect()
 }
 
-pub(crate) fn save(connection: &Connection, mut host: LocalHost) -> Result<LocalHost> {
+pub(crate) fn save(connection: &Connection, host: LocalHost) -> Result<LocalHost> {
+    let tx = connection.unchecked_transaction()?;
+    let host = write_host(&tx, host)?;
+    tx.commit()?;
+    Ok(host)
+}
+
+pub(super) fn save_many(connection: &Connection, hosts: Vec<LocalHost>) -> Result<()> {
+    let tx = connection.unchecked_transaction()?;
+    for host in hosts {
+        write_host(&tx, host)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_host(connection: &Connection, mut host: LocalHost) -> Result<LocalHost> {
     if let Some(identity_id) = host.identity_id {
         host.identity_file = connection
             .query_row(
@@ -77,17 +101,15 @@ pub(crate) fn save(connection: &Connection, mut host: LocalHost) -> Result<Local
     }
     host.validate()?;
     let id = host.id.unwrap_or_else(Uuid::new_v4);
-    let tx = connection.unchecked_transaction()?;
     if !host.group.is_empty() {
-        tx.execute(
+        connection.execute(
             "INSERT OR IGNORE INTO host_groups(name) VALUES(?1)",
             [&host.group],
         )?;
     }
-    tx.execute("INSERT INTO local_hosts(id,name,address,port,username,group_name,identity_id,identity_file,note,tags,tunnels,has_password,proxy) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-        ON CONFLICT(id) DO UPDATE SET name=excluded.name,address=excluded.address,port=excluded.port,username=excluded.username,group_name=excluded.group_name,identity_id=excluded.identity_id,identity_file=excluded.identity_file,note=excluded.note,tags=excluded.tags,tunnels=excluded.tunnels,has_password=excluded.has_password,proxy=excluded.proxy",
-        params![id.to_string(),host.name,host.address,host.port,host.username,host.group,host.identity_id.map(|value| value.to_string()),host.identity_file,host.note,serde_json::to_string(&host.tags)?,serde_json::to_string(&host.tunnels)?,host.has_password,serde_json::to_string(&host.proxy)?])?;
-    tx.commit()?;
+    connection.execute("INSERT INTO local_hosts(id,name,address,port,username,group_name,identity_id,identity_file,note,tags,tunnels,has_password,proxy,jump_hosts) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,address=excluded.address,port=excluded.port,username=excluded.username,group_name=excluded.group_name,identity_id=excluded.identity_id,identity_file=excluded.identity_file,note=excluded.note,tags=excluded.tags,tunnels=excluded.tunnels,has_password=excluded.has_password,proxy=excluded.proxy,jump_hosts=excluded.jump_hosts",
+        params![id.to_string(),host.name,host.address,host.port,host.username,host.group,host.identity_id.map(|value| value.to_string()),host.identity_file,host.note,serde_json::to_string(&host.tags)?,serde_json::to_string(&host.tunnels)?,host.has_password,serde_json::to_string(&host.proxy)?,serde_json::to_string(&host.jump_hosts)?])?;
     host.id = Some(id);
     Ok(host)
 }
@@ -259,6 +281,8 @@ mod tests {
             tunnels: vec![],
             has_password: false,
             proxy: None,
+            jump_hosts: vec![],
+            jump_chain: vec![],
         }
     }
 

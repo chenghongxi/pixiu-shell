@@ -380,6 +380,8 @@ pub(super) fn to_local_host(
         tunnels: vec![],
         has_password: false,
         proxy: None,
+        jump_hosts: vec![],
+        jump_chain: vec![],
     };
     host.validate()?;
     Ok(host)

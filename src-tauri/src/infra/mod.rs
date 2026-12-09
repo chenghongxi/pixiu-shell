@@ -6,6 +6,7 @@ pub(crate) mod hostkey;
 pub(crate) mod proxy;
 pub(crate) mod sftp;
 pub(crate) mod ssh;
+pub(crate) mod system_ssh;
 
 pub(crate) mod remote_paths;
 

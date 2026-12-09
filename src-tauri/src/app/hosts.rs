@@ -11,7 +11,7 @@ pub(crate) async fn save(
     proxy_password: Option<String>,
     clear_proxy_password: Option<bool>,
 ) -> Result<LocalHost> {
-    let saved = hosts::save_host(
+    let (saved, affected) = hosts::save_host(
         &state.hosts,
         host,
         password,
@@ -20,7 +20,7 @@ pub(crate) async fn save(
         clear_proxy_password,
     )
     .await?;
-    if let Some(id) = saved.id {
+    for id in affected {
         invalidate(state, id);
     }
     Ok(saved)

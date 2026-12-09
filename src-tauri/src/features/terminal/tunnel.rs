@@ -5,10 +5,9 @@
 
 use crate::features::hosts::LocalHost;
 use crate::features::hosts::Tunnel;
-use crate::infra::ssh;
+use crate::infra::ssh::{self, Relay};
 use anyhow::{Context, Result, bail, ensure};
 use ssh2::{Channel, Listener, Session};
-use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -20,9 +19,6 @@ use std::time::Duration;
 /// A SOCKS5 client that finished negotiating and is waiting for its channel.
 type Request = (TcpStream, String, u16);
 
-const CHUNK: usize = 16384;
-/// Backpressure bound per direction; reads pause while a buffer is full.
-const BUFFER_LIMIT: usize = 512 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Guards the tunnel worker threads; dropping it stops every forward.
@@ -135,7 +131,7 @@ impl Forward {
         }
     }
 
-    fn accept(&mut self, session: &Session, pairs: &mut Vec<Pair>) -> Result<()> {
+    fn accept(&mut self, session: &Session, pairs: &mut Vec<Relay>) -> Result<()> {
         match self {
             Self::Local {
                 listener,
@@ -213,7 +209,7 @@ fn bind(port: u16) -> Result<TcpListener> {
 /// for every live pair.
 fn serve(
     stop: Arc<AtomicBool>,
-    mut accept: impl FnMut(&mut Vec<Pair>) -> Result<()>,
+    mut accept: impl FnMut(&mut Vec<Relay>) -> Result<()>,
 ) -> Result<()> {
     let mut pairs = Vec::new();
     loop {
@@ -231,96 +227,34 @@ fn serve(
 
 /// Bridges a TCP stream to an SSH channel. Either leg may fail independently;
 /// a failure drops just that connection and is logged, never the whole forward.
-fn bridge(pairs: &mut Vec<Pair>, stream: Result<TcpStream>, channel: Result<Channel>) {
-    let pair = stream.and_then(|stream| channel.and_then(|channel| Pair::new(stream, channel)));
+fn bridge(pairs: &mut Vec<Relay>, stream: Result<TcpStream>, channel: Result<Channel>) {
+    let pair = stream.and_then(|stream| channel.and_then(|channel| Relay::new(stream, channel)));
     match pair {
         Ok(pair) => pairs.push(pair),
         Err(error) => warn(&format!("隧道连接建立失败：{error}")),
     }
 }
 
-/// One forwarded connection: a local TCP stream bridged to an SSH channel.
-/// Buffers decouple the two legs so a slow reader never stalls the poll loop.
-struct Pair {
-    stream: TcpStream,
-    channel: Channel,
-    upstream: VecDeque<u8>,
-    downstream: VecDeque<u8>,
-}
-
-impl Pair {
-    fn new(stream: TcpStream, channel: Channel) -> Result<Self> {
-        stream.set_nonblocking(true)?;
-        Ok(Self {
-            stream,
-            channel,
-            upstream: VecDeque::new(),
-            downstream: VecDeque::new(),
-        })
-    }
-}
-
 /// Returns true while at least one pair still has bytes in flight.
-fn pump(pairs: &mut Vec<Pair>) -> bool {
+fn pump(pairs: &mut Vec<Relay>) -> bool {
     let mut busy = false;
     let mut index = 0;
     while index < pairs.len() {
-        match step(&mut pairs[index]) {
-            Step::Closed => {
+        match pairs[index].advance() {
+            Err(_) => {
                 pairs.swap_remove(index);
             }
-            Step::Busy => {
-                busy = true;
-                index += 1;
+            Ok(moved) => {
+                busy |= moved;
+                if pairs[index].finished() {
+                    pairs.swap_remove(index);
+                } else {
+                    index += 1;
+                }
             }
-            Step::Idle => index += 1,
         }
     }
     busy
-}
-
-enum Step {
-    Idle,
-    Busy,
-    Closed,
-}
-
-/// Advances one pair by a bounded amount.
-fn step(pair: &mut Pair) -> Step {
-    let mut buffer = [0_u8; CHUNK];
-    let mut closed = transfer(&mut pair.stream, &mut pair.upstream, &mut buffer);
-    closed |= ssh::drain(&mut pair.upstream, &mut pair.channel);
-    if closed {
-        return Step::Closed;
-    }
-    closed = transfer(&mut pair.channel, &mut pair.downstream, &mut buffer);
-    closed |= ssh::drain(&mut pair.downstream, &mut pair.stream);
-    if closed {
-        return Step::Closed;
-    }
-    // A non-empty queue means another pass can move it right away.
-    if pair.upstream.is_empty() && pair.downstream.is_empty() {
-        Step::Idle
-    } else {
-        Step::Busy
-    }
-}
-
-/// Reads one chunk into `queue` while there is room. True means the source
-/// ended and nothing is left to forward.
-fn transfer(source: &mut dyn Read, queue: &mut VecDeque<u8>, buffer: &mut [u8]) -> bool {
-    if queue.len() >= BUFFER_LIMIT {
-        return false;
-    }
-    match source.read(buffer) {
-        Ok(0) => queue.is_empty(),
-        Ok(count) => {
-            queue.extend(&buffer[..count]);
-            false
-        }
-        Err(error) if error.kind() == ErrorKind::WouldBlock => false,
-        Err(_) => true,
-    }
 }
 
 fn connect_target(target_host: &str, target_port: u16) -> Result<TcpStream> {
@@ -387,6 +321,7 @@ fn read_exact_vec(stream: &mut TcpStream, length: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     #[test]
     fn socks5_rejects_clients_without_no_auth() -> Result<()> {

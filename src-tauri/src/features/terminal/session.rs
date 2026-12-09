@@ -25,6 +25,7 @@ struct LocalSession {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    _ssh: Option<crate::infra::system_ssh::Resources>,
 }
 
 fn terminate_child(child: &mut dyn portable_pty::Child) -> Result<()> {
@@ -343,105 +344,8 @@ impl Sessions {
         cols: u16,
         rows: u16,
     ) -> Result<()> {
-        let mut command = CommandBuilder::new("ssh");
-        // Use argv, never shell interpolation. Ignore arbitrary user SSH config commands.
-        command.args([
-            "-F",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            "-tt",
-            "-o",
-            "StrictHostKeyChecking=ask",
-            "-o",
-            "ConnectTimeout=60",
-            "-o",
-            "ServerAliveInterval=30",
-            "-o",
-            "ServerAliveCountMax=3",
-        ]);
-        command.arg("-o");
-        command.arg(format!("UserKnownHostsFile=\"{}\"", known_hosts.display()));
-        // An empty global file keeps system-wide pins out of the lookup.
-        // OpenSSH accepts an exact match from *any* trust file, so a stale
-        // administrator entry could otherwise override the key recorded here.
-        let empty = known_hosts.with_file_name("known_hosts.empty");
-        if !empty.exists() {
-            let _ = std::fs::write(&empty, "");
-        }
-        command.arg("-o");
-        command.arg(format!("GlobalKnownHostsFile=\"{}\"", empty.display()));
-        if let Some(proxy) = &host.proxy {
-            let executable = std::env::current_exe()?.to_string_lossy().into_owned();
-            let quoted = if cfg!(windows) {
-                format!("\"{executable}\"")
-            } else {
-                format!("'{}'", executable.replace('\'', "'\"'\"'"))
-            };
-            command.arg("-o");
-            command.arg(format!("ProxyCommand={quoted} --pixiu-shell-proxy"));
-            command.env("PIXIU_SHELL_PROXY_CONFIG", serde_json::to_string(proxy)?);
-            command.env(
-                "PIXIU_SHELL_PROXY_ID",
-                host.id.context("主机缺少 ID")?.to_string(),
-            );
-            command.env("PIXIU_SHELL_PROXY_TARGET", &host.address);
-            command.env("PIXIU_SHELL_PROXY_PORT", host.port.to_string());
-        }
-        command.arg("-p");
-        command.arg(host.port.to_string());
-        command.arg("-l");
-        command.arg(host.username);
-        if !host.identity_file.is_empty() {
-            ensure!(
-                Path::new(&host.identity_file).is_file(),
-                "指定的私钥文件不存在（请填写绝对路径）"
-            );
-            command.arg("-i");
-            command.arg(host.identity_file);
-            if let Some(identity_id) = host.identity_id {
-                if crate::infra::credentials::identity_passphrase_configured(identity_id)? {
-                    command.env("SSH_ASKPASS", std::env::current_exe()?);
-                    command.env("SSH_ASKPASS_REQUIRE", "force");
-                    command.env("PIXIU_SHELL_ASKPASS", "1");
-                    command.env(
-                        "PIXIU_SHELL_IDENTITY_PASSPHRASE_ID",
-                        identity_id.to_string(),
-                    );
-                    command.env("DISPLAY", "pixiu-shell:0");
-                }
-            }
-        }
-        for tunnel in &host.tunnels {
-            let (flag, value) = tunnel.arguments()?;
-            command.arg(flag);
-            command.arg(value);
-        }
-        if !host.tunnels.is_empty() {
-            command.args(["-o", "ExitOnForwardFailure=yes"]);
-        }
-        if host.has_password {
-            let id = host.id.context("主机缺少 ID")?;
-            ensure!(
-                crate::infra::credentials::read(id)?.is_some(),
-                "主机保存的密码不可用，请在配置页重新保存"
-            );
-            command.env("SSH_ASKPASS", std::env::current_exe()?);
-            command.env("SSH_ASKPASS_REQUIRE", "force");
-            command.env("PIXIU_SHELL_ASKPASS", "1");
-            command.env("PIXIU_SHELL_CREDENTIAL_ID", id.to_string());
-            command.env("DISPLAY", "pixiu-shell:0");
-            // The helper is a separate process with no access to Tauri, so it
-            // dials back here to raise the in-app prompt. Failing to bind is
-            // worth failing the connection for: without the bridge the helper
-            // can only refuse, and the user would then be left with OpenSSH's
-            // bare "verification failed" instead of the real cause.
-            let (address, token) = crate::infra::askpass_bridge::start()?;
-            command.env(crate::infra::askpass_bridge::ADDR_ENV, address);
-            command.env(crate::infra::askpass_bridge::TOKEN_ENV, token);
-        }
-        command.arg("--");
-        command.arg(host.address);
-        command.env("TERM", "xterm-256color");
-        self.spawn_process(id, command, channel, (cols, rows), false)
+        let (command, resources) = crate::infra::system_ssh::command(&host, known_hosts)?;
+        self.spawn_process(id, command, channel, (cols, rows), false, Some(resources))
     }
     pub fn open_system(
         self: &Arc<Self>,
@@ -464,8 +368,9 @@ impl Sessions {
         {
             command.cwd(directory);
         }
-        self.spawn_process(id, command, channel, (cols, rows), true)
+        self.spawn_process(id, command, channel, (cols, rows), true, None)
     }
+
     fn spawn_process(
         self: &Arc<Self>,
         id: Uuid,
@@ -473,6 +378,7 @@ impl Sessions {
         channel: EventSink<Event>,
         dimensions: (u16, u16),
         is_system_shell: bool,
+        resources: Option<crate::infra::system_ssh::Resources>,
     ) -> Result<()> {
         let pair = portable_pty::native_pty_system().openpty(size(dimensions.0, dimensions.1))?;
         let mut reader = pair.master.try_clone_reader()?;
@@ -491,6 +397,7 @@ impl Sessions {
             master: pair.master,
             writer,
             child: Arc::clone(&child),
+            _ssh: resources,
         };
         entries.insert(
             id,
@@ -723,7 +630,7 @@ mod tests {
         } else {
             vec!["-c", "printf 'exited\\n'"]
         });
-        sessions.spawn_process(id, command, events, (80, 24), true)?;
+        sessions.spawn_process(id, command, events, (80, 24), true, None)?;
         loop {
             let event = receiver.recv_timeout(Duration::from_secs(8))?;
             assert_ne!(event["type"], "error", "{event}");
@@ -747,7 +654,7 @@ mod tests {
         } else {
             vec!["-c", "exit 7"]
         });
-        sessions.spawn_process(id, command, events, (80, 24), false)?;
+        sessions.spawn_process(id, command, events, (80, 24), false, None)?;
         let mut saw_error = false;
         let mut output = Vec::new();
         loop {
@@ -863,6 +770,8 @@ mod tests {
             }],
             has_password: false,
             proxy: None,
+            jump_hosts: vec![],
+            jump_chain: vec![],
         };
         let sessions = Arc::new(Sessions::default());
         let id = Uuid::new_v4();

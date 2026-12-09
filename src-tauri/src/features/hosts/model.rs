@@ -24,6 +24,10 @@ pub(crate) struct LocalHost {
     pub has_password: bool,
     #[serde(default)]
     pub proxy: Option<crate::infra::proxy::Proxy>,
+    #[serde(default)]
+    pub jump_hosts: Vec<Uuid>,
+    #[serde(skip)]
+    pub jump_chain: Vec<LocalHost>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +87,12 @@ impl LocalHost {
         }
         if let Some(proxy) = &self.proxy {
             proxy.validate()?;
+        }
+        ensure!(self.jump_hosts.len() <= 8, "SSH 跳板最多配置 8 跳");
+        let mut seen = std::collections::HashSet::new();
+        for id in &self.jump_hosts {
+            ensure!(Some(*id) != self.id, "不能将主机自身作为跳板");
+            ensure!(seen.insert(id), "不能重复选择同一跳板");
         }
         Ok(())
     }

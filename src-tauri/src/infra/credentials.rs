@@ -138,6 +138,13 @@ pub fn askpass() -> Result<()> {
         normalized.contains("password") || normalized.contains("passphrase"),
         "不支持的 SSH 认证提示"
     );
+    if let Ok(value) = std::env::var(super::system_ssh::CREDENTIALS_ENV) {
+        let credentials: Vec<super::system_ssh::Credential> = serde_json::from_str(&value)?;
+        let password = super::system_ssh::secret(&prompt, &credentials)?;
+        std::io::stdout().write_all(password.as_bytes())?;
+        std::io::stdout().write_all(b"\n")?;
+        return Ok(());
+    }
     let password = if normalized.contains("passphrase") {
         let id = Uuid::parse_str(&std::env::var("PIXIU_SHELL_IDENTITY_PASSPHRASE_ID")?)?;
         read_identity_passphrase(id)?.context("此 SSH 密钥未保存口令，请在设置 - SSH 密钥中解锁")?

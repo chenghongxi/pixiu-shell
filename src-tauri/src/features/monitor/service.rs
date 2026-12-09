@@ -1,13 +1,14 @@
 use super::probe as monitor;
+use crate::infra::ssh::Connection;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::PathBuf;
 use uuid::Uuid;
 
 pub(crate) struct MonitorService {
     database: PathBuf,
     known_hosts: PathBuf,
-    sessions: super::sessions::MonitorSessions<ssh2::Session>,
+    sessions: super::sessions::MonitorSessions<Connection>,
 }
 impl MonitorService {
     pub(crate) fn new(database: PathBuf, known_hosts: PathBuf) -> Self {
@@ -29,12 +30,8 @@ pub(crate) async fn host_metrics_probe(
     let key = (host_id, monitor_id);
     let (probe, cached) = state.sessions.begin(key);
     let (metrics, session) =
-        tokio::task::spawn_blocking(move || -> Result<(monitor::HostMetrics, ssh2::Session)> {
-            let hosts = crate::features::hosts::list(&database)?;
-            let host = hosts
-                .into_iter()
-                .find(|host| host.id == Some(host_id))
-                .context("主机不存在或已删除")?;
+        tokio::task::spawn_blocking(move || -> Result<(monitor::HostMetrics, Connection)> {
+            let host = crate::features::hosts::get(&database, host_id)?;
             let probe = monitor::probe(cached, &host, &known)?;
             Ok((probe.metrics, probe.session))
         })

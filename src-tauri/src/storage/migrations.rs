@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 pub(super) fn run(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
@@ -66,6 +66,7 @@ pub(super) fn run(connection: &mut Connection) -> Result<()> {
         ("tunnels", "TEXT NOT NULL DEFAULT '[]'"),
         ("has_password", "INTEGER NOT NULL DEFAULT 0"),
         ("identity_id", "TEXT"),
+        ("jump_hosts", "TEXT NOT NULL DEFAULT '[]'"),
     ] {
         if !columns.iter().any(|column| column == name) {
             tx.execute_batch(&format!(

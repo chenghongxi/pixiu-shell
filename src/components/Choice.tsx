@@ -20,7 +20,7 @@ export function Choice({
 }: {
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; title?: string }[];
   label: string;
   disabled?: boolean;
   placeholder?: string;
@@ -33,14 +33,21 @@ export function Choice({
     <Select disabled={disabled} value={value} onValueChange={onChange}>
       <SelectTrigger
         aria-label={label}
+        title={options.find((option) => option.value === value)?.title}
         className={["w-full", triggerClassName].filter(Boolean).join(" ")}
       >
-        <SelectValue placeholder={placeholder}>{displayValue || undefined}</SelectValue>
+        <SelectValue placeholder={placeholder}>
+          {displayValue || undefined}
+        </SelectValue>
       </SelectTrigger>
       <SelectContent className={contentClassName} position={contentPosition}>
         <SelectGroup>
           {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
+            <SelectItem
+              key={option.value}
+              value={option.value}
+              title={option.title}
+            >
               {option.label}
             </SelectItem>
           ))}

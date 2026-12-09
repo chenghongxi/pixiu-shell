@@ -7,6 +7,22 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod relay;
+pub(crate) use relay::Relay;
+
+pub(crate) struct Connection {
+    session: Session,
+    _bridge: Option<relay::Bridge>,
+}
+
+impl std::ops::Deref for Connection {
+    type Target = Session;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
 /// Advertised to remote shells; matches the TERM the previous OpenSSH
 /// invocation set, so prompt detection and colors keep working unchanged.
 pub(crate) const TERM: &str = "xterm-256color";
@@ -206,7 +222,7 @@ pub(crate) fn connect_session(
     supplied_password: Option<&str>,
     proxy_password: Option<&str>,
     stage: Option<&dyn Fn(&str)>,
-) -> Result<Session> {
+) -> Result<Connection> {
     connect_session_with_timeouts(
         host,
         known_hosts,
@@ -224,7 +240,7 @@ pub(crate) fn connect_session_with_timeouts(
     proxy_password: Option<&str>,
     stage: Option<&dyn Fn(&str)>,
     timeouts: crate::infra::proxy::ConnectionTimeouts,
-) -> Result<Session> {
+) -> Result<Connection> {
     connect_session_inner(
         host,
         known_hosts,
@@ -236,7 +252,7 @@ pub(crate) fn connect_session_with_timeouts(
     )
 }
 
-pub(crate) fn connect_session_silent(host: &LocalHost, known_hosts: &Path) -> Result<Session> {
+pub(crate) fn connect_session_silent(host: &LocalHost, known_hosts: &Path) -> Result<Connection> {
     let timeout = std::time::Duration::from_secs(5);
     connect_session_inner(
         host,
@@ -261,17 +277,65 @@ fn connect_session_inner(
     stage: Option<&dyn Fn(&str)>,
     timeouts: crate::infra::proxy::ConnectionTimeouts,
     allow_prompt: bool,
-) -> Result<Session> {
+) -> Result<Connection> {
+    ensure!(
+        host.jump_hosts.is_empty() || !host.jump_chain.is_empty(),
+        "SSH 跳板链尚未解析"
+    );
+    let mut previous = None;
+    for hop in host.jump_chain.iter().chain(std::iter::once(host)) {
+        let target = std::ptr::eq(hop, host);
+        let result = connect_hop(
+            hop,
+            previous,
+            known_hosts,
+            if target { supplied_password } else { None },
+            if target { proxy_password } else { None },
+            stage,
+            timeouts,
+            allow_prompt,
+        );
+        previous = Some(result.map_err(|error| {
+            anyhow::anyhow!(
+                "SSH 连接失败：{} ({}:{})：{error:#}",
+                hop.name,
+                hop.address,
+                hop.port
+            )
+        })?);
+    }
+    previous.context("SSH 连接目标为空")
+}
+
+fn connect_hop(
+    host: &LocalHost,
+    previous: Option<Connection>,
+    known_hosts: &Path,
+    supplied_password: Option<&str>,
+    proxy_password: Option<&str>,
+    stage: Option<&dyn Fn(&str)>,
+    timeouts: crate::infra::proxy::ConnectionTimeouts,
+    allow_prompt: bool,
+) -> Result<Connection> {
     host.validate()?;
     report(stage, &format!("正在连接 {}:{}", host.address, host.port));
-    let socket = crate::infra::proxy::connect_with_timeouts(
-        &host.address,
-        host.port,
-        host.proxy.as_ref(),
-        host.id,
-        proxy_password,
-        timeouts,
-    )?;
+    let (socket, bridge) = if let Some(previous) = previous {
+        ensure!(host.proxy.is_none(), "网络代理只能配置在第一跳");
+        let (socket, bridge) = relay::Bridge::open(previous, &host.address, host.port)?;
+        (socket, Some(bridge))
+    } else {
+        (
+            crate::infra::proxy::connect_with_timeouts(
+                &host.address,
+                host.port,
+                host.proxy.as_ref(),
+                host.id,
+                proxy_password,
+                timeouts,
+            )?,
+            None,
+        )
+    };
     socket.set_read_timeout(Some(timeouts.io))?;
     socket.set_write_timeout(Some(timeouts.io))?;
     let mut session = Session::new()?;
@@ -305,12 +369,17 @@ fn connect_session_inner(
         hostkey::verify_without_prompt(&session, known_hosts, &host.address, host.port, key)
     }
     .context("无法核验主机指纹")?;
-    let stored_password = if host.has_password && supplied_password.is_none() {
-        crate::infra::credentials::read(host.id.context("主机缺少 ID")?)?
-    } else {
-        None
-    };
+    let stored_password =
+        if host.identity_file.is_empty() && host.has_password && supplied_password.is_none() {
+            crate::infra::credentials::read(host.id.context("主机缺少 ID")?)?
+        } else {
+            None
+        };
     let password = supplied_password.or_else(|| stored_password.as_deref().map(String::as_str));
+    ensure!(
+        !host.identity_file.is_empty() || !host.has_password || password.is_some(),
+        "主机保存的密码不可用，请重新保存"
+    );
     report(stage, "正在进行 SSH 认证");
     if !host.identity_file.is_empty() {
         let passphrase = host
@@ -329,7 +398,10 @@ fn connect_session_inner(
             .context("SSH 需要保存主机密码、配置私钥或解锁 SSH Agent，请在主机配置中设置")?;
     }
     ensure!(session.authenticated(), "SSH 认证失败");
-    Ok(session)
+    Ok(Connection {
+        session,
+        _bridge: bridge,
+    })
 }
 
 /// Opens an interactive shell on an authenticated session. Call while the

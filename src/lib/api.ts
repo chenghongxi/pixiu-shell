@@ -10,6 +10,7 @@ export interface ProxyConfig {
 }
 export interface LocalHost {
   proxy?: ProxyConfig | null;
+  jumpHosts?: string[];
   id: string | null;
   name: string;
   address: string;
@@ -58,7 +59,9 @@ export async function command<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   if (!desktop)
-    throw new Error("请在 Pixiu Shell 桌面应用中使用此功能（npm run tauri dev）");
+    throw new Error(
+      "请在 Pixiu Shell 桌面应用中使用此功能（npm run tauri dev）",
+    );
   return invoke<T>(name, args);
 }
 export function errorMessage(error: unknown) {

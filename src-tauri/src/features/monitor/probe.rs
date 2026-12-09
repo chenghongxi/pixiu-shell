@@ -1,7 +1,7 @@
 use crate::features::hosts::LocalHost;
+use crate::infra::ssh::Connection;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use ssh2::Session;
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -92,13 +92,13 @@ pub(crate) struct HostMetrics {
 }
 
 pub(crate) struct Probe {
-    pub session: Session,
+    pub session: Connection,
     pub metrics: HostMetrics,
 }
 
 /// Samples one host, reusing the cached session when it still answers.
 pub(crate) fn probe(
-    cached: Option<Session>,
+    cached: Option<Connection>,
     host: &LocalHost,
     known_hosts: &Path,
 ) -> Result<Probe> {
@@ -118,7 +118,7 @@ pub(crate) fn probe(
     })
 }
 
-fn exec(session: &Session) -> Result<String> {
+fn exec(session: &Connection) -> Result<String> {
     let mut channel = session.channel_session().context("无法打开 SSH 通道")?;
     channel.exec("sh").context("无法启动远程 shell")?;
     channel.write_all(PROBE_SCRIPT.as_bytes())?;

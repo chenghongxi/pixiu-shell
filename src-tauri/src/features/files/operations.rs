@@ -606,6 +606,8 @@ mod tests {
             tunnels: vec![],
             has_password: false,
             proxy: None,
+            jump_hosts: vec![],
+            jump_chain: vec![],
         };
         let known = Path::new(fixture["knownHosts"].as_str().context("known hosts")?);
         assert!(connect_with_credentials(&host, known, Some("incorrect-password"), None).is_err());
@@ -638,6 +640,8 @@ mod tests {
             tunnels: vec![],
             has_password: false,
             proxy: None,
+            jump_hosts: vec![],
+            jump_chain: vec![],
         };
         let known = Path::new(fixture["knownHosts"].as_str().context("knownHosts")?);
         let sftp = connect(&host, known)?;

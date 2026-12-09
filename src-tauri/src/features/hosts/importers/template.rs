@@ -69,6 +69,8 @@ impl BatchImportHost {
             tunnels: vec![],
             has_password: !self.ssh_password.is_empty(),
             proxy: None,
+            jump_hosts: vec![],
+            jump_chain: vec![],
         };
         host.validate()
             .with_context(|| format!("第 {row} 条记录无效"))?;
