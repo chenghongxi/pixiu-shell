@@ -54,3 +54,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # requiring an OpenSSL installation on the user's machine.
 [target.'cfg(windows)'.dependencies]
 ssh2 = { version = "0.9", features = ["openssl-on-win32", "vendored-openssl"] }
+
+# Tuning the transport socket (keep-alive, TCP_USER_TIMEOUT) needs the socket
+# option names and values of the host OS; libc ships them per target, so the
+# constants do not have to be copied by hand.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

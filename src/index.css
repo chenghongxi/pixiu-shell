@@ -2406,6 +2406,94 @@ html[data-theme-switching] *::after {
   padding: 0;
   overflow: hidden;
 }
+/* 断线状态条：停在终端上方，在原标签里给出一键重连的入口。
+   只是状态提示，不是错误弹窗——底色只带一点倾向色，重点靠文字，
+   避免整条红色块把终端内容压下去。 */
+.terminal-connection {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--destructive) 18%, var(--border));
+}
+.terminal-connection[data-state="error"] .terminal-connection__text {
+  color: color-mix(in srgb, var(--destructive) 58%, var(--foreground));
+}
+.terminal-connection[data-state="closed"] {
+  background: var(--muted);
+  border-bottom-color: var(--border);
+}
+.terminal-connection[data-state="reconnecting"] {
+  background: color-mix(in srgb, var(--primary) 7%, var(--background));
+  border-bottom-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+}
+.terminal-connection__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 文字链接式操作：不要背景框、不要描边、也不要下划线，
+   只靠颜色深浅表示可点，悬停时加深一点。 */
+.terminal-connection__action {
+  flex-shrink: 0;
+  padding: 0 2px;
+  margin-right: -2px;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+.terminal-connection__action:hover {
+  color: color-mix(in srgb, var(--primary) 68%, var(--foreground));
+}
+.terminal-connection__action:focus-visible {
+  color: color-mix(in srgb, var(--primary) 68%, var(--foreground));
+  outline: none;
+}
+/* 一次性提示（重连完成等）：浮在终端顶部，几秒后消失，不写进回滚缓冲。 */
+.terminal-notice {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  max-width: min(560px, calc(100% - 24px));
+  padding: 4px 10px;
+  transform: translateX(-50%);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.6;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--background-solid) 96%, transparent);
+  box-shadow: 0 2px 10px color-mix(in srgb, #000 14%, transparent);
+  pointer-events: none;
+  animation: terminal-notice-in 160ms ease-out;
+}
+.terminal-notice[data-tone="success"] {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+}
+@keyframes terminal-notice-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
 .status-bar {
   display: flex;
   align-items: center;

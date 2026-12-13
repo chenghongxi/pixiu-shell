@@ -62,6 +62,7 @@ import {
   openTerminal,
   type Target,
   type Preferences,
+  type TerminalEvent,
 } from "@/lib/api";
 import "@xterm/xterm/css/xterm.css";
 import {
@@ -258,6 +259,16 @@ export function TerminalPane({
   const [status, setStatus] = useState<
     "connecting" | "connected" | "closed" | "error"
   >("connecting");
+  /** 最近一次断开的原因：显示在连接状态条上，并区分「已结束 / 意外断开」。 */
+  const [failure, setFailure] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  /** 重连完成等一次性提示：浮在终端上方，几秒后自动消失。 */
+  const [notice, setNotice] = useState<{
+    tone: "info" | "success";
+    text: string;
+  } | null>(null);
+  /** 由建连 effect 注入，让状态条上的按钮复用同一条连接流程。 */
+  const reconnectRef = useRef<() => void>(() => {});
   const statusRef = useRef(status);
   const readyWaiters = useRef<Array<() => void>>([]);
   useEffect(() => {
@@ -265,6 +276,11 @@ export function TerminalPane({
     if (status === "connected")
       readyWaiters.current.splice(0).forEach((resolve) => resolve());
   }, [status]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [searchResult, setSearchResult] = useState<{
@@ -875,6 +891,9 @@ export function TerminalPane({
         });
     }
     const onData = instance.onData((data) => {
+      // No live session (connecting, reconnecting or disconnected): swallow
+      // the keystroke instead of queueing it for a connection that is gone.
+      if (!id.current) return;
       if (commandCapture.current) {
         toast.info("自动排查采集中，请等待或在 AI 面板中停止", {
           id: "diagnosis-input",
@@ -988,69 +1007,139 @@ export function TerminalPane({
         addon.fit();
     });
     observer.observe(container.current);
-    // React development replay must not create two native SSH sessions.
-    queueMicrotask(() => {
+
+    let connecting = false;
+    let disconnectReason: string | null = null;
+    // Each attempt gets its own event handler: a closed/error event from the
+    // previous session must not overwrite the state of a newer connection.
+    let generation = 0;
+
+    function handleEvent(event: TerminalEvent) {
       if (disposed) return;
-      void openTerminal(target, instance.cols, instance.rows, (event) => {
-        if (disposed) return;
-        if (event.type === "output") {
-          const capture = commandCapture.current;
-          if (capture) {
-            capture.text = (
-              capture.text +
-              capture.decoder.decode(new Uint8Array(event.data), {
-                stream: true,
-              })
-            ).slice(-64000);
-            capture.updatedAt = Date.now();
-          }
-          instance.write(new Uint8Array(event.data));
-        } else if (event.type === "closed") {
-          closed = true;
-          id.current = null;
-          setStatus("closed");
-          instance.writeln("\r\n\x1b[90m连接已关闭。\x1b[0m");
-        } else if (
-          event.type === "status" &&
-          !event.data.includes("connected")
-        ) {
-          // Keep intermediate connection progress out of the terminal buffer.
-          return;
-        } else {
-          if (commandCapture.current && event.type === "error")
-            commandCapture.current.failure = event.data;
-          // Connection lifecycle messages are already line-oriented. Do not
-          // prepend another CRLF: xterm would render an empty row between each
-          // handshake state and the remote login banner.
-          instance.writeln(
-            `${event.type === "error" ? "\x1b[31m" : "\x1b[90m"}${event.data}\x1b[0m`,
-          );
-          if (event.type === "error") setStatus("error");
-          else if (
-            event.data.includes("ssh session connected") ||
-            event.data.includes("local shell connected")
-          )
-            setStatus("connected");
+      if (event.type === "output") {
+        const capture = commandCapture.current;
+        if (capture) {
+          capture.text = (
+            capture.text +
+            capture.decoder.decode(new Uint8Array(event.data), {
+              stream: true,
+            })
+          ).slice(-64000);
+          capture.updatedAt = Date.now();
         }
+        instance.write(new Uint8Array(event.data));
+      } else if (event.type === "closed") {
+        closed = true;
+        id.current = null;
+        if (disconnectReason) {
+          // The reason was already printed and is shown in the status bar;
+          // keep the pane in the disconnected state so 重新连接 stays reachable.
+          instance.writeln("\r\n\x1b[90m── 连接已断开 ──\x1b[0m");
+        } else {
+          setStatus("closed");
+          instance.writeln("\r\n\x1b[90m── 会话已结束 ──\x1b[0m");
+        }
+      } else if (
+        event.type === "status" &&
+        !event.data.includes("connected")
+      ) {
+        // Keep intermediate connection progress out of the terminal buffer.
+      } else {
+        if (commandCapture.current && event.type === "error")
+          commandCapture.current.failure = event.data;
+        // Connection lifecycle messages are already line-oriented. Do not
+        // prepend another CRLF: xterm would render an empty row between each
+        // handshake state and the remote login banner.
+        instance.writeln(
+          `${event.type === "error" ? "\x1b[31m" : "\x1b[90m"}${event.data}\x1b[0m`,
+        );
+        if (event.type === "error") {
+          // The session thread reports transport/protocol failures before it
+          // tears the connection down. Drop the id first so no keystroke can
+          // reach the dying session, and keep the reason for the status bar.
+          disconnectReason = event.data;
+          id.current = null;
+          setFailure(event.data);
+          setStatus("error");
+        } else if (
+          event.data.includes("ssh session connected") ||
+          event.data.includes("local shell connected")
+        )
+          setStatus("connected");
+      }
+    }
+
+    // One connection attempt. Reused by the mount path and by the 重新连接
+    // button: the xterm instance, its scrollback and the pane size survive,
+    // while authentication, jump hosts and host-key checks run again from
+    // scratch because the backend opens a brand new session.
+    function connect(reconnect: boolean) {
+      if (disposed || connecting) return;
+      const attempt = ++generation;
+      connecting = true;
+      closed = false;
+      disconnectReason = null;
+      setFailure(null);
+      setStatus("connecting");
+      // A previous session may still be registered when the UI decided to
+      // reconnect (for example after a failed input write); close it first so
+      // two live sessions can never back the same tab.
+      const stale = id.current;
+      id.current = null;
+      if (stale)
+        void command("terminal_close", { id: stale }).catch(() => {});
+      if (reconnect) {
+        setReconnecting(true);
+        // 只留一行分隔标记，说明"这之后是新会话"；具体说明走浮层提示，
+        // 不要用彩色长句污染终端回滚缓冲。
+        instance.writeln(
+          `\r\n\x1b[90m── 重新连接 ${baseTitle} ──\x1b[0m`,
+        );
+      }
+      void openTerminal(target, instance.cols, instance.rows, (event) => {
+        if (generation === attempt) handleEvent(event);
       })
         .then((sessionId) => {
-          if (disposed || closed) {
+          if (disposed || closed || generation !== attempt) {
             void command("terminal_close", { id: sessionId }).catch(() => {});
             return;
           }
           id.current = sessionId;
           setStatus("connected");
+          // The pane may have been resized while the tab was disconnected,
+          // and xterm keeps the new size instead of the old PTY's.
+          void command("terminal_input", {
+            id: sessionId,
+            input: {
+              type: "resize",
+              cols: instance.cols,
+              rows: instance.rows,
+            },
+          }).catch(() => {});
+          if (reconnect)
+            setNotice({ tone: "success", text: "已重新连接" });
           if (activeRef.current) instance.focus();
         })
         .catch((error) => {
-          if (!disposed) {
-            setStatus("error");
-            instance.writeln(`\r\n\x1b[31m${errorMessage(error)}\x1b[0m`);
-          }
+          if (disposed || generation !== attempt) return;
+          const message = errorMessage(error);
+          disconnectReason = message;
+          setFailure(message);
+          setStatus("error");
+          instance.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
+        })
+        .finally(() => {
+          connecting = false;
+          if (!disposed) setReconnecting(false);
         });
-    });
+    }
+
+    reconnectRef.current = () => connect(true);
+    // React development replay must not create two native SSH sessions.
+    queueMicrotask(() => connect(false));
     return () => {
       disposed = true;
+      reconnectRef.current = () => {};
       observer.disconnect();
       onData.dispose();
       onResize.dispose();
@@ -1294,6 +1383,35 @@ export function TerminalPane({
           </Button>
         </DialogContent>
       </Dialog>
+      {status === "error" || status === "closed" || reconnecting ? (
+        <div
+          className="terminal-connection"
+          data-state={reconnecting ? "reconnecting" : status}
+          role="alert"
+        >
+          <span
+            className="terminal-connection__text"
+            title={reconnecting ? undefined : (failure ?? undefined)}
+          >
+            {reconnecting
+              ? "正在重新连接，暂不接受输入…"
+              : status === "error"
+                ? (failure ?? "连接已断开")
+                : target.mode === "shell"
+                  ? "本机终端已退出"
+                  : "远程会话已结束"}
+          </span>
+          {reconnecting ? null : (
+            <button
+              type="button"
+              className="terminal-connection__action"
+              onClick={() => reconnectRef.current()}
+            >
+              重新连接
+            </button>
+          )}
+        </div>
+      ) : null}
       <div
         ref={surfaceRef}
         className="terminal-surface"
@@ -1304,6 +1422,11 @@ export function TerminalPane({
         }}
       >
         <div ref={container} className="terminal-host" />
+        {notice ? (
+          <div className="terminal-notice" data-tone={notice.tone} role="status">
+            {notice.text}
+          </div>
+        ) : null}
         {showSuggestions && suggestionPosition ? (
           <div
             className="terminal-history-suggest"

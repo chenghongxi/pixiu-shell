@@ -63,6 +63,39 @@ enum Session {
     Ssh(SshSession),
 }
 
+/// Turns a transport failure into the one line the disconnect bar shows.
+///
+/// libssh2 reports socket-level failures as bare English phrases
+/// (`transport read`, `Socket recv: ...`), and the case users actually hit —
+/// a host that stopped answering — deserves plain wording instead of that
+/// detail. Anything unrecognised keeps its original text so real protocol
+/// errors are not disguised as a network drop.
+fn disconnect_reason(error: impl std::fmt::Display) -> String {
+    let detail = error.to_string();
+    let unresponsive = [
+        "transport read",
+        "Socket recv",
+        "Socket send",
+        "reset by peer",
+        "Connection reset",
+        "connection abort",
+        "timed out",
+        "timeout",
+        "unreachable",
+        "10051",
+        "10054",
+        "10060",
+        "10065",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle));
+    if unresponsive {
+        "SSH 连接已断开：主机长时间无响应，或网络已中断".to_string()
+    } else {
+        format!("SSH 连接已断开：{detail}")
+    }
+}
+
 /// Commands the UI thread forwards to the dedicated SSH session thread.
 enum SshCommand {
     Input(Vec<u8>),
@@ -260,6 +293,10 @@ impl Sessions {
         let session = ssh::connect_session(&host, known_hosts, None, None, Some(&stage))?;
         stage("认证成功，正在打开远程 Shell");
         let mut remote = ssh::open_shell(&session, cols, rows)?;
+        // Configure before the poll loop takes over: libssh2 only sends a
+        // keep-alive when this thread asks for it, and the loop is the only
+        // place that touches the session afterwards.
+        ssh::configure_keepalive(&session);
         session.set_blocking(false);
         let tunnels = super::tunnel::spawn(&host, known_hosts)?;
         let (commands, receiver) = std::sync::mpsc::channel::<SshCommand>();
@@ -284,6 +321,14 @@ impl Sessions {
             // so input, resize and output share one dedicated session thread.
             let mut buffer = [0_u8; 16384];
             let mut pending: VecDeque<u8> = VecDeque::new();
+            // libssh2 reports how long it is willing to sleep after each
+            // keep-alive call, so the loop only asks once that time is up.
+            let mut keepalive_at = Instant::now() + ssh::KEEPALIVE_INTERVAL;
+            // macOS has no per-socket cap on unacknowledged data, so the
+            // session has to notice a send queue that stopped draining. On
+            // Windows and Linux the kernel already reports this and the probe
+            // is a constant `false`.
+            let mut progress_at = Instant::now() + ssh::SEND_PROGRESS_PROBE;
             let result: Result<()> = loop {
                 if closed.load(Ordering::Relaxed) {
                     break Ok(());
@@ -299,7 +344,12 @@ impl Sessions {
                     }
                 }
                 if ssh::drain(&mut pending, &mut remote) {
-                    break Err(anyhow!("SSH 输入发送失败"));
+                    // Reached when the transport refuses writes, which after a
+                    // peer disappears is the same event as a read failure —
+                    // report it as a disconnect, not as an input rejection.
+                    break Err(anyhow!(
+                        "SSH 连接已断开：主机长时间无响应，或网络已中断"
+                    ));
                 }
                 match remote.read(&mut buffer) {
                     Ok(0) => break Ok(()),
@@ -313,7 +363,32 @@ impl Sessions {
                         }
                     }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                    Err(error) => break Err(anyhow!("SSH 连接中断：{error}")),
+                    Err(error) => break Err(anyhow!("{}", disconnect_reason(&error))),
+                }
+                // Keep-alives keep NAT/firewall state alive and are the only
+                // traffic an idle shell generates. A failing send means the
+                // socket is gone, which must not be reported as a clean exit.
+                if Instant::now() >= keepalive_at {
+                    match session.keepalive_send() {
+                        Ok(seconds) => {
+                            keepalive_at =
+                                Instant::now() + Duration::from_secs(u64::from(seconds.max(1)));
+                        }
+                        Err(error) => {
+                            break Err(anyhow!(
+                                "{}（保活探测失败）",
+                                disconnect_reason(&error)
+                            ));
+                        }
+                    }
+                }
+                if Instant::now() >= progress_at {
+                    progress_at = Instant::now() + ssh::SEND_PROGRESS_PROBE;
+                    if session.send_stalled() {
+                        break Err(anyhow!(
+                            "SSH 连接已断开：主机长时间无响应，或网络已中断"
+                        ));
+                    }
                 }
                 // Only idle sessions sleep. Sleeping after every chunk would
                 // cap output at 16 KiB per poll, throttling busy shells.
@@ -474,6 +549,18 @@ impl Sessions {
                         "SSH"
                     };
                     let _ = channel.send(Event::Error(format!("{label} 进程退出异常：{error}")));
+                }
+                // OpenSSH's own failure code. The shell may already have
+                // printed a banner or a warning, so this is not an "invalid
+                // install" case; it still has to look like an unexpected
+                // disconnect instead of a normal logout so the UI offers a
+                // reconnect on the original tab. Checked before the silent
+                // startup failure below, which would misreport a dropped
+                // connection as a broken OpenSSH install.
+                Ok(status) if !is_system_shell && status.exit_code() == 255 => {
+                    let _ = channel.send(Event::Error(
+                        "SSH 连接意外断开（OpenSSH 退出码 255：网络中断或服务端关闭连接）".into(),
+                    ));
                 }
                 // A nonzero exit without visible text means the process
                 // never came up (e.g. a broken OpenSSH install), which must be

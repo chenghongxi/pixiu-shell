@@ -6,6 +6,10 @@ use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+// Only the macOS send-queue guard (and its tests) needs a clock: Windows and
+// Linux sessions get the equivalent bound from the kernel.
+#[cfg(any(target_vendor = "apple", test))]
+use std::time::Instant;
 
 mod relay;
 pub(crate) use relay::Relay;
@@ -13,6 +17,18 @@ pub(crate) use relay::Relay;
 pub(crate) struct Connection {
     session: Session,
     _bridge: Option<relay::Bridge>,
+    /// Watches whether our writes still reach the peer. Only macOS needs it;
+    /// see `SendQueueGuard`.
+    guard: SendQueueGuard,
+}
+
+impl Connection {
+    /// True when our own writes have stopped being acknowledged for long
+    /// enough that the peer must be considered gone. Always false where the
+    /// kernel already enforces that bound itself.
+    pub(crate) fn send_stalled(&self) -> bool {
+        self.guard.stalled()
+    }
 }
 
 impl std::ops::Deref for Connection {
@@ -47,6 +63,326 @@ fn prefer(session: &Session, method: MethodType, algorithms: &str) {
 /// Sleep between non-blocking polls. libssh2 has no thread-safe blocking
 /// read, so every session drives its channels from its own poll loop.
 pub(crate) const POLL: Duration = Duration::from_millis(5);
+
+/// Idle keep-alive interval for the builtin transport. Matches
+/// `ServerAliveInterval 30` in the generated OpenSSH config, so switching
+/// engines does not change how often an idle session touches the wire.
+///
+/// Keep-alives go out as `keepalive@libssh2.org` global requests with a reply
+/// request, so both directions get traffic and NAT/firewall idle timers stay
+/// open. libssh2 does not expose the reply itself: a dead peer is detected
+/// when the periodic send can no longer reach the socket, which is where the
+/// OS reports the failure (the same place OpenSSH gives up after
+/// `ServerAliveCountMax 3`).
+///
+/// That only works while the socket still refuses writes, so this interval is
+/// not the detection window. A powered-off host black-holes packets instead:
+/// the write is buffered and the OS retransmits for over a minute before it
+/// gives up, which is what `configure_socket_liveness` bounds — on Windows
+/// that lands at roughly 4–5 s, well ahead of this interval.
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+pub(crate) fn configure_keepalive(session: &Session) {
+    session.set_keepalive(true, KEEPALIVE_INTERVAL.as_secs() as u32);
+}
+
+/// Bounds how long a vanished peer (powered-off VM, dropped Wi-Fi, killed NAT
+/// entry) can keep a session looking alive.
+///
+/// libssh2 cannot answer this question: `libssh2_keepalive_send` writes a
+/// `keepalive@libssh2.org` global request and then only remembers *when* it
+/// was sent (`keepalive.c` never looks at the reply), so the reply itself is
+/// invisible to us. What is visible is the socket: a peer that is gone never
+/// acknowledges anything, and the two knobs below turn that silence into an
+/// error the poll loop can report.
+///
+/// * `TCP_KEEP*` make the kernel probe a quiet connection and then fail it —
+///   this covers an idle shell that nobody is typing into.
+/// * `TCP_MAXRTMS` caps how long an unacknowledged segment is retransmitted
+///   before the connection is torn down — this covers the "I pressed Enter
+///   and nothing happened" case, where the bytes sit in the send buffer and
+///   Windows would otherwise retransmit for a minute or more.
+///
+/// Windows only as far as the options go; the unix branch below does the same
+/// thing with `TCP_USER_TIMEOUT`, and the reasoning is shared.
+#[cfg(windows)]
+fn configure_socket_liveness(socket: &std::net::TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+
+    // Idle window before the first probe, then one probe per interval, and
+    // the socket is declared dead after `KEEP_COUNT` unanswered probes:
+    // 3 s + 2 x 1 s ≈ 5 s. These are the values the kernel actually honours,
+    // so they are short on purpose — an operator staring at a shell counts
+    // seconds, and a probe costs one 1-byte segment.
+    const KEEP_IDLE: u32 = 3;
+    const KEEP_INTERVAL: u32 = 1;
+    const KEEP_COUNT: u32 = 2;
+
+    // Longest a segment may stay unacknowledged before the connection is
+    // reset. 4 s is several retransmissions on a LAN (sub-millisecond RTT)
+    // and still survives ordinary jitter on a WAN or VPN hop, while keeping
+    // the worst case for keystrokes well under the "is this thing frozen?"
+    // threshold.
+    const MAX_RT_MS: u32 = 4_000;
+
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 0x0008;
+    const IPPROTO_TCP: i32 = 6;
+    // Values from ws2ipdef.h. Note TCP_KEEPCNT is 16 on Windows; Linux uses
+    // a different number for the same name, so do not copy from there.
+    const TCP_MAXRT: i32 = 5;
+    const TCP_MAXRTMS: i32 = 14;
+    const TCP_KEEPCNT: i32 = 16;
+    const TCP_KEEPIDLE: i32 = 3;
+    const TCP_KEEPINTVL: i32 = 17;
+
+    // ws2_32 is linked by std on Windows; declaring it here avoids pulling in
+    // a winsock binding crate for five calls.
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(socket: usize, level: i32, name: i32, value: *const u8, size: i32) -> i32;
+    }
+
+    let raw = socket.as_raw_socket() as usize;
+    // Every option here is best-effort: an unsupported one (TCP_KEEP* needs
+    // Windows 10 1703/1709, TCP_MAXRTMS needs 1709) leaves the previous
+    // default in place, and the connect path must never fail over a missing
+    // tuning knob.
+    let set = |level: i32, name: i32, value: u32| -> bool {
+        (unsafe {
+            setsockopt(
+                raw,
+                level,
+                name,
+                &value as *const u32 as *const u8,
+                std::mem::size_of::<u32>() as i32,
+            )
+        }) == 0
+    };
+
+    set(SOL_SOCKET, SO_KEEPALIVE, 1);
+    set(IPPROTO_TCP, TCP_KEEPIDLE, KEEP_IDLE);
+    set(IPPROTO_TCP, TCP_KEEPINTVL, KEEP_INTERVAL);
+    set(IPPROTO_TCP, TCP_KEEPCNT, KEEP_COUNT);
+    if !set(IPPROTO_TCP, TCP_MAXRTMS, MAX_RT_MS) {
+        // Older than 1709: fall back to the whole-second knob, rounding up so
+        // the bound is never tighter than intended.
+        set(IPPROTO_TCP, TCP_MAXRT, MAX_RT_MS.div_ceil(1000));
+    }
+}
+
+/// Same tuning for the unix build, so switching between Windows, macOS and
+/// Linux does not change how fast a dead host is reported.
+///
+/// `TCP_USER_TIMEOUT` is the direct counterpart of `TCP_MAXRTMS`: it caps how
+/// long unacknowledged data may be retransmitted before the kernel closes the
+/// connection. macOS has no equivalent (its retransmission limits are not
+/// settable per socket), so there the keep-alive timer is the only witness of
+/// a vanished peer — the "I pressed Enter and nothing happened" case falls back
+/// to BSD's own retransmission budget.
+///
+/// Option names come from libc rather than from memory: macOS spells the idle
+/// knob `TCP_KEEPALIVE` where Linux says `TCP_KEEPIDLE`, and both differ in
+/// numeric value, which is exactly the kind of guess that silently turns into
+/// a no-op.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn configure_socket_liveness(socket: &std::net::TcpStream) {
+    use std::os::unix::io::AsRawFd;
+
+    // Same numbers as the Windows branch: ~5 s for an idle shell, and the
+    // retransmission cap covering keystrokes typed into a dead session.
+    const KEEP_IDLE: u32 = 3;
+    const KEEP_INTERVAL: u32 = 1;
+    const KEEP_COUNT: u32 = 2;
+    #[cfg(not(target_vendor = "apple"))]
+    const MAX_RT_MS: u32 = 4_000;
+
+    #[cfg(target_vendor = "apple")]
+    const KEEP_IDLE_OPT: libc::c_int = libc::TCP_KEEPALIVE;
+    #[cfg(not(target_vendor = "apple"))]
+    const KEEP_IDLE_OPT: libc::c_int = libc::TCP_KEEPIDLE;
+
+    let fd = socket.as_raw_fd();
+    let set = |name: libc::c_int, value: u32| -> bool {
+        (unsafe {
+            libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                name,
+                &value as *const u32 as *const libc::c_void,
+                std::mem::size_of::<u32>() as libc::socklen_t,
+            )
+        }) == 0
+    };
+
+    let keepalive: libc::c_int = 1;
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            &keepalive as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+    set(KEEP_IDLE_OPT, KEEP_IDLE);
+    set(libc::TCP_KEEPINTVL, KEEP_INTERVAL);
+    set(libc::TCP_KEEPCNT, KEEP_COUNT);
+    #[cfg(not(target_vendor = "apple"))]
+    set(libc::TCP_USER_TIMEOUT, MAX_RT_MS);
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+fn configure_socket_liveness(_socket: &std::net::TcpStream) {}
+
+/// How often the terminal poll loop asks whether its writes are still being
+/// acknowledged. One `getsockopt` per tick, so this is a timer, not a cost.
+pub(crate) const SEND_PROGRESS_PROBE: Duration = Duration::from_millis(250);
+
+/// Notices that a sampled quantity has stopped moving in the right direction.
+///
+/// The low-water-mark rule is here, apart from the socket, so it can be tested
+/// on any platform: `observe` takes the sample *and* the clock, so the tests
+/// drive it with synthetic instants instead of sleeping. Used by the macOS
+/// guard below; compiled elsewhere only for those tests.
+///
+/// Rule: a sample below the previous minimum (or any empty sample) counts as
+/// progress and restarts the clock; anything else means the oldest queued byte
+/// still has not been dealt with, however much new data piled up behind it.
+#[cfg(any(target_vendor = "apple", test))]
+#[derive(Clone, Copy)]
+struct ProgressWatch {
+    /// Smallest sample seen since the value last returned to zero.
+    floor: i64,
+    /// When that floor was last lowered.
+    floor_at: Instant,
+    /// Silence longer than this means the peer is gone.
+    limit: Duration,
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+impl ProgressWatch {
+    fn new(limit: Duration, now: Instant) -> Self {
+        Self {
+            floor: i64::MAX,
+            floor_at: now,
+            limit,
+        }
+    }
+
+    fn observe(&mut self, depth: i64, now: Instant) -> bool {
+        if depth <= 0 {
+            // Everything acknowledged: nothing is in flight, so there is
+            // nothing that could be stuck. The keep-alive covers this state.
+            self.floor = i64::MAX;
+            self.floor_at = now;
+            return false;
+        }
+        if depth < self.floor {
+            self.floor = depth;
+            self.floor_at = now;
+            return false;
+        }
+        now.saturating_duration_since(self.floor_at) >= self.limit
+    }
+}
+
+/// Userspace stand-in for `TCP_USER_TIMEOUT` on platforms whose kernel has no
+/// per-socket cap on unacknowledged data.
+///
+/// macOS is the only one that needs it: XNU accepts the keep-alive knobs but
+/// nothing equivalent to `TCP_MAXRTMS`/`TCP_USER_TIMEOUT`, so after a host is
+/// powered off keystrokes sit in the send buffer while BSD retransmits on its
+/// own schedule — slow, and not settable per socket. Windows and Linux get the
+/// bound from the kernel, which is more accurate than any sampling loop, so
+/// there the guard is a no-op.
+///
+/// The signal is `SO_NWRITE`: bytes in the send queue the peer has not
+/// acknowledged yet. A live peer drains it, a vanished peer leaves it frozen.
+/// Any new low-water mark counts as progress, so a slow but working link (a big
+/// paste over a thin pipe) never trips it — only a queue that stops draining.
+#[cfg(target_vendor = "apple")]
+pub(crate) struct SendQueueGuard {
+    /// Duplicate of the transport socket. Probing must never be able to fail
+    /// the connect path, so a failed `try_clone` leaves `None` and disables the
+    /// guard rather than returning an error.
+    socket: Option<std::net::TcpStream>,
+    /// `Cell` because the probe runs while the caller only holds `&self`: the
+    /// channel it reads from borrows the session immutably for its whole life,
+    /// so a `&mut` accessor is impossible there.
+    watch: std::cell::Cell<ProgressWatch>,
+}
+
+#[cfg(target_vendor = "apple")]
+impl SendQueueGuard {
+    pub(crate) fn attach(socket: &std::net::TcpStream) -> Self {
+        Self {
+            socket: socket.try_clone().ok(),
+            watch: std::cell::Cell::new(ProgressWatch::new(
+                // Same budget as `TCP_MAXRTMS`/`TCP_USER_TIMEOUT`, so all
+                // three platforms agree on how long silence looks alive.
+                Duration::from_millis(4_000),
+                Instant::now(),
+            )),
+        }
+    }
+
+    /// Bytes still queued in the socket, or `None` when the probe is
+    /// unavailable (guard disabled, or the option was refused).
+    fn depth(&self) -> Option<i64> {
+        use std::os::unix::io::AsRawFd;
+
+        let socket = self.socket.as_ref()?;
+        let mut depth: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let status = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NWRITE,
+                &mut depth as *mut libc::c_int as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        (status == 0).then_some(i64::from(depth))
+    }
+
+    /// True once unacknowledged data has stopped draining for 4 s.
+    ///
+    /// Known blind spot: a peer that is alive but has closed its receive window
+    /// freezes the queue too, and this cannot tell the two apart. For a
+    /// terminal that state is unusable anyway, and reconnecting is the fix.
+    pub(crate) fn stalled(&self) -> bool {
+        let Some(depth) = self.depth() else {
+            return false;
+        };
+        let mut watch = self.watch.get();
+        let stalled = watch.observe(depth, Instant::now());
+        self.watch.set(watch);
+        stalled
+    }
+}
+
+/// Everywhere else the kernel already refuses to keep a black-holed connection
+/// open, so this exists only to keep the call sites free of `cfg` noise.
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) struct SendQueueGuard;
+
+#[cfg(not(target_vendor = "apple"))]
+impl SendQueueGuard {
+    pub(crate) fn attach(_socket: &std::net::TcpStream) -> Self {
+        Self
+    }
+
+    pub(crate) fn stalled(&self) -> bool {
+        false
+    }
+}
 
 /// Writes as much of `queue` as `sink` accepts right now. Returns true when
 /// the sink failed and the caller must give up on it.
@@ -338,6 +674,10 @@ fn connect_hop(
     };
     socket.set_read_timeout(Some(timeouts.io))?;
     socket.set_write_timeout(Some(timeouts.io))?;
+    configure_socket_liveness(&socket);
+    // Attached while the stream is still ours; `set_tcp_stream` below hands
+    // ownership to libssh2 and the guard keeps only a duplicate handle.
+    let guard = SendQueueGuard::attach(&socket);
     let mut session = Session::new()?;
     session.set_timeout(timeouts.io.as_millis().min(u32::MAX as u128) as u32);
     // Preferences must be set before the handshake starts negotiating.
@@ -401,6 +741,7 @@ fn connect_hop(
     Ok(Connection {
         session,
         _bridge: bridge,
+        guard,
     })
 }
 
@@ -419,6 +760,7 @@ pub(crate) fn open_shell(session: &Session, cols: u16, rows: u16) -> Result<ssh2
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn rejects_ppk_and_ssh2_identities() {
@@ -452,5 +794,50 @@ mod tests {
         let staged = stage_identity(&pem, sibling_public_key(&path).as_deref()).unwrap();
         let staged_path = staged.private.path().to_string_lossy();
         assert!(staged_path.chars().all(|c| c.is_ascii()), "{staged_path}");
+    }
+
+    #[test]
+    fn progress_watch_keeps_a_draining_queue_alive() {
+        let start = Instant::now();
+        let mut watch = ProgressWatch::new(Duration::from_secs(4), start);
+        // A big paste over a thin pipe: slow, but every sample is a new low,
+        // so the clock keeps restarts and the session is never declared dead.
+        for (step, depth) in [900_i64, 600, 300, 1].into_iter().enumerate() {
+            let now = start + Duration::from_secs(step as u64 * 3);
+            assert!(!watch.observe(depth, now), "depth {depth} at step {step}");
+        }
+    }
+
+    #[test]
+    fn progress_watch_trips_when_the_queue_freezes() {
+        let start = Instant::now();
+        let mut watch = ProgressWatch::new(Duration::from_secs(4), start);
+        assert!(!watch.observe(120, start));
+        // The same depth four seconds later: nothing was acknowledged.
+        assert!(!watch.observe(120, start + Duration::from_millis(3_999)));
+        assert!(watch.observe(120, start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn progress_watch_is_not_fooled_by_new_data() {
+        let start = Instant::now();
+        let mut watch = ProgressWatch::new(Duration::from_secs(4), start);
+        assert!(!watch.observe(64, start));
+        // More writes pile up behind bytes that are still unacknowledged; the
+        // oldest one is what counts, so this is not progress.
+        assert!(!watch.observe(4096, start + Duration::from_secs(3)));
+        assert!(watch.observe(4096, start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn progress_watch_resets_after_the_queue_drains() {
+        let start = Instant::now();
+        let mut watch = ProgressWatch::new(Duration::from_secs(4), start);
+        assert!(!watch.observe(500, start));
+        // Everything acknowledged: idle, which the keep-alive owns.
+        assert!(!watch.observe(0, start + Duration::from_secs(10)));
+        // New traffic after the drain gets a fresh four seconds.
+        assert!(!watch.observe(500, start + Duration::from_secs(11)));
+        assert!(watch.observe(500, start + Duration::from_secs(15)));
     }
 }
