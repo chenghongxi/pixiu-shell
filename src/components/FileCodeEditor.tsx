@@ -5,9 +5,8 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Download } from "lucide-react";
 import { toast } from "sonner";
-import { CopyButton } from "@/components/ui/copy-button";
+import { errorMessage } from "@/lib/api";
 
 type DiffRow = {
   type: "same" | "add" | "del";
@@ -139,12 +138,25 @@ export function FileCodeEditor({
   fileName,
   onChange,
   onSave,
+  onCancel,
+  saveDisabled = false,
+  compareRequest = 0,
+  exitFullscreenRequest = 0,
+  originalLabel = "原始",
 }: {
   value: string;
   original?: string;
   fileName: string;
   onChange: (value: string) => void;
   onSave?: () => void;
+  /** 全屏时工具条上的「取消」；不传则全屏下不显示 */
+  onCancel?: () => void;
+  saveDisabled?: boolean;
+  /** 递增即切到对比视图（例如保存时发现远端已变化） */
+  compareRequest?: number;
+  /** 递增即退出全屏（例如保存失败，需要用户看到弹窗里的提示） */
+  exitFullscreenRequest?: number;
+  originalLabel?: string;
 }) {
   const [wrap, setWrap] = useState(true);
   const [full, setFull] = useState(false);
@@ -169,12 +181,33 @@ export function FileCodeEditor({
   const changed = diff.filter((row) => row.type !== "same").length;
 
   useEffect(() => {
+    const node = shell.current;
     function onFull() {
-      setFull(document.fullscreenElement === shell.current);
+      setFull(document.fullscreenElement === node);
     }
     document.addEventListener("fullscreenchange", onFull);
-    return () => document.removeEventListener("fullscreenchange", onFull);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFull);
+      // 组件卸载（关闭弹窗）后浏览器仍停在全屏层，这里主动退出。
+      if (node && document.fullscreenElement === node) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    // 父级请求对比（例如保存时发现远端已变化）或撤销对比时同步视图
+    setCompare(compareRequest > 0);
+  }, [compareRequest]);
+
+  useEffect(() => {
+    // 父级要求退出全屏（例如保存失败要看到弹窗里的提示条）
+    if (exitFullscreenRequest <= 0) return;
+    const node = shell.current;
+    if (node && document.fullscreenElement === node) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [exitFullscreenRequest]);
 
   function syncScroll() {
     if (gutter.current && area.current)
@@ -193,6 +226,19 @@ export function FileCodeEditor({
     });
   }
 
+  async function copy() {
+    if (!value) {
+      toast.warning("暂无内容");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success("已复制");
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  }
+
   function download() {
     if (!value) {
       toast.warning("暂无内容");
@@ -207,15 +253,32 @@ export function FileCodeEditor({
     URL.revokeObjectURL(url);
   }
 
+  async function exitFullscreen() {
+    const node = shell.current;
+    if (!node) return;
+    if (document.fullscreenElement === node) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        /* 文档已失焦时忽略 */
+      }
+    }
+    setFull(false);
+  }
+
   async function toggleFull() {
     const node = shell.current;
     if (!node) return;
-    try {
-      if (document.fullscreenElement === node) await document.exitFullscreen();
-      else await node.requestFullscreen();
-    } catch {
-      setFull((current) => !current);
+    if (full) {
+      await exitFullscreen();
+      return;
     }
+    try {
+      await node.requestFullscreen();
+    } catch {
+      // 宿主（WebView2）拒绝原生全屏时退化为铺满窗口的固定层，样式一致。
+    }
+    setFull(true);
   }
 
   return (
@@ -229,6 +292,7 @@ export function FileCodeEditor({
         .filter(Boolean)
         .join(" ")}
     >
+      {/* 与 pixiu-ui yaml-editor-panel 一致：右对齐的文字链接工具条 */}
       <div className="file-code-editor__actions">
         <span className="file-code-editor__meta">
           {compare
@@ -247,11 +311,12 @@ export function FileCodeEditor({
             {compare ? "返回编辑" : "对比"}
           </button>
         ) : null}
-        <CopyButton
-          label="复制文件内容"
-          value={value}
-          onEmpty={() => toast.warning("暂无内容")}
-        />
+        <button type="button" className="host-link" onClick={() => void copy()}>
+          复制
+        </button>
+        <button type="button" className="host-link" onClick={download}>
+          下载
+        </button>
         <button type="button" className="host-link" onClick={() => void toggleFull()}>
           {full ? "退出全屏" : "全屏"}
         </button>
@@ -265,20 +330,30 @@ export function FileCodeEditor({
             换行
           </label>
         )}
-        <button
-          type="button"
-          className="host-link file-code-editor__download"
-          title="下载"
-          aria-label="下载"
-          onClick={download}
-        >
-          <Download />
-        </button>
+        {full ? (
+          <>
+            {onCancel ? (
+              <button type="button" className="host-link" onClick={onCancel}>
+                取消
+              </button>
+            ) : null}
+            {onSave ? (
+              <button
+                type="button"
+                className="host-link file-code-editor__save"
+                disabled={saveDisabled}
+                onClick={onSave}
+              >
+                保存
+              </button>
+            ) : null}
+          </>
+        ) : null}
       </div>
       {compare && original !== undefined ? (
         <div className="file-diff">
           <DiffPane
-            title="原始"
+            title={originalLabel}
             side="left"
             rows={diff}
             scrollRef={leftScroll}

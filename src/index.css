@@ -9236,10 +9236,42 @@ body .host-search-dialog > .host-search-results {
   justify-content: center;
   padding-top: 2px;
 }
+.file-edit-conflict {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 32%, var(--border));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+}
+.file-edit-conflict__text {
+  display: flex;
+  flex: 1 1 240px;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.file-edit-conflict__text strong {
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+.file-edit-conflict__text span {
+  color: var(--muted-foreground);
+}
+.file-edit-conflict__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
 .file-code-editor {
   --editor-bg: color-mix(in srgb, var(--foreground) 4%, var(--background));
   --editor-gutter: color-mix(in srgb, var(--foreground) 7%, var(--background));
-  --editor-toolbar: color-mix(in srgb, var(--muted) 80%, var(--background));
   --editor-text: var(--foreground);
   --editor-muted: var(--muted-foreground);
   --editor-line: color-mix(in srgb, var(--muted-foreground) 72%, var(--border));
@@ -9250,53 +9282,63 @@ body .host-search-dialog > .host-search-results {
   min-height: 420px;
   max-height: min(62vh, 560px);
   overflow: hidden;
-  border: 1px solid var(--editor-border);
-  border-radius: 4px;
-  background: var(--editor-bg);
 }
 .dark .file-code-editor {
   --editor-bg: #2d3035;
   --editor-gutter: #2a2d32;
-  --editor-toolbar: #383c42;
   --editor-text: #e6e6e6;
   --editor-muted: #9aa0a6;
   --editor-line: #6b7280;
   --editor-border: #4d5259;
 }
+/* 全屏：整层铺满，工具条带底色与分隔线（对齐 pixiu-ui yaml-editor-panel.is-fullscreen） */
 .file-code-editor--full,
 .file-code-editor:fullscreen {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 3000;
+  min-height: 0;
   max-height: none;
-  min-height: 100vh;
-  border-radius: 0;
-  border: 0;
+  background: var(--editor-bg);
 }
+/* 工具条：透明、右对齐的文字链接，与 pixiu-ui yaml-editor-panel__actions 一致 */
 .file-code-editor__actions {
   display: flex;
   flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 4px 10px;
-  background: var(--editor-toolbar);
-  border-bottom: 1px solid var(--editor-border);
+  gap: 2px 4px;
+  padding: 0 0 8px;
+  font-size: 12px;
+  background: transparent;
 }
 .file-code-editor__actions .host-link {
+  padding: 0 4px;
   color: var(--primary);
   font-size: 12px;
 }
+.file-code-editor__save {
+  font-weight: 600;
+}
+.file-code-editor--full .file-code-editor__actions,
+.file-code-editor:fullscreen .file-code-editor__actions {
+  padding: 6px 12px;
+  background: var(--editor-bg);
+  border-bottom: 1px solid var(--editor-border);
+}
 .file-code-editor__meta {
   margin-right: auto;
+  padding-right: 8px;
   color: var(--editor-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .file-code-editor__wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--editor-muted);
+  gap: 4px;
+  padding: 0 4px;
+  color: var(--foreground);
   font-size: 12px;
   cursor: default;
   user-select: none;
@@ -9305,10 +9347,18 @@ body .host-search-dialog > .host-search-results {
   margin: 0;
   accent-color: var(--primary);
 }
-.file-code-editor__download svg {
-  width: 14px;
-  height: 14px;
-  color: var(--primary);
+.file-code-editor__body,
+.file-diff {
+  border: 1px solid var(--editor-border);
+  border-radius: 4px;
+  background: var(--editor-bg);
+}
+.file-code-editor--full .file-code-editor__body,
+.file-code-editor--full .file-diff,
+.file-code-editor:fullscreen .file-code-editor__body,
+.file-code-editor:fullscreen .file-diff {
+  border: 0;
+  border-radius: 0;
 }
 .file-code-editor__body {
   display: flex;

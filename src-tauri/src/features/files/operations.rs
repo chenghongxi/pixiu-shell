@@ -2,13 +2,13 @@ use crate::infra::ssh::connect_session;
 
 use crate::features::hosts::LocalHost;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use serde::Serialize;
 
 use crate::infra::sftp::Sftp;
 
-use ssh2::{FileStat, OpenFlags, OpenType};
+use ssh2::FileStat;
 
 use std::{
     io::{Read, Write},
@@ -417,67 +417,6 @@ pub(crate) fn chmod(sftp: &Sftp, remote: &str, mode: u32) -> Result<()> {
         },
     )
     .context("无法修改权限")
-}
-
-const EDIT_MAX: u64 = 512 * 1024;
-
-pub(crate) fn read_text(sftp: &Sftp, remote: &str) -> Result<String> {
-    validate_path(remote)?;
-    let path = Path::new(remote);
-    if let Some(reason) = unreadable_reason(sftp, path) {
-        bail!("{reason}");
-    }
-    let file = match sftp.open(path) {
-        Ok(file) => file,
-        Err(err) => {
-            if let Some(reason) = unreadable_reason(sftp, path) {
-                bail!("{reason}");
-            }
-            return Err(anyhow::Error::new(err).context("无法打开远程文件"));
-        }
-    };
-    let mut data = Vec::new();
-    file.take(EDIT_MAX + 1).read_to_end(&mut data)?;
-    ensure!(
-        data.len() as u64 <= EDIT_MAX,
-        "文件超过 512 KiB，请下载后编辑"
-    );
-    ensure!(!data.contains(&0), "该文件不是文本，无法在线编辑");
-    String::from_utf8(data).context("该文件不是 UTF-8 文本，无法在线编辑")
-}
-
-fn unreadable_reason(sftp: &Sftp, path: &Path) -> Option<String> {
-    if let Ok(meta) = sftp.lstat(path).or_else(|_| sftp.stat(path)) {
-        if meta.file_type().is_symlink() {
-            return Some("这是符号链接，无法在线编辑".into());
-        }
-        if meta.is_dir() {
-            return Some("这是目录，无法在线编辑".into());
-        }
-        if !meta.file_type().is_file() {
-            return Some("该文件不是普通文件，无法在线编辑".into());
-        }
-    }
-    None
-}
-
-pub(crate) fn write_bytes(sftp: &Sftp, remote: &str, bytes: &[u8]) -> Result<()> {
-    validate_path(remote)?;
-    ensure!(
-        bytes.len() as u64 <= EDIT_MAX,
-        "文件超过 512 KiB，无法在线保存"
-    );
-    let mut output = sftp
-        .open_mode(
-            Path::new(remote),
-            OpenFlags::WRITE | OpenFlags::TRUNCATE,
-            0o644,
-            OpenType::File,
-        )
-        .context("无法写入远程文件")?;
-    output.write_all(bytes)?;
-    output.close()?;
-    Ok(())
 }
 
 enum DeleteEntry {

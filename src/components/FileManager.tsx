@@ -122,12 +122,34 @@ function fileActionError(
     : `${action}失败：${reason}`;
 }
 
+type SaveResult =
+  | { status: "saved"; revision: string }
+  | { status: "conflict"; revision: string; content: string };
+
 type Prompt =
   | { kind: "mkdir"; name: string }
   | { kind: "rename"; file: FileItem; name: string }
   | { kind: "chmod"; file: FileItem; mode: string }
-  | { kind: "edit"; file: FileItem; content: string; original: string }
+  | {
+      kind: "edit";
+      file: FileItem;
+      content: string;
+      /** 打开时的快照，用于常规对比 */
+      original: string;
+      /** 远端内容基线，保存时回传以检测外部修改 */
+      revision: string;
+      /** 保存时发现远端已变化：保留本地内容，等待用户选择 */
+      conflict: { content: string; revision: string } | null;
+      /** 保存失败的原因，持续显示，便于处理后重试 */
+      failure: string | null;
+      /** 递增即请求编辑器切到对比视图 */
+      diffRequest: number;
+      /** 递增即请求编辑器退出全屏，让弹窗里的提示条可见 */
+      exitFullscreenRequest: number;
+    }
   | { kind: "delete"; file: FileItem };
+
+type EditPrompt = Extract<Prompt, { kind: "edit" }>;
 
 export function FileManager({
   target,
@@ -404,19 +426,98 @@ export function FileManager({
     }
     setBusy(true);
     try {
-      const content = await command<string>("file_read", {
-        target,
-        path: file.path,
+      const opened = await command<{ content: string; revision: string }>(
+        "file_read",
+        { target, path: file.path },
+      );
+      setPrompt({
+        kind: "edit",
+        file,
+        content: opened.content,
+        original: opened.content,
+        revision: opened.revision,
+        conflict: null,
+        failure: null,
+        diffRequest: 0,
+        exitFullscreenRequest: 0,
       });
-      setPrompt({ kind: "edit", file, content, original: content });
     } catch (error) {
       toast.error(fileActionError("编辑", file.name, error, username));
     } finally {
       setBusy(false);
     }
   }
+  /**
+   * 保存在线编辑内容。后端先比对远端基线，再写临时文件并原子替换；
+   * 基线不一致时返回冲突，不写入任何内容。
+   */
+  async function saveEdit(edit: EditPrompt, revision: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await command<SaveResult>("file_write", {
+        target,
+        path: edit.file.path,
+        content: edit.content,
+        expectedRevision: revision,
+      });
+      if (result.status === "conflict") {
+        setPrompt({
+          ...edit,
+          conflict: { content: result.content, revision: result.revision },
+          failure: null,
+          // 冲突提示在弹窗里，全屏时先退出来
+          exitFullscreenRequest: edit.exitFullscreenRequest + 1,
+        });
+        toast.warning("远端文件已被修改，本次保存已取消");
+        return;
+      }
+      toast.success("文件已保存");
+      setPrompt(null);
+      await load();
+    } catch (error) {
+      // 保存失败时保留编辑器内容，弹窗不关闭，用户可重试或复制出来。
+      const failure = fileActionError("保存", edit.file.name, error, username);
+      setPrompt({
+        ...edit,
+        conflict: null,
+        failure,
+        exitFullscreenRequest: edit.exitFullscreenRequest + 1,
+      });
+      toast.error(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function reviewConflict(edit: EditPrompt) {
+    setPrompt({ ...edit, diffRequest: edit.diffRequest + 1 });
+  }
+  function reloadConflict(edit: EditPrompt) {
+    const remote = edit.conflict;
+    if (!remote) return;
+    setPrompt({
+      ...edit,
+      content: remote.content,
+      original: remote.content,
+      revision: remote.revision,
+      conflict: null,
+      failure: null,
+      diffRequest: 0,
+    });
+    toast.info("已重新加载远端内容，本地修改已丢弃");
+  }
+  /** 显式覆盖：用冲突时展示给用户的远端版本重新提交，期间再变化仍会再次冲突。 */
+  function overwriteConflict(edit: EditPrompt) {
+    const remote = edit.conflict;
+    if (!remote) return;
+    void saveEdit({ ...edit, conflict: null, failure: null }, remote.revision);
+  }
   async function submitPrompt() {
     if (!prompt) return;
+    if (prompt.kind === "edit") {
+      await saveEdit(prompt, prompt.revision);
+      return;
+    }
     setBusy(true);
     try {
       if (prompt.kind === "mkdir") {
@@ -437,13 +538,6 @@ export function FileManager({
           mode: prompt.mode.trim(),
         });
         toast.success("权限已更新");
-      } else if (prompt.kind === "edit") {
-        await command("file_write", {
-          target,
-          path: prompt.file.path,
-          content: prompt.content,
-        });
-        toast.success("文件已保存");
       } else {
         await command("file_delete", { target, path: prompt.file.path });
         toast.success(
@@ -463,9 +557,7 @@ export function FileManager({
             ? "重命名"
             : prompt.kind === "chmod"
               ? "修改权限"
-              : prompt.kind === "edit"
-                ? "保存"
-                : "删除";
+              : "删除";
       toast.error(fileActionError(action, name, error, username));
     } finally {
       setBusy(false);
@@ -974,13 +1066,62 @@ export function FileManager({
               </div>
             </div>
           ) : null}
+          {prompt?.kind === "edit" && prompt.conflict ? (
+            <div className="file-edit-conflict" role="alert">
+              <div className="file-edit-conflict__text">
+                <strong>远端文件在打开后被修改</strong>
+                <span>
+                  本次保存已取消，编辑器里仍是你的修改。可对比后重新加载远端内容，或明确覆盖远端。
+                </span>
+              </div>
+              <div className="file-edit-conflict__actions">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => reviewConflict(prompt)}
+                >
+                  查看差异
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => reloadConflict(prompt)}
+                >
+                  重新加载
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => overwriteConflict(prompt)}
+                >
+                  覆盖远端
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {prompt?.kind === "edit" && !prompt.conflict && prompt.failure ? (
+            <div className="file-edit-conflict" role="alert">
+              <div className="file-edit-conflict__text">
+                <strong>保存未完成，远端文件未被截断</strong>
+                <span>{prompt.failure}（修改仍保留在编辑器中，可处理后重试）</span>
+              </div>
+            </div>
+          ) : null}
           {prompt?.kind === "edit" ? (
             <FileCodeEditor
               fileName={prompt.file.name}
-              original={prompt.original}
+              original={prompt.conflict?.content ?? prompt.original}
               value={prompt.content}
+              compareRequest={prompt.diffRequest}
+              originalLabel={prompt.conflict ? "远端最新" : undefined}
               onChange={(content) => setPrompt({ ...prompt, content })}
               onSave={() => void submitPrompt()}
+              onCancel={() => setPrompt(null)}
+              saveDisabled={busy || !!prompt.conflict}
+              exitFullscreenRequest={prompt.exitFullscreenRequest}
             />
           ) : null}
           <DialogFooter>
@@ -991,7 +1132,17 @@ export function FileManager({
             >
               取消
             </Button>
-            <Button disabled={busy} onClick={() => void submitPrompt()}>
+            <Button
+              disabled={
+                busy || (prompt?.kind === "edit" && !!prompt.conflict)
+              }
+              title={
+                prompt?.kind === "edit" && prompt.conflict
+                  ? "请先在提示条中处理远端修改"
+                  : undefined
+              }
+              onClick={() => void submitPrompt()}
+            >
               {prompt?.kind === "edit"
                 ? "保存"
                 : prompt?.kind === "rename"

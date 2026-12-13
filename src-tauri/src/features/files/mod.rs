@@ -1,3 +1,4 @@
+mod edit;
 mod operations;
 mod pool;
 mod queue;

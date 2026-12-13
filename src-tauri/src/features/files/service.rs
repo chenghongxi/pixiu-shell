@@ -261,9 +261,12 @@ pub(crate) async fn file_read(
     state: &FilesService,
     target: Target,
     path: String,
-) -> Result<String> {
+) -> Result<Value> {
     files::validate_path(&path)?;
-    with_local_sftp(state, target, move |sftp| files::read_text(sftp, &path)).await
+    with_local_sftp(state, target, move |sftp| {
+        Ok(serde_json::to_value(super::edit::open(sftp, &path)?)?)
+    })
+    .await
 }
 
 pub(crate) async fn file_write(
@@ -271,10 +274,16 @@ pub(crate) async fn file_write(
     target: Target,
     path: String,
     content: String,
-) -> Result<()> {
+    expected_revision: String,
+) -> Result<Value> {
     files::validate_path(&path)?;
     with_local_sftp(state, target, move |sftp| {
-        files::write_bytes(sftp, &path, content.as_bytes())
+        Ok(serde_json::to_value(super::edit::save(
+            sftp,
+            &path,
+            content.as_bytes(),
+            &expected_revision,
+        )?)?)
     })
     .await
 }

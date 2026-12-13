@@ -225,7 +225,7 @@ pub(crate) async fn file_read(
     state: State<'_, AppState>,
     target: Target,
     path: String,
-) -> CommandResult<String> {
+) -> CommandResult<Value> {
     crate::features::files::file_read(&state.files, target, path)
         .await
         .map_err(error)
@@ -237,8 +237,9 @@ pub(crate) async fn file_write(
     target: Target,
     path: String,
     content: String,
-) -> CommandResult<()> {
-    crate::features::files::file_write(&state.files, target, path, content)
+    expected_revision: String,
+) -> CommandResult<Value> {
+    crate::features::files::file_write(&state.files, target, path, content, expected_revision)
         .await
         .map_err(error)
 }
