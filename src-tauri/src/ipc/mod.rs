@@ -12,6 +12,7 @@ mod registry;
 mod security;
 mod settings;
 mod terminal;
+mod update;
 mod workspace;
 pub(crate) use hostkey::attach as attach_hostkey;
 pub(crate) use registry::handle;

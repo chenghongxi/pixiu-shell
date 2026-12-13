@@ -15,6 +15,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+# 应用内更新：下载安装包前用 minisign 公钥校验签名，再交给平台的安装器执行。
+# 只有 Rust 侧调用（`ipc/update.rs`），不开放 JS 命令，所以不需要额外的 capability。
+# 锁在 2.12 这一线上：它是最后一代只要求 tauri ^2.10 的版本，可以不带起 tauri 主版本升级，
+# 让这次改动保持在“加一个功能”而不是“顺手把整个 Tauri 栈拔高两级”。
+tauri-plugin-updater = "~2.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"

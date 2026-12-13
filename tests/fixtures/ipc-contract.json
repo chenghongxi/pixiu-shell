@@ -271,5 +271,11 @@
   "file_transfer_action": [
     "id",
     "action"
+  ],
+  "app_info": [],
+  "update_check": [],
+  "update_install": [],
+  "update_open": [
+    "url"
   ]
 }

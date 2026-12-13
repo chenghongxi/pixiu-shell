@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "release:macos": "bash scripts/release-macos.sh",
+    "release:manifest": "node scripts/latest-json.mjs",
     "test": "npm run test:e2e",
     "test:e2e": "playwright test",
     "test:unit": "node --test tests/ai-history-queue.test.cjs tests/command-history.test.cjs tests/architecture.test.cjs",

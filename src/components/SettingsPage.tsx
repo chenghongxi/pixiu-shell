@@ -23,6 +23,7 @@ import {
   Trash2,
   KeyRound,
   PackageSearch,
+  Info,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -37,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Slider } from "@/components/ui/slider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { IdentityManager } from "./IdentityManager";
+import { AboutSettings } from "./AboutSettings";
 import type { AiConversation } from "@/lib/ai-history";
 import { Choice } from "./Choice";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
@@ -179,6 +181,10 @@ export function SettingsPage({
             <ShieldCheck />
             安全与锁屏
           </TabsTrigger>
+          <TabsTrigger value="about">
+            <Info />
+            关于
+          </TabsTrigger>
         </TabsList>
         <div className="settings-main">
           <TabsContent value="shortcuts">
@@ -217,6 +223,9 @@ export function SettingsPage({
           </TabsContent>
           <TabsContent value="identities">
             <IdentityManager />
+          </TabsContent>
+          <TabsContent value="about">
+            <AboutSettings />
           </TabsContent>
           <TabsContent value="ai">
             <div className="settings-section identity-manager ai-management">

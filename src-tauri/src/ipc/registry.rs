@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::AppState;
 pub(crate) fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
-    let state = invoke.message.state_ref().get::<AppState>();
+    let state = tauri::Manager::state::<AppState>(invoke.message.webview_ref());
     let resize_only = matches!(invoke.message.payload(),tauri::ipc::InvokeBody::Json(payload) if guard::resize_only(invoke.message.command(),payload));
     if !guard::command_allowed(state.screen_lock.status().locked, invoke.message.command())
         && !resize_only
@@ -88,7 +88,11 @@ pub(crate) fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
         security::lock_configure,
         hosts::host_os_get,
         hostkey::host_key_answer,
-        hostkey::host_key_stored
+        hostkey::host_key_stored,
+        update::app_info,
+        update::update_check,
+        update::update_install,
+        update::update_open
     ];
     handler(invoke)
 }

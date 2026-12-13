@@ -1,5 +1,6 @@
 pub(crate) mod askpass_bridge;
 pub(crate) mod auth_store;
+pub(crate) mod browser;
 pub(crate) mod credentials;
 pub(crate) mod events;
 pub(crate) mod hostkey;

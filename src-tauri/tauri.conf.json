@@ -43,6 +43,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/chenghongxi/pixiu-shell/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJGODA4RUMwMEFEMjZBMjQKUldRa2F0SUt3STZBdnhRVVluN3M0N3ZQS0QwRG1tYVJqRWFSZjdjVE9hQlZyVTQ0YUVFNCtRUnEK"
+    }
   }
 }

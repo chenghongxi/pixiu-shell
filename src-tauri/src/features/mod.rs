@@ -8,3 +8,4 @@ pub(crate) mod monitor;
 pub(crate) mod security;
 pub(crate) mod settings;
 pub(crate) mod terminal;
+pub(crate) mod update;

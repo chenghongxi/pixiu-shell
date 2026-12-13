@@ -70,7 +70,8 @@ fn clamp_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 /// # Errors
 /// Returns an error if application initialization or the native runtime fails.
 pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let builder = tauri::Builder::default();
+    // 应用内更新：只注册插件，不在这里做任何检查。下载与安装一律由“关于”页的用户操作触发。
+    let builder = tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(|app| {
         use tauri::menu::{Menu, PredefinedMenuItem as Item, Submenu};
