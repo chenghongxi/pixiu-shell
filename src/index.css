@@ -306,7 +306,8 @@ html[data-theme-switching] *::after {
   font-size: 11px;
   font-weight: 500;
   padding: 0;
-  border-radius: 0;
+  /* 悬停时给一条圆角条，而不是通栏色块 */
+  border-radius: 6px;
 }
 .host-group summary:hover {
   background: var(--hover);
@@ -352,7 +353,8 @@ html[data-theme-switching] *::after {
   padding: 3px 0;
   width: 100%;
   text-align: left;
-  border-radius: 0;
+  /* 与组行的悬停条同一圆角，选中/悬停都是一条「行」而不是一块面 */
+  border-radius: 6px;
   border: 0;
   cursor: default;
   color: var(--foreground);
@@ -1675,6 +1677,12 @@ html[data-theme-switching] *::after {
 .table-empty svg {
   width: 15px;
   height: 15px;
+}
+/* 终端模块加载超时的兜底：说明原因并给重载入口，而不是无限停在“正在加载终端…”。 */
+.terminal-loading {
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
 }
 .connection-empty {
   display: flex;
@@ -10845,8 +10853,11 @@ body .host-search-dialog > .host-search-results {
   overscroll-behavior: contain;
   padding: 4px 0 0 10px;
 }
+/* 组行是容器，不是可选项：点一下展开之后它不该继续铺一条底色，
+   否则「主机」导航、组行、主机行会连成三层色块（用户反馈「三处高亮不友好」）。
+   这里只用主色文字表示「当前组」，块状高亮留给真正被选中的主机行。 */
 .app-nav__host-tree .host-group[data-selected="true"] > summary {
-  background: var(--hover);
+  background: transparent;
   color: var(--primary);
 }
 .app-nav__host-tree .host-tree-content {

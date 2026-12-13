@@ -117,6 +117,33 @@ const AiAssistant = lazy(() =>
     default: module.AiAssistant,
   })),
 );
+
+/**
+ * 终端面板的加载占位。正常情况下这个模块几百毫秒就绪；但开发时 Vite 重启过、
+ * 或页面跨了一次构建还挂在那里，动态 import 会一直不 resolve —— 界面就永久停在
+ * 「正在加载终端…」，看起来像连不上主机。超过 10 秒就明说并给一个重载入口。
+ */
+function TerminalLoading() {
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStalled(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!stalled) return <div className="table-empty">正在加载终端…</div>;
+  return (
+    <div className="table-empty terminal-loading">
+      <span>终端组件没有加载出来，通常是开发服务器刚重启过。</span>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => window.location.reload()}
+      >
+        <RefreshCw />
+        重新加载窗口
+      </Button>
+    </div>
+  );
+}
 import type { TerminalHandle } from "@/lib/terminal-ai";
 import {
   activateTerminal,
@@ -1683,9 +1710,7 @@ export default function App() {
                   ) : null
                 }
                 renderSession={(session, visible) => (
-                  <Suspense
-                    fallback={<div className="table-empty">正在加载终端…</div>}
-                  >
+                  <Suspense fallback={<TerminalLoading />}>
                     <TerminalPane
                       ref={(handle) => {
                         if (handle)
