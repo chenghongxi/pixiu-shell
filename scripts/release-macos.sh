@@ -11,7 +11,7 @@ fi
 
 PRODUCT="$(node -p 'require("./src-tauri/tauri.conf.json").productName')"
 VERSION="$(node -p 'require("./package.json").version')"
-EXPECTED_BUNDLE_ID="com.lbemi.pixiu-shell"
+EXPECTED_BUNDLE_ID="com.xiaobai.pixiu-shell"
 CONFIGURED_BUNDLE_ID="$(node -p 'require("./src-tauri/tauri.conf.json").identifier')"
 IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: Hangzhou Chenlian Information Technology Co., Ltd (GC679455P9)}"
 TEAM_ID="${APPLE_SIGNING_TEAM_ID:-GC679455P9}"
