@@ -21,6 +21,7 @@ tests
 !/tests/ai-history-queue.test.cjs
 !/tests/command-history.test.cjs
 !/tests/architecture.test.cjs
+!/tests/release.test.mjs
 !/tests/fixtures/
 /tests/fixtures/*
 !/tests/fixtures/ipc-contract.json
@@ -58,3 +59,12 @@ known_hosts.bak-*
 
 # 仅本地使用的 AI 协作说明，不随仓库发布
 AGENTS.md
+
+# Release staging and signing material
+/release/
+/release-artifacts/
+/release-assets/
+*.p12
+*.pfx
+*.key
+*.key.pub

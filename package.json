@@ -2,7 +2,7 @@
   "name": "pixiu-shell",
   "private": true,
   "license": "Apache-2.0",
-  "version": "0.9.28",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,11 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "release:macos": "bash scripts/release-macos.sh",
+    "release:check": "node scripts/release-check.mjs",
+    "release:assets": "node scripts/release-assets.mjs",
     "release:manifest": "node scripts/latest-json.mjs",
+    "release:verify": "node scripts/release-verify.mjs",
+    "test:release": "node --test tests/release.test.mjs",
     "test": "npm run test:e2e",
     "test:e2e": "playwright test",
     "test:unit": "node --test tests/ai-history-queue.test.cjs tests/command-history.test.cjs tests/architecture.test.cjs",
@@ -48,6 +52,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.81.0",
     "prettier": "^3.9.9",
+    "smol-toml": "1.9.1",
     "typescript": "~6.0.2",
     "vite": "^8.3.0"
   }

@@ -1,0 +1,172 @@
+name: Build release draft
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable version tag, for example v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'chenghongxi/pixiu-shell'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - run: npm ci
+      - name: Check the tag, versions, notes and updater key
+        id: tag
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npm run release:check -- --tag "$TAG" --signing
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Create or reuse the draft
+        run: |
+          gh release list --limit 1000 --json tagName,isDraft > "$RUNNER_TEMP/releases.json"
+          state=$(node --input-type=module -e '
+            import fs from "node:fs";
+            const r=JSON.parse(fs.readFileSync(process.argv[1])).find(r=>r.tagName===process.env.TAG);
+            console.log(r ? (r.isDraft ? "draft" : "published") : "missing");
+          ' "$RUNNER_TEMP/releases.json")
+          if [ "$state" = published ]; then
+            echo "::error::A published release cannot be rebuilt; use a new patch version."
+            exit 1
+          fi
+          notes="docs/releases/${TAG#v}.md"
+          if [ "$state" = missing ]; then
+            gh release create "$TAG" --draft --verify-tag --title "Pixiu Shell $TAG" --notes-file "$notes"
+          else
+            gh release edit "$TAG" --title "Pixiu Shell $TAG" --notes-file "$notes"
+          fi
+
+  checks:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+
+  build:
+    needs: [prepare, checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - os: macos-15
+            platform: darwin-aarch64
+            target: aarch64-apple-darwin
+          - os: macos-15
+            platform: darwin-x86_64
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "4"
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: ./.github/actions/setup-build
+        with:
+          target: ${{ matrix.target }}
+      - name: Build Windows or Linux
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build --locked --target "$TARGET" --bundles "$BUNDLES"
+      - name: Build ad-hoc signed macOS packages
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run release:macos -- --target "$TARGET"
+      - name: Stage platform assets
+        shell: bash
+        run: |
+          npm run release:assets -- --platform "$PLATFORM" \
+            --bundle "src-tauri/target/$TARGET/release/bundle" --output release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Assemble and verify the complete release
+        run: |
+          npm run release:manifest -- --tag "$TAG"
+          npm run release:verify -- --tag "$TAG"
+      - name: Upload only to the draft and verify uploaded bytes
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" --clobber release/*
+          gh release download "$TAG" --dir downloaded-release
+          npm run release:verify -- --tag "$TAG" --dir downloaded-release
+          echo "Verified draft $TAG is ready for manual installation and upgrade checks." >> "$GITHUB_STEP_SUMMARY"
+          echo "After acceptance, run the Publish release workflow. This workflow does not publish." >> "$GITHUB_STEP_SUMMARY"

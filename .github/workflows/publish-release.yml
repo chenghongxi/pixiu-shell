@@ -1,0 +1,62 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Verified draft tag, for example v1.0.0
+        required: true
+        type: string
+      accepted:
+        description: Installation and upgrade tests passed on all four targets
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'chenghongxi/pixiu-shell' && inputs.accepted
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    environment: release
+    concurrency:
+      group: pixiu-release-publication
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - run: npm ci
+      - name: Verify the tag, notes, draft state and complete download
+        run: |
+          npm run release:check -- --tag "$TAG"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          gh release view "$TAG" --json isDraft,isPrerelease,name,body > "$RUNNER_TEMP/release.json"
+          gh release list --limit 1000 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/published.json"
+          node scripts/release-publish-check.mjs --tag "$TAG" \
+            --metadata "$RUNNER_TEMP/release.json" --published "$RUNNER_TEMP/published.json"
+          gh release download "$TAG" --dir release
+          npm run release:verify -- --tag "$TAG"
+      - name: Publish the verified draft
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release edit "$TAG" --draft=false --latest
+          echo "Published Pixiu Shell $TAG with the complete signed updater matrix." >> "$GITHUB_STEP_SUMMARY"

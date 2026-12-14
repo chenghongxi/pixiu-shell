@@ -56,7 +56,7 @@
 ### 环境要求
 
 - Node.js 20.19+ / 22.13+ / 24+
-- Rust 1.77+（Tauri 2 工具链）
+- Rust stable（使用 `Cargo.lock` 锁定依赖，CI 同样使用 stable 工具链）
 - 对应平台的系统依赖
 
 | 平台 | 依赖 |
@@ -87,7 +87,16 @@ npm run lint        # oxlint
 npm run build       # tsc + vite build
 npm run test:rust   # Rust 单元测试
 npm run test:unit   # 纯逻辑、IPC 契约与架构约束
+npm run test:release # 发布产物、清单及签名校验
+npm run release:check # 版本、锁文件与更新配置检查
 ```
+
+### 正式发布
+
+首个正式版本为 `1.0.0`。正式流程为：推送版本标签、生成全平台草稿、验收、手动公开发布。
+macOS 安装包使用 ad-hoc 签名，尚未经过 Apple 公证。将应用拖入“应用程序”后首次启动，如被系统阻止，
+请在“系统设置 > 隐私与安全性”中找到 Pixiu Shell，点击“仍要打开”。仅对本仓库可信安装包放行，不要关闭系统安全防护。
+签名配置、构建矩阵及操作步骤见 [发布指南](./docs/release.md)，版本说明见 [1.0.0](./docs/releases/1.0.0.md)。
 
 ## 项目结构
 
