@@ -39,7 +39,14 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Install minisign
+        run: |
+          # The Microsoft apt source baked into the runner image returns 401 for a while,
+          # which fails the whole apt-get update; drop only that source and keep Ubuntu's.
+          sudo grep -rl 'packages.microsoft.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | sudo xargs -r rm -f
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          command -v minisign
       - run: npm ci
       - name: Check the tag, versions, notes and updater key
         id: tag
@@ -186,7 +193,14 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Install minisign
+        run: |
+          # The Microsoft apt source baked into the runner image returns 401 for a while,
+          # which fails the whole apt-get update; drop only that source and keep Ubuntu's.
+          sudo grep -rl 'packages.microsoft.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | sudo xargs -r rm -f
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          command -v minisign
       - run: npm ci
       - uses: actions/download-artifact@v4
         with:
