@@ -89,7 +89,7 @@ jobs:
           - os: macos-15
             platform: darwin-aarch64
             target: aarch64-apple-darwin
-          - os: macos-15
+          - os: macos-15-intel
             platform: darwin-x86_64
             target: x86_64-apple-darwin
           - os: ubuntu-22.04
@@ -147,7 +147,10 @@ jobs:
           PIXIU_RELEASE_ROOT: ${{ github.workspace }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bash release-tooling/scripts/release-macos.sh --target "$TARGET"
+        run: |
+          export OPENSSL_DIR="$(brew --prefix openssl@3)"
+          test -s "$OPENSSL_DIR/lib/libcrypto.a"
+          bash release-tooling/scripts/release-macos.sh --target "$TARGET"
       - name: Record application and packaging revisions
         shell: bash
         env:

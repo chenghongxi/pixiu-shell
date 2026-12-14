@@ -495,7 +495,7 @@ uname() { printf 'Darwin\\n'; }
 npm() {
   record "npm:$*"
   if [[ "$2" == tauri ]]; then
-    [[ "$APPLE_SIGNING_IDENTITY" == "$IDENTITY" ]] || return 1
+    [[ "$APPLE_SIGNING_IDENTITY" == "$IDENTITY" && "$OPENSSL_STATIC" == 1 && "$LIBZ_SYS_STATIC" == 1 ]] || return 1
     mkdir -p "$APP/Contents/MacOS"
     printf 'application bytes\\n' > "$APP/Contents/MacOS/pixiu-shell"
     printf 'plist\\n' > "$APP/Contents/Info.plist"
@@ -525,7 +525,13 @@ codesign() {
 }
 lipo() {
   record "lipo:$*"
+  [[ "$#" == 3 && "$1" == "$APP/Contents/MacOS/pixiu-shell" && "$2" == -verify_arch && "$3" == "$MACH_ARCH" ]] || return 1
   [[ "\${MOCK_WRONG_ARCH:-}" != 1 ]]
+}
+otool() {
+  record "otool:$*"
+  printf '%s:\\n' "$APP/Contents/MacOS/pixiu-shell"
+  printf '\\t%s (compatibility version 1.0.0, current version 1.0.0)\\n' "\${MOCK_LIBRARY:-/usr/lib/libSystem.B.dylib}"
 }
 function /usr/libexec/PlistBuddy() {
   printf '%s\\n' "\${MOCK_VERSION:-1.0.0}"
@@ -627,7 +633,7 @@ for (const platform of ["darwin-aarch64", "darwin-x86_64"]) {
       assert.match(calls, /signer:.*--app-version 1\.0\.0 /);
       assert.ok(
         calls.includes(
-          `lipo:-verify_arch ${platform === "darwin-aarch64" ? "arm64" : "x86_64"} `,
+          `/Contents/MacOS/pixiu-shell -verify_arch ${platform === "darwin-aarch64" ? "arm64" : "x86_64"}\n`,
         ),
       );
       assert.doesNotMatch(calls, /security:|xcrun:|spctl:|--timestamp/);
@@ -766,6 +772,11 @@ for (const [name, env, message] of [
   ["incorrect app version", { MOCK_VERSION: "0.9.28" }, /does not match/],
   ["invalid code signature", { MOCK_VERIFY_FAILURE: "1" }, null],
   ["incorrect binary architecture", { MOCK_WRONG_ARCH: "1" }, null],
+  [
+    "a dynamic Homebrew dependency",
+    { MOCK_LIBRARY: "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib" },
+    /build-machine library/,
+  ],
   ["missing updater signature", { MOCK_MISSING_SIGNATURE: "1" }, null],
 ]) {
   test(`macOS packaging refuses ${name}`, macosTestOptions, (t) => {

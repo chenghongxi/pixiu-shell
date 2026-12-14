@@ -17,6 +17,8 @@ Linux DEB 使用手动更新，不能把 AppImage 更新包用于 DEB 安装。
 Windows 的更新签名不是 Authenticode 代码签名，当前流程不消除系统的未知发布者提示。
 macOS 默认使用 ad-hoc 签名，不经过 Apple 开发者签名和公证，首次启动可能需要用户手动放行。
 两种 macOS 架构由 GitHub 的 macOS runner 构建，发布者无需自备 Mac 或 Apple 开发者证书。
+ARM64 使用 `macos-15`，Intel 使用 `macos-15-intel`，避免跨架构链接系统依赖。
+macOS 安装包静态链接 OpenSSL，并检查主程序不依赖构建机的 Homebrew 动态库。
 
 ## 一次性配置
 

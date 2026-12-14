@@ -104,7 +104,18 @@ verify_signed_app() {
     echo "App bundle has the wrong bundle identifier." >&2
     exit 1
   fi
-  lipo -verify_arch "$MACH_ARCH" "$APP/Contents/MacOS/pixiu-shell"
+  lipo "$APP/Contents/MacOS/pixiu-shell" -verify_arch "$MACH_ARCH"
+  local dependency dependencies
+  dependencies="$(otool -L "$APP/Contents/MacOS/pixiu-shell")"
+  while IFS= read -r dependency; do
+    case "$dependency" in
+      /System/Library/*|/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*) ;;
+      *)
+        echo "App bundle depends on a build-machine library: $dependency" >&2
+        exit 1
+        ;;
+    esac
+  done < <(printf '%s\n' "$dependencies" | sed -n '2,$s/^[[:space:]]*\(.*\) (compatibility version.*/\1/p')
   local app_version
   app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
   if [[ "$app_version" != "$VERSION" ]]; then
@@ -188,7 +199,8 @@ if [[ -e "$CANDIDATE" || -e "$RELEASE" || -e "$DMG" || -e "$UPDATER" || -e "$UPD
   exit 1
 fi
 
-APPLE_SIGNING_IDENTITY="$IDENTITY" npm run tauri -- build --bundles app --target "$TARGET" -- --locked
+OPENSSL_STATIC=1 LIBZ_SYS_STATIC=1 APPLE_SIGNING_IDENTITY="$IDENTITY" \
+  npm run tauri -- build --bundles app --target "$TARGET" -- --locked
 verify_signed_app
 
 if [[ "$IDENTITY" == "-" ]]; then
