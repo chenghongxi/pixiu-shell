@@ -71,68 +71,120 @@ import {
   type TerminalHandle,
 } from "@/lib/terminal-ai";
 import {
+  resolveTerminalTheme,
   resolveTerminalThemeId,
-  terminalThemes,
   type AppTheme,
 } from "@/lib/themes";
 import { shortcutMatches } from "@/lib/shortcuts";
 
 const terminalSearchDecorations = {
   "pixiu-shell": {
-    matchBackground: "#334b5d",
-    matchBorder: "#6fa9c7",
-    matchOverviewRuler: "#6fa9c7",
-    activeMatchBackground: "#9b712b",
-    activeMatchBorder: "#f0c36a",
-    activeMatchColorOverviewRuler: "#f0c36a",
+    dark: {
+      matchBackground: "#334b5d",
+      matchBorder: "#6fa9c7",
+      matchOverviewRuler: "#6fa9c7",
+      activeMatchBackground: "#9b712b",
+      activeMatchBorder: "#f0c36a",
+      activeMatchColorOverviewRuler: "#f0c36a",
+    },
+    light: {
+      matchBackground: "#c7dbe6",
+      matchBorder: "#3868b2",
+      matchOverviewRuler: "#3868b2",
+      activeMatchBackground: "#e6c36a",
+      activeMatchBorder: "#866116",
+      activeMatchColorOverviewRuler: "#866116",
+    },
   },
   windterm: {
-    matchBackground: "#245464",
-    matchBorder: "#53bfd5",
-    matchOverviewRuler: "#53bfd5",
-    activeMatchBackground: "#a8751e",
-    activeMatchBorder: "#f3c75f",
-    activeMatchColorOverviewRuler: "#f3c75f",
+    dark: {
+      matchBackground: "#245464",
+      matchBorder: "#53bfd5",
+      matchOverviewRuler: "#53bfd5",
+      activeMatchBackground: "#a8751e",
+      activeMatchBorder: "#f3c75f",
+      activeMatchColorOverviewRuler: "#f3c75f",
+    },
+    light: {
+      matchBackground: "#bfe3ea",
+      matchBorder: "#0d7c94",
+      matchOverviewRuler: "#0d7c94",
+      activeMatchBackground: "#f3d99b",
+      activeMatchBorder: "#96650a",
+      activeMatchColorOverviewRuler: "#96650a",
+    },
   },
   catppuccin: {
-    matchBackground: "#414d6b",
-    matchBorder: "#89b4fa",
-    matchOverviewRuler: "#89b4fa",
-    activeMatchBackground: "#a87932",
-    activeMatchBorder: "#f9e2af",
-    activeMatchColorOverviewRuler: "#f9e2af",
+    dark: {
+      matchBackground: "#414d6b",
+      matchBorder: "#89b4fa",
+      matchOverviewRuler: "#89b4fa",
+      activeMatchBackground: "#a87932",
+      activeMatchBorder: "#f9e2af",
+      activeMatchColorOverviewRuler: "#f9e2af",
+    },
+    light: {
+      matchBackground: "#ccd9fb",
+      matchBorder: "#1e66f5",
+      matchOverviewRuler: "#1e66f5",
+      activeMatchBackground: "#f7e0b8",
+      activeMatchBorder: "#df8e1d",
+      activeMatchColorOverviewRuler: "#df8e1d",
+    },
   },
   dracula: {
-    matchBackground: "#4a4070",
-    matchBorder: "#bd93f9",
-    matchOverviewRuler: "#bd93f9",
-    activeMatchBackground: "#a96132",
-    activeMatchBorder: "#f1fa8c",
-    activeMatchColorOverviewRuler: "#f1fa8c",
+    dark: {
+      matchBackground: "#4a4070",
+      matchBorder: "#bd93f9",
+      matchOverviewRuler: "#bd93f9",
+      activeMatchBackground: "#a96132",
+      activeMatchBorder: "#f1fa8c",
+      activeMatchColorOverviewRuler: "#f1fa8c",
+    },
+    light: {
+      matchBackground: "#e4d7b8",
+      matchBorder: "#644ac9",
+      matchOverviewRuler: "#644ac9",
+      activeMatchBackground: "#f5e2a8",
+      activeMatchBorder: "#846e15",
+      activeMatchColorOverviewRuler: "#846e15",
+    },
   },
   nord: {
-    matchBackground: "#3b586d",
-    matchBorder: "#88c0d0",
-    matchOverviewRuler: "#88c0d0",
-    activeMatchBackground: "#a8792b",
-    activeMatchBorder: "#ebcb8b",
-    activeMatchColorOverviewRuler: "#ebcb8b",
+    dark: {
+      matchBackground: "#3b586d",
+      matchBorder: "#88c0d0",
+      matchOverviewRuler: "#88c0d0",
+      activeMatchBackground: "#a8792b",
+      activeMatchBorder: "#ebcb8b",
+      activeMatchColorOverviewRuler: "#ebcb8b",
+    },
+    light: {
+      matchBackground: "#cdd9e5",
+      matchBorder: "#5e81ac",
+      matchOverviewRuler: "#5e81ac",
+      activeMatchBackground: "#e8dcb8",
+      activeMatchBorder: "#b58a3c",
+      activeMatchColorOverviewRuler: "#b58a3c",
+    },
   },
   solarized: {
-    matchBackground: "#1c5861",
-    matchBorder: "#2aa198",
-    matchOverviewRuler: "#2aa198",
-    activeMatchBackground: "#8d6e24",
-    activeMatchBorder: "#b58900",
-    activeMatchColorOverviewRuler: "#b58900",
-  },
-  paper: {
-    matchBackground: "#c7dbe6",
-    matchBorder: "#3868b2",
-    matchOverviewRuler: "#3868b2",
-    activeMatchBackground: "#e6c36a",
-    activeMatchBorder: "#866116",
-    activeMatchColorOverviewRuler: "#866116",
+    dark: {
+      matchBackground: "#1c5861",
+      matchBorder: "#2aa198",
+      matchOverviewRuler: "#2aa198",
+      activeMatchBackground: "#8d6e24",
+      activeMatchBorder: "#b58900",
+      activeMatchColorOverviewRuler: "#b58900",
+    },
+    light: {
+      matchBackground: "#e4dcc0",
+      matchBorder: "#268bd2",
+      matchOverviewRuler: "#268bd2",
+      activeMatchBackground: "#f0dda8",
+      activeMatchBorder: "#b58900",
+      activeMatchColorOverviewRuler: "#b58900",
+    },
   },
 } as const;
 
@@ -159,11 +211,15 @@ export function TerminalPane({
   hostName?: string;
   onTitleUpdate?: (title: string | null) => void;
 }) {
-  const terminalThemeId = resolveTerminalThemeId(
+  const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
+  const terminalTheme = resolveTerminalTheme(
     preferences.terminalTheme,
     appTheme,
   );
-  const terminalTheme = terminalThemes[terminalThemeId].theme;
+  const searchDecorations =
+    terminalSearchDecorations[
+      terminalThemeId as keyof typeof terminalSearchDecorations
+    ][appTheme];
   const terminalThemeRef = useRef(terminalTheme);
   const isWindowsShell =
     target.mode === "shell" && /Win/i.test(navigator.platform);
@@ -1187,10 +1243,7 @@ export function TerminalPane({
       return;
     }
     const options = {
-      decorations:
-        terminalSearchDecorations[
-          terminalThemeId as keyof typeof terminalSearchDecorations
-        ] ?? terminalSearchDecorations["pixiu-shell"],
+      decorations: searchDecorations,
     } as const;
     const found =
       direction === "previous"
@@ -1215,13 +1268,10 @@ export function TerminalPane({
     if (searchTextRef.current) {
       search?.findNext(searchTextRef.current, {
         incremental: true,
-        decorations:
-          terminalSearchDecorations[
-            terminalThemeId as keyof typeof terminalSearchDecorations
-          ],
+        decorations: searchDecorations,
       });
     }
-  }, [terminalThemeId]);
+  }, [searchDecorations]);
 
   useEffect(() => {
     if (

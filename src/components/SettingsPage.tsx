@@ -53,6 +53,7 @@ import {
 import {
   applyWindowOpacity,
   resolveAppTheme,
+  resolveTerminalTheme,
   resolveTerminalThemeId,
   terminalThemes,
 } from "@/lib/themes";
@@ -113,8 +114,9 @@ export function SettingsPage({
     draft.theme,
     window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
-  const scheme =
-    terminalThemes[resolveTerminalThemeId(draft.terminalTheme, appTheme)];
+  const selectedThemeId = resolveTerminalThemeId(draft.terminalTheme);
+  const scheme = terminalThemes[selectedThemeId];
+  const schemeColors = resolveTerminalTheme(draft.terminalTheme, appTheme);
   function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
   }
@@ -376,7 +378,8 @@ export function SettingsPage({
                   终端配色
                 </h2>
                 <p className="terminal-capability">
-                  xterm-256color · ANSI 256 色 · 支持 24 位 RGB 输出
+                  xterm-256color · ANSI 256 色 · 支持 24 位 RGB 输出 ·
+                  每种配色都跟随界面深浅自动切换
                 </p>
                 <div
                   className="palette-grid"
@@ -384,19 +387,18 @@ export function SettingsPage({
                   aria-label="终端配色"
                 >
                   {Object.entries(terminalThemes).map(([id, palette]) => {
-                    const colors =
-                      terminalThemes[resolveTerminalThemeId(id, appTheme)].theme;
+                    const colors = palette[appTheme];
                     return (
                       <label
                         key={id}
                         className="palette-option"
-                        data-selected={id === draft.terminalTheme}
+                        data-selected={id === selectedThemeId}
                       >
                         <input
                           type="radio"
                           name="terminal-palette"
                           value={id}
-                          checked={draft.terminalTheme === id}
+                          checked={id === selectedThemeId}
                           onChange={() => update("terminalTheme", id)}
                         />
                         <span
@@ -439,7 +441,7 @@ export function SettingsPage({
                         </span>
                         <span className="palette-label">
                           <strong>{palette.name}</strong>
-                          {id === draft.terminalTheme ? <Check /> : null}
+                          {id === selectedThemeId ? <Check /> : null}
                         </span>
                         <small>{palette.description}</small>
                       </label>
@@ -449,8 +451,8 @@ export function SettingsPage({
                 <div
                   className="terminal-preview"
                   style={{
-                    background: scheme.theme.background,
-                    color: scheme.theme.foreground,
+                    background: schemeColors.background,
+                    color: schemeColors.foreground,
                   }}
                 >
                   <div>
@@ -458,27 +460,27 @@ export function SettingsPage({
                     <span>{scheme.name}</span>
                   </div>
                   <pre style={{ fontSize: draft.fontSize }}>
-                    <span style={{ color: scheme.theme.green }}>
+                    <span style={{ color: schemeColors.green }}>
                       ops@production
                     </span>
-                    <span style={{ color: scheme.theme.blue }}>
+                    <span style={{ color: schemeColors.blue }}>
                       {" "}
                       ~/services
                     </span>
                     {" $ "}
                     <span>git status</span>
                     {"\n"}
-                    <span style={{ color: scheme.theme.cyan }}>
+                    <span style={{ color: schemeColors.cyan }}>
                       On branch main
                     </span>
                     {"\n"}Your branch is up to date with 'origin/main'.{"\n\n"}
-                    <span style={{ color: scheme.theme.green }}>✓</span> All
+                    <span style={{ color: schemeColors.green }}>✓</span> All
                     services healthy{" "}
-                    <span style={{ color: scheme.theme.yellow }}>42 ms</span>{" "}
-                    <span style={{ color: scheme.theme.magenta }}>UTF-8</span>
+                    <span style={{ color: schemeColors.yellow }}>42 ms</span>{" "}
+                    <span style={{ color: schemeColors.magenta }}>UTF-8</span>
                     {"\n"}
-                    <span style={{ color: scheme.theme.green }}>❯</span>{" "}
-                    <span style={{ background: scheme.theme.cursor }}> </span>
+                    <span style={{ color: schemeColors.green }}>❯</span>{" "}
+                    <span style={{ background: schemeColors.cursor }}> </span>
                   </pre>
                 </div>
                 <FieldGroup>
