@@ -60,4 +60,30 @@ jobs:
           target: ${{ matrix.target }}
       - run: npm run release:check
       - run: npm run build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Install the Linux test keyring
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get install -y gnome-keyring libsecret-tools
+      - name: Run Linux native tests with an isolated Secret Service
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dbus-run-session -- bash -euo pipefail <<'BASH'
+          keyring_dir="$(mktemp -d)"
+          trap 'rm -rf "$keyring_dir"' EXIT
+          export XDG_DATA_HOME="$keyring_dir/data"
+          export XDG_RUNTIME_DIR="$keyring_dir/runtime"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          printf '%s\n' 'pixiu-ci-ephemeral-keyring' |
+            gnome-keyring-daemon --daemonize --unlock --components=secrets
+          printf '%s' 'pixiu-ci-keyring-probe' |
+            secret-tool store --label='Pixiu CI probe' app pixiu-shell-ci purpose readiness
+          secret-tool lookup app pixiu-shell-ci purpose readiness |
+            grep -Fxq 'pixiu-ci-keyring-probe'
+          secret-tool clear app pixiu-shell-ci purpose readiness
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          BASH
+      - name: Run Windows and macOS native tests
+        if: runner.os != 'Linux'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
