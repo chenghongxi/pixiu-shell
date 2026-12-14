@@ -78,6 +78,7 @@ npm run release:check -- --tag v1.0.0
 发布脚本签名测试需要官方 Minisign CLI；Linux 可通过系统包安装，macOS 可通过 Homebrew 安装。
 安装 Minisign 的前端检查、发布预检和汇总任务使用 Ubuntu 24.04；Ubuntu 22.04 软件源不提供该包。
 Linux 原生测试和安装包构建仍使用 Ubuntu 22.04，不随校验工具的运行环境升级。
+Windows 安装包在 PowerShell 中使用 Visual Studio 工具链构建，避免 Git Bash 的同名 `link.exe` 抢先解析。
 Linux 原生测试会在独立 D-Bus 会话中启动临时 GNOME Keyring，并先验证凭据读写和删除；
 不依赖 runner 的桌面登录会话，不跳过凭据相关测试，测试后清理临时存储。
 Windows 可以安装 Minisign，或者将环境变量 `MINISIGN` 设置为可信的 `minisign.exe` 绝对路径。

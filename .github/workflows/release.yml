@@ -118,8 +118,22 @@ jobs:
       - uses: ./.github/actions/setup-build
         with:
           target: ${{ matrix.target }}
-      - name: Build Windows or Linux
-        if: runner.os != 'macOS'
+      - name: Build Windows with the Visual Studio environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $linker = (Get-Command link.exe -ErrorAction Stop).Source
+          if ($linker -notlike '*\Microsoft Visual Studio\*') {
+            throw "Expected the Visual Studio linker, found: $linker"
+          }
+          npm run tauri -- build --target $env:TARGET --bundles $env:BUNDLES -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Linux
+        if: runner.os == 'Linux'
         shell: bash
         env:
           BUNDLES: ${{ matrix.bundles }}
