@@ -106,6 +106,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
+      - name: Check out packaging tools from the workflow commit
+        if: runner.os == 'macOS'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+          sparse-checkout: scripts/release-macos.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: ./.github/actions/setup-build
         with:
           target: ${{ matrix.target }}
@@ -116,14 +125,25 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --locked --target "$TARGET" --bundles "$BUNDLES"
+        run: npm run tauri -- build --target "$TARGET" --bundles "$BUNDLES" -- --locked
       - name: Build ad-hoc signed macOS packages
         if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          PIXIU_RELEASE_ROOT: ${{ github.workspace }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run release:macos -- --target "$TARGET"
+        run: bash release-tooling/scripts/release-macos.sh --target "$TARGET"
+      - name: Record application and packaging revisions
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          TOOLING_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git diff --exit-code HEAD -- .
+          echo "Application source: $SOURCE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release tooling: $TOOLING_COMMIT" >> "$GITHUB_STEP_SUMMARY"
       - name: Stage platform assets
         shell: bash
         run: |

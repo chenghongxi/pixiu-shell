@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="${PIXIU_RELEASE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+ROOT="$(cd "$ROOT" && pwd)"
 cd "$ROOT"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -187,7 +188,7 @@ if [[ -e "$CANDIDATE" || -e "$RELEASE" || -e "$DMG" || -e "$UPDATER" || -e "$UPD
   exit 1
 fi
 
-APPLE_SIGNING_IDENTITY="$IDENTITY" npm run tauri -- build --locked --bundles app --target "$TARGET"
+APPLE_SIGNING_IDENTITY="$IDENTITY" npm run tauri -- build --bundles app --target "$TARGET" -- --locked
 verify_signed_app
 
 if [[ "$IDENTITY" == "-" ]]; then

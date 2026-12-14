@@ -578,16 +578,16 @@ function macosFixture(t) {
   return f;
 }
 
-function runMacos(f, args = [], env = {}) {
+function runMacos(
+  f,
+  args = [],
+  env = {},
+  script = join(f.directory, "scripts", "release-macos.sh"),
+) {
   assert.ok(bashAvailable, "Bash is required to test macOS packaging in CI");
   return spawnSync(
     bash,
-    [
-      "-c",
-      macosHarness,
-      join(f.directory, "scripts", "release-macos.sh").replaceAll("\\", "/"),
-      ...args,
-    ],
+    ["-c", macosHarness, script.replaceAll("\\", "/"), ...args],
     {
       cwd: f.directory,
       encoding: "utf8",
@@ -598,6 +598,7 @@ function runMacos(f, args = [], env = {}) {
         APPLE_SIGNING_TEAM_ID: "",
         APPLE_SIGNING_KEYCHAIN: "",
         APPLE_NOTARY_PROFILE: "",
+        PIXIU_RELEASE_ROOT: "",
         TAURI_SIGNING_PRIVATE_KEY: "fixture updater key",
         MOCK_UPDATER_SIGNATURE: fakeSignature,
         ...env,
@@ -618,6 +619,11 @@ for (const platform of ["darwin-aarch64", "darwin-x86_64"]) {
       assert.match(result.stdout, /Ad-hoc signed release; not Apple-notarized/);
       const calls = readFileSync(join(f.directory, "macos.log"), "utf8");
       assert.match(calls, /codesign:--sign - /);
+      assert.ok(
+        calls.includes(
+          `npm:run tauri -- build --bundles app --target ${target} -- --locked\n`,
+        ),
+      );
       assert.match(calls, /signer:.*--app-version 1\.0\.0 /);
       assert.ok(
         calls.includes(
@@ -653,6 +659,93 @@ for (const platform of ["darwin-aarch64", "darwin-x86_64"]) {
     },
   );
 }
+
+test(
+  "macOS packaging tools can operate on an independent tagged source checkout",
+  macosTestOptions,
+  (t) => {
+    const f = macosFixture(t);
+    const tooling = join(f.directory, "release-tooling", "scripts");
+    mkdirSync(tooling, { recursive: true });
+    const script = join(tooling, "release-macos.sh");
+    copyFileSync(join(root, "scripts", "release-macos.sh"), script);
+    const result = runMacos(
+      f,
+      ["--target", "aarch64-apple-darwin"],
+      { PIXIU_RELEASE_ROOT: f.directory.replaceAll("\\", "/") },
+      script,
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(
+      existsSync(
+        join(
+          f.directory,
+          "src-tauri",
+          "target",
+          "aarch64-apple-darwin",
+          "release",
+          "bundle",
+          "macos",
+          `${f.config.productName}.app.tar.gz.sig`,
+        ),
+      ),
+    );
+    assert.equal(existsSync(join(tooling, "..", "src-tauri")), false);
+  },
+);
+
+test("the installed Tauri CLI forwards --locked to its build runner", (t) => {
+  const f = fixture(t);
+  const runner = join(f.directory, "runner.cjs");
+  const captured = join(f.directory, "runner-args.json");
+  const frontend = join(f.directory, "dist");
+  mkdirSync(frontend);
+  writeFileSync(join(frontend, "index.html"), "<html></html>");
+  writeFileSync(
+    runner,
+    `if (require("node:path").basename(process.argv[1] ?? "") === "build") {
+  require("node:fs").writeFileSync(${JSON.stringify(captured)}, JSON.stringify(process.argv.slice(1)));
+  process.exit(42);
+}
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      join(root, "node_modules", "@tauri-apps", "cli", "tauri.js"),
+      "build",
+      "--runner",
+      process.execPath,
+      "--no-bundle",
+      "--config",
+      JSON.stringify({
+        build: {
+          beforeBuildCommand: "",
+          frontendDist: frontend,
+        },
+      }),
+      "--",
+      "--locked",
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        // Capture the runner invocation before Node tries to load Cargo's "build" subcommand.
+        NODE_OPTIONS: `--require "${runner.replaceAll("\\", "/")}"`,
+      },
+    },
+  );
+  assert.notEqual(result.status, 0);
+  assert.ok(existsSync(captured), result.stderr);
+  const args = JSON.parse(readFileSync(captured, "utf8"));
+  assert.equal(args[0].split(/[\\/]/).at(-1), "build");
+  assert.ok(args.includes("--locked"), JSON.stringify(args));
+  assert.doesNotMatch(result.stderr, /unexpected argument '--locked'/);
+});
 
 for (const [name, env, message] of [
   [

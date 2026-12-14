@@ -103,6 +103,10 @@ git push origin refs/tags/v1.0.0
 6. 集中汇总 `latest.json` 和 `SHA256SUMS`，检查完整矩阵，用应用内公钥验证四份更新签名及其绑定的版本。
 7. 上传到草稿，重新下载已上传附件，再检查一次完整性和签名。
 
+应用源码始终固定到标签提交。macOS 打包脚本单独检出自当前工作流的固定提交，
+通过 `PIXIU_RELEASE_ROOT` 指向标签源码，不覆盖标签内文件；构建摘要记录两者的提交 SHA。
+这样可修复发布工具而不移动版本标签，也不会把默认分支的应用代码混入安装包。
+
 产物都使用 `pixiu-shell_<版本>_<平台键>` 命名，避免 macOS 两种架构的更新归档互相覆盖。
 最终应有 13 个附件：7 个安装或更新产物、4 个 `.sig`、`latest.json` 和 `SHA256SUMS`。
 缺失、重复、额外文件、版本不符、SHA256 不符或签名不通过时均停止，不公开版本。
@@ -164,9 +168,11 @@ GitHub runner 构建成功不等于真实安装验收通过；发布者没有 Ma
 下面以 Windows x64 为例：
 
 ```bash
-npm run tauri -- build --locked --target x86_64-pc-windows-msvc --bundles nsis
+npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 npm run release:assets -- --platform windows-x86_64 --bundle src-tauri/target/x86_64-pc-windows-msvc/release/bundle --output release-artifacts/windows-x86_64
 ```
+
+`--locked` 属于 Cargo 参数，必须放在 Tauri 参数分隔符 `--` 之后。
 
 macOS 命令需要在 Mac 上执行；没有本机 Mac 时直接使用 GitHub 工作流。
 设置更新签名密钥后，默认使用 ad-hoc 签名，无需证书或公证凭据：
@@ -210,7 +216,7 @@ npm run release:verify -- --tag v1.0.0
 ## 失败恢复
 
 - 构建、签名、公证或校验失败：草稿保留，正式更新入口不变。修复配置后重跑失败任务或完整工作流。
-- 仅工作流运行环境需要修复、标签内源码及本地构建动作无需修改时：将工作流修复合入默认分支，从该分支手动运行 `Build release draft` 并输入原标签；仍构建和验证原标签提交，不移动标签。
+- 仅工作流运行环境或独立 macOS 打包脚本需要修复、标签内应用源码及本地构建动作无需修改时：将修复合入默认分支，从该分支手动运行 `Build release draft` 并输入原标签；应用仍构建和验证原标签提交，打包工具取自当前工作流提交，不移动标签。
 - 暂存目录出现多份旧包：换用干净构建目录，不要让脚本随意选取第一份产物。
 - 草稿有历史遗留附件：先核对并移除非本版本文件，再重新上传；公开前必须只剩约定的 13 个附件。
 - 公开发布失败：确认仍为草稿后重跑 `Publish release`，不必重新构建。
