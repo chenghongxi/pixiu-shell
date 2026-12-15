@@ -1,4 +1,5 @@
 import { ShortcutSettings } from "./ShortcutSettings";
+import { TerminalHighlightSettings } from "./TerminalHighlightSettings";
 import { LockSettings } from "./ScreenLock";
 import { effectiveShortcuts, shortcutConflict } from "@/lib/shortcuts";
 import type { LockStatus } from "@/lib/api";
@@ -373,10 +374,19 @@ export function SettingsPage({
                 </FieldGroup>
               </div>
               <div className="settings-section">
-                <h2>
-                  <Palette />
-                  终端配色
-                </h2>
+                <div className="terminal-palette-heading">
+                  <h2>
+                    <Palette />
+                    终端配色
+                  </h2>
+                  <TerminalHighlightSettings
+                    enabled={draft.terminalHighlight ?? true}
+                    onEnabledChange={(enabled) => update("terminalHighlight", enabled)}
+                    value={draft.terminalHighlightRules}
+                    onChange={(rules) => update("terminalHighlightRules", rules)}
+                    theme={schemeColors}
+                  />
+                </div>
                 <p className="terminal-capability">
                   xterm-256color · ANSI 256 色 · 支持 24 位 RGB 输出 ·
                   每种配色都跟随界面深浅自动切换

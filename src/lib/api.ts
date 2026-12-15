@@ -1,4 +1,5 @@
 import { invoke, isTauri, Channel } from "@tauri-apps/api/core";
+import type { HighlightRule } from "./terminal-highlight-rules";
 
 export type Mode = "local";
 export interface ProxyConfig {
@@ -150,6 +151,8 @@ export interface Preferences {
   sidebarHidden: boolean;
   theme: "dark" | "light" | "system";
   terminalTheme: string;
+  terminalHighlight: boolean;
+  terminalHighlightRules: HighlightRule[] | null;
   fontSize: number;
   scrollback: number;
   windowOpacity: number;
@@ -176,6 +179,8 @@ export const defaultPreferences: Preferences = {
   sidebarHidden: false,
   theme: "dark",
   terminalTheme: "pixiu-shell",
+  terminalHighlight: true,
+  terminalHighlightRules: null,
   fontSize: 13,
   scrollback: 10000,
   windowOpacity: 100,

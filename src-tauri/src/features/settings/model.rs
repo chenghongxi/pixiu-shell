@@ -37,6 +37,18 @@ pub(crate) struct UserShortcut {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HighlightRule {
+    pub id: String,
+    pub name: String,
+    pub pattern: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub color: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Preferences {
@@ -47,6 +59,8 @@ pub(crate) struct Preferences {
     pub sidebar_hidden: bool,
     pub theme: String,
     pub terminal_theme: String,
+    pub terminal_highlight: bool,
+    pub terminal_highlight_rules: Option<Vec<HighlightRule>>,
     pub font_size: u16,
     pub scrollback: u32,
     #[serde(alias = "panelOpacity")]
@@ -78,6 +92,8 @@ impl Default for Preferences {
             sidebar_hidden: false,
             theme: "dark".into(),
             terminal_theme: TERMINAL_THEME.into(),
+            terminal_highlight: true,
+            terminal_highlight_rules: None,
             font_size: 13,
             scrollback: 10000,
             window_opacity: 100,
@@ -158,6 +174,37 @@ impl Preferences {
             TERMINAL_THEMES.contains(&self.terminal_theme.as_str()),
             "终端配色无效"
         );
+        if let Some(rules) = &self.terminal_highlight_rules {
+            ensure!(rules.len() <= 64, "终端高亮规则最多 64 条");
+            let mut rule_ids = std::collections::HashSet::new();
+            for rule in rules {
+                ensure!(
+                    !rule.id.trim().is_empty()
+                        && rule.id.encode_utf16().count() <= 80
+                        && !rule.id.chars().any(char::is_control)
+                        && rule_ids.insert(&rule.id),
+                    "终端高亮规则标识无效或重复"
+                );
+                ensure!(
+                    !rule.name.trim().is_empty()
+                        && rule.name.encode_utf16().count() <= 80
+                        && !rule.name.chars().any(char::is_control),
+                    "终端高亮规则名称无效"
+                );
+                ensure!(
+                    rule.pattern.encode_utf16().count() <= 256,
+                    "终端高亮匹配内容不能超过 256 个字符"
+                );
+                ensure!(
+                    ["red", "yellow", "green", "blue", "magenta", "cyan"]
+                        .contains(&rule.color.as_str())
+                        || rule.color.strip_prefix('#').is_some_and(|hex| {
+                            hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        }),
+                    "终端高亮规则颜色无效"
+                );
+            }
+        }
         ensure!(
             (10..=24).contains(&self.font_size) && (1000..=100000).contains(&self.scrollback),
             "终端字号或历史行数超出范围"

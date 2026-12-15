@@ -52,6 +52,16 @@ mod tests {
             theme: "light".into(),
             terminal_theme: "dracula".into(),
             font_size: 16,
+            terminal_highlight: false,
+            terminal_highlight_rules: Some(vec![HighlightRule {
+                id: "custom-1".into(),
+                name: "OOM".into(),
+                pattern: "OOMKilled".into(),
+                regex: false,
+                case_sensitive: true,
+                color: "#ff1234".into(),
+                enabled: true,
+            }]),
             ai_panel_width: 620,
             ..Preferences::default()
         };
@@ -59,7 +69,12 @@ mod tests {
         let restored = load(&crate::storage::open(&path)?)?;
         assert_eq!(restored.theme, "light");
         assert_eq!(restored.font_size, 16);
+        assert!(!restored.terminal_highlight);
         assert_eq!(restored.ai_panel_width, 620);
+        let rules = restored.terminal_highlight_rules.unwrap();
+        assert_eq!(rules[0].pattern, "OOMKilled");
+        assert!(rules[0].case_sensitive);
+        assert_eq!(rules[0].color, "#ff1234");
         Ok(())
     }
     #[test]
@@ -74,6 +89,27 @@ mod tests {
         assert!(prefs.validate().is_err());
     }
     #[test]
+    fn highlight_rules_validate_bounds() -> Result<()> {
+        let mut prefs: Preferences = serde_json::from_value(serde_json::json!({
+            "terminalHighlightRules": [{
+                "id": "custom-1", "name": "OOM", "pattern": "OOMKilled",
+                "regex": false, "caseSensitive": true, "color": "#ff1234", "enabled": true
+            }]
+        }))?;
+        assert!(prefs.validate().is_ok());
+        let rule = prefs.terminal_highlight_rules.as_ref().unwrap()[0].clone();
+        prefs.terminal_highlight_rules.as_mut().unwrap()[0].pattern = "x".repeat(257);
+        assert!(prefs.validate().is_err());
+        prefs.terminal_highlight_rules = Some(vec![rule.clone()]);
+        prefs.terminal_highlight_rules.as_mut().unwrap()[0].color = "invalid".into();
+        assert!(prefs.validate().is_err());
+        prefs.terminal_highlight_rules = Some(vec![rule.clone(), rule.clone()]);
+        assert!(prefs.validate().is_err());
+        prefs.terminal_highlight_rules = Some(vec![rule; 65]);
+        assert!(prefs.validate().is_err());
+        Ok(())
+    }
+    #[test]
     fn stored_preferences_tolerate_legacy_and_unknown_keys() {
         let stored = r#"{
             "theme": "dark",
@@ -83,6 +119,7 @@ mod tests {
         let prefs: Preferences = serde_json::from_str(stored).unwrap();
         assert_eq!(prefs.window_opacity, 45);
         assert_eq!(prefs.font_size, Preferences::default().font_size);
+        assert!(prefs.terminal_highlight);
     }
     #[test]
     fn capture_preferences_validate_bounds() {

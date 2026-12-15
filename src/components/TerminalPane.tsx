@@ -76,6 +76,7 @@ import {
   type AppTheme,
 } from "@/lib/themes";
 import { shortcutMatches } from "@/lib/shortcuts";
+import { TerminalHighlighter } from "@/lib/terminal-highlight";
 
 const terminalSearchDecorations = {
   "pixiu-shell": {
@@ -230,6 +231,8 @@ export function TerminalPane({
   const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
   const searchAddon = useRef<SearchAddon | null>(null);
+  const highlighter = useRef<TerminalHighlighter | null>(null);
+  const visibleRef = useRef(visible);
   const id = useRef<string | null>(null);
   const titleUpdateRef = useRef(onTitleUpdate);
   const shellTitleRef = useRef<string | null>(null);
@@ -822,6 +825,13 @@ export function TerminalPane({
     terminal.current = instance;
     fit.current = addon;
     searchAddon.current = search;
+    highlighter.current = new TerminalHighlighter(
+      instance,
+      preferencesRef.current.terminalHighlight ?? true,
+      visibleRef.current,
+      terminalThemeRef.current,
+      preferencesRef.current.terminalHighlightRules,
+    );
     const onSearchResults = search.onDidChangeResults((result) => {
       setSearchResult({ index: result.resultIndex, count: result.resultCount });
     });
@@ -1203,6 +1213,8 @@ export function TerminalPane({
       onTerminalTitle.dispose();
       onWriteParsed.dispose();
       onCursorMove.dispose();
+      highlighter.current?.dispose();
+      highlighter.current = null;
       clearSuggestions();
       const current = id.current;
       id.current = null;
@@ -1253,6 +1265,7 @@ export function TerminalPane({
   }
 
   useLayoutEffect(() => {
+    visibleRef.current = visible;
     terminalThemeRef.current = terminalTheme;
     if (terminal.current) {
       terminal.current.options.theme = terminalTheme;
@@ -1261,6 +1274,20 @@ export function TerminalPane({
       if (visible) fit.current?.fit();
     }
   }, [terminalTheme, preferences.fontSize, preferences.scrollback, visible]);
+
+  useEffect(() => {
+    highlighter.current?.configure(
+      preferences.terminalHighlight ?? true,
+      visible,
+      terminalTheme,
+      preferences.terminalHighlightRules,
+    );
+  }, [
+    terminalTheme,
+    preferences.terminalHighlight,
+    preferences.terminalHighlightRules,
+    visible,
+  ]);
 
   useEffect(() => {
     const search = searchAddon.current;
