@@ -381,6 +381,8 @@ export function TerminalPane({
     if (
       !instance ||
       !activeRef.current ||
+      !visibleRef.current ||
+      document.hidden ||
       statusRef.current !== "connected" ||
       searchOpenRef.current ||
       commandCapture.current
@@ -487,9 +489,20 @@ export function TerminalPane({
     suggestionsRef.current = next;
     activeSuggestionRef.current = nextIndex;
     setSuggestionQuery(query);
-    setSuggestions(next);
+    setSuggestions((previous) =>
+      previous.length === next.length &&
+      previous.every((entry, index) => {
+        const keys = Object.keys(entry) as Array<keyof CommandSuggestion>;
+        return (
+          keys.length === Object.keys(next[index]).length &&
+          keys.every((key) => entry[key] === next[index][key])
+        );
+      })
+        ? previous
+        : next,
+    );
     setActiveSuggestion(nextIndex);
-    setSuggestionPosition(
+    const nextPosition: NonNullable<typeof suggestionPosition> =
       placeBelow
         ? {
             left,
@@ -502,7 +515,15 @@ export function TerminalPane({
             bottom: Math.max(6, Math.round(surfaceRect.height - cursorTop + 4)),
             maxWidth,
             placement: "above",
-          },
+          };
+    setSuggestionPosition((previous) =>
+      previous?.left === nextPosition.left &&
+      previous.top === nextPosition.top &&
+      previous.bottom === nextPosition.bottom &&
+      previous.maxWidth === nextPosition.maxWidth &&
+      previous.placement === nextPosition.placement
+        ? previous
+        : nextPosition,
     );
   }, [clearSuggestions, isWindowsShell, target.mode]);
   const syncSuggestionsRef = useRef(syncSuggestions);
@@ -845,6 +866,20 @@ export function TerminalPane({
       shellTitleRef.current = clean || null;
       titleUpdateRef.current?.(clean || null);
     });
+    let suggestionFrame: number | null = null;
+    const scheduleSuggestions = () => {
+      if (
+        suggestionFrame !== null ||
+        !activeRef.current ||
+        !visibleRef.current ||
+        document.hidden
+      )
+        return;
+      suggestionFrame = requestAnimationFrame(() => {
+        suggestionFrame = null;
+        syncSuggestionsRef.current();
+      });
+    };
     const onWriteParsed = instance.onWriteParsed(() => {
       if (commandTitleActive.current) {
         const prompt = visibleShellPrompt(instance);
@@ -859,10 +894,10 @@ export function TerminalPane({
           titleUpdateRef.current?.(title);
         }
       }
-      syncSuggestionsRef.current();
+      scheduleSuggestions();
     });
     const onCursorMove = instance.onCursorMove(() => {
-      syncSuggestionsRef.current();
+      scheduleSuggestions();
     });
     instance.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
@@ -1213,6 +1248,7 @@ export function TerminalPane({
       onTerminalTitle.dispose();
       onWriteParsed.dispose();
       onCursorMove.dispose();
+      if (suggestionFrame !== null) cancelAnimationFrame(suggestionFrame);
       highlighter.current?.dispose();
       highlighter.current = null;
       clearSuggestions();

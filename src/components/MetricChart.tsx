@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, Minimize2 } from "lucide-react";
 
@@ -69,47 +69,81 @@ export function MetricChart({
   }, [expanded]);
 
   const chartHeight = expanded ? 380 : height;
-  const pad = { top: 10, right: 10, bottom: 16, left: 34 };
-  const plotWidth = Math.max(width - pad.left - pad.right, 10);
-  const plotHeight = Math.max(chartHeight - pad.top - pad.bottom, 10);
-  const count = Math.max(...series.map((item) => item.values.length), labels.length, 0);
-  const ceiling = max ?? niceCeiling(Math.max(0.0001, ...series.flatMap((item) => item.values)));
-  const x = (index: number) =>
-    pad.left + (count <= 1 ? plotWidth / 2 : (index / (count - 1)) * plotWidth);
-  const y = (value: number) =>
-    pad.top + plotHeight - (Math.min(value, ceiling) / ceiling) * plotHeight;
-  const path = (values: number[]) => {
-    const points = values.map((value, index) => [x(index), y(value)] as const);
-    if (!points.length) return "";
-    if (points.length === 1) {
-      const [px, py] = points[0];
-      return `M ${px - 6} ${py} L ${px + 6} ${py}`;
-    }
-    let d = `M ${points[0][0]} ${points[0][1]}`;
-    for (let i = 0; i < points.length - 1; i++) {
-      const previous = points[i - 1] ?? points[i];
-      const start = points[i];
-      const end = points[i + 1];
-      const next = points[i + 2] ?? end;
-      const c1x = start[0] + (end[0] - previous[0]) / 6;
-      const c1y = start[1] + (end[1] - previous[1]) / 6;
-      const c2x = end[0] - (next[0] - start[0]) / 6;
-      const c2y = end[1] - (next[1] - start[1]) / 6;
-      d += ` C ${c1x} ${c1y} ${c2x} ${c2y} ${end[0]} ${end[1]}`;
-    }
-    return d;
-  };
-  const area = (values: number[]) => {
-    if (values.length < 2) return "";
-    const base = pad.top + plotHeight;
-    return `${path(values)} L ${x(values.length - 1)} ${base} L ${x(0)} ${base} Z`;
-  };
-  const ticks = Array.from({ length: 6 }, (_, index) => (ceiling / 5) * index);
-  const axisLabels = count
-    ? Array.from({ length: 5 }, (_, index) =>
-        Math.round((index / 4) * (count - 1)),
-      ).filter((index, position, all) => all.indexOf(index) === position)
-    : [];
+  const { pad, plotWidth, plotHeight, count, x, y, paths, ticks, axisLabels } =
+    useMemo(() => {
+      const pad = { top: 10, right: 10, bottom: 16, left: 34 };
+      const plotWidth = Math.max(width - pad.left - pad.right, 10);
+      const plotHeight = Math.max(chartHeight - pad.top - pad.bottom, 10);
+      const count = Math.max(
+        ...series.map((item) => item.values.length),
+        labels.length,
+        0,
+      );
+      const ceiling =
+        max ??
+        niceCeiling(Math.max(0.0001, ...series.flatMap((item) => item.values)));
+      const x = (index: number) =>
+        pad.left +
+        (count <= 1 ? plotWidth / 2 : (index / (count - 1)) * plotWidth);
+      const y = (value: number) =>
+        pad.top +
+        plotHeight -
+        (Math.min(value, ceiling) / ceiling) * plotHeight;
+      const path = (values: number[]) => {
+        const points = values.map(
+          (value, index) => [x(index), y(value)] as const,
+        );
+        if (!points.length) return "";
+        if (points.length === 1) {
+          const [px, py] = points[0];
+          return `M ${px - 6} ${py} L ${px + 6} ${py}`;
+        }
+        let d = `M ${points[0][0]} ${points[0][1]}`;
+        for (let i = 0; i < points.length - 1; i++) {
+          const previous = points[i - 1] ?? points[i];
+          const start = points[i];
+          const end = points[i + 1];
+          const next = points[i + 2] ?? end;
+          const c1x = start[0] + (end[0] - previous[0]) / 6;
+          const c1y = start[1] + (end[1] - previous[1]) / 6;
+          const c2x = end[0] - (next[0] - start[0]) / 6;
+          const c2y = end[1] - (next[1] - start[1]) / 6;
+          d += ` C ${c1x} ${c1y} ${c2x} ${c2y} ${end[0]} ${end[1]}`;
+        }
+        return d;
+      };
+      const paths = series.map(({ values }) => {
+        const line = path(values);
+        const base = pad.top + plotHeight;
+        return {
+          line,
+          area:
+            values.length < 2
+              ? ""
+              : `${line} L ${x(values.length - 1)} ${base} L ${x(0)} ${base} Z`,
+        };
+      });
+      const ticks = Array.from(
+        { length: 6 },
+        (_, index) => (ceiling / 5) * index,
+      );
+      const axisLabels = count
+        ? Array.from({ length: 5 }, (_, index) =>
+            Math.round((index / 4) * (count - 1)),
+          ).filter((index, position, all) => all.indexOf(index) === position)
+        : [];
+      return {
+        pad,
+        plotWidth,
+        plotHeight,
+        count,
+        x,
+        y,
+        paths,
+        ticks,
+        axisLabels,
+      };
+    }, [series, labels.length, width, chartHeight, max]);
   const hovered = hover != null && hover < count ? hover : null;
   const card = (
     <div className={expanded ? "metric-card metric-card--expanded" : "metric-card"}>
@@ -188,13 +222,13 @@ export function MetricChart({
                 <path
                   className="metric-card__area"
                   style={{ fill: `url(#${gradientId}-${position})` }}
-                  d={area(item.values)}
+                  d={paths[position].area}
                 />
                 <path
                   className="metric-card__line"
                   style={{ stroke: `var(${item.color})` }}
                   strokeDasharray={item.dashed ? "3 3" : undefined}
-                  d={path(item.values)}
+                  d={paths[position].line}
                 />
                 {hovered != null && item.values[hovered] != null ? (
                   <circle

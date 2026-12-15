@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Search, X } from "lucide-react";
 import { MetricChart } from "./MetricChart";
 import { MonitorIcon } from "./MonitorIcon";
@@ -25,6 +25,11 @@ const maxPoints = 60;
 /** Each probe sleeps one second on the host, so 10s keeps traffic modest. */
 const intervalMs = 10000;
 
+function subscribeVisibility(listener: () => void) {
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
+
 interface Sample {
   at: number;
   metrics: HostMetrics;
@@ -43,8 +48,12 @@ export function HostMonitor({
 }) {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [error, setError] = useState("");
+  const pageVisible = useSyncExternalStore(
+    subscribeVisibility,
+    () => !document.hidden,
+  );
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !pageVisible) return;
     const monitorId = crypto.randomUUID();
     let cancelled = false;
     let inFlight = false;
@@ -75,7 +84,7 @@ export function HostMonitor({
       window.clearTimeout(timer);
       if (!inFlight) void stopHostMetrics(host.id, monitorId).catch(() => undefined);
     };
-  }, [visible, host.id]);
+  }, [visible, pageVisible, host.id]);
 
   const latest = samples.at(-1)?.metrics;
   const labels = samples.map((sample) => clock(sample.at));

@@ -51,7 +51,27 @@ let snapshot = {
   error: "",
 };
 function update(patch: Partial<typeof snapshot>) {
-  snapshot = { ...snapshot, ...patch };
+  const next = { ...snapshot, ...patch };
+  if (
+    next.tasks !== snapshot.tasks &&
+    next.tasks.length === snapshot.tasks.length &&
+    next.tasks.every((task, index) => {
+      const previous = snapshot.tasks[index];
+      const keys = Object.keys(task) as Array<keyof TransferTask>;
+      return (
+        keys.length === Object.keys(previous).length &&
+        keys.every((key) => Object.is(task[key], previous[key]))
+      );
+    })
+  )
+    next.tasks = snapshot.tasks;
+  if (
+    next.tasks === snapshot.tasks &&
+    next.policy === snapshot.policy &&
+    next.error === snapshot.error
+  )
+    return;
+  snapshot = next;
   listeners.forEach((listener) => listener());
 }
 function subscribe(listener: () => void) {
@@ -66,9 +86,31 @@ export function useTransferQueue() {
 export function useTransferPolling() {
   useEffect(() => {
     if (!desktop) return;
-    void refreshTransfers();
-    const timer = window.setInterval(() => void refreshTransfers(), 1000);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    let timer: number | undefined;
+    function schedule() {
+      if (
+        stopped ||
+        (!snapshot.error &&
+          !snapshot.tasks.some((task) =>
+            ["queued", "running", "pausing", "cancelling"].includes(
+              task.status,
+            ),
+          ))
+      ) {
+        window.clearInterval(timer);
+        timer = undefined;
+        return;
+      }
+      timer ??= window.setInterval(() => void refreshTransfers(), 1000);
+    }
+    const unsubscribe = subscribe(schedule);
+    void refreshTransfers().finally(schedule);
+    return () => {
+      stopped = true;
+      unsubscribe();
+      window.clearInterval(timer);
+    };
   }, []);
 }
 
@@ -89,10 +131,26 @@ export function setTransferPolicy(policy: ConflictPolicy) {
   update({ policy });
 }
 
-let refreshing = false;
-export async function refreshTransfers() {
-  if (!desktop || refreshing) return;
-  refreshing = true;
+let refreshing: Promise<void> | null = null;
+let refreshRequested = false;
+export function refreshTransfers(): Promise<void> {
+  if (!desktop) return Promise.resolve();
+  refreshRequested = true;
+  if (!refreshing) {
+    refreshing = (async () => {
+      while (refreshRequested) {
+        refreshRequested = false;
+        await readTransfers();
+      }
+    })().finally(() => {
+      refreshing = null;
+      if (refreshRequested) return refreshTransfers();
+    });
+  }
+  return refreshing;
+}
+
+async function readTransfers() {
   try {
     const tasks = await command<TransferTask[]>("file_transfer_list");
     const previous = new Map(
@@ -136,8 +194,6 @@ export async function refreshTransfers() {
     );
   } catch (error) {
     update({ error: errorMessage(error) });
-  } finally {
-    refreshing = false;
   }
 }
 
