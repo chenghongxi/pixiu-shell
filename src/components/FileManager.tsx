@@ -157,12 +157,14 @@ export function FileManager({
   username,
   onClose,
   embedded = false,
+  hidden = false,
 }: {
   target: Target;
   name: string;
   username?: string;
   onClose?: () => void;
   embedded?: boolean;
+  hidden?: boolean;
 }) {
   const local = target.mode === "local";
   const [path, setPath] = useState("");
@@ -597,6 +599,7 @@ export function FileManager({
   return (
     <aside
       ref={panelRef}
+      hidden={hidden}
       className={embedded ? "file-panel file-panel--embedded" : "file-panel"}
     >
       {embedded ? null : (

@@ -11,6 +11,12 @@ pub(crate) fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     }
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         hosts::local_hosts,
+        databases::mysql_connections,
+        databases::mysql_connection_save,
+        databases::mysql_connection_delete,
+        databases::mysql_connection_test,
+        databases::mysql_inspect,
+        databases::mysql_execute,
         hosts::save_host,
         hosts::duplicate_host,
         hosts::delete_host,

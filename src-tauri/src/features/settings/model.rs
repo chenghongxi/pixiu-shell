@@ -57,6 +57,7 @@ pub(crate) struct Preferences {
     pub download_command: String,
     pub ai_panel_width: u16,
     pub sidebar_hidden: bool,
+    pub sidebar_width: u16,
     pub theme: String,
     pub terminal_theme: String,
     pub terminal_highlight: bool,
@@ -90,6 +91,7 @@ impl Default for Preferences {
             download_command: "cl-d".into(),
             ai_panel_width: 400,
             sidebar_hidden: false,
+            sidebar_width: 214,
             theme: "dark".into(),
             terminal_theme: TERMINAL_THEME.into(),
             terminal_highlight: true,
@@ -165,6 +167,10 @@ impl Preferences {
         ensure!(
             (280..=1000).contains(&self.ai_panel_width),
             "AI 面板宽度应在 280–1000 像素之间"
+        );
+        ensure!(
+            (188..=520).contains(&self.sidebar_width),
+            "侧栏宽度应在 188–520 像素之间"
         );
         ensure!(
             ["dark", "light", "system"].contains(&self.theme.as_str()),

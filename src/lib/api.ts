@@ -149,6 +149,7 @@ export interface Preferences {
   /** 右侧停靠区（主机监控 / 主机 AI / 文件管理）的统一面板宽度。 */
   aiPanelWidth: number;
   sidebarHidden: boolean;
+  sidebarWidth: number;
   theme: "dark" | "light" | "system";
   terminalTheme: string;
   terminalHighlight: boolean;
@@ -177,6 +178,7 @@ export const defaultPreferences: Preferences = {
   downloadCommand: "cl-d",
   aiPanelWidth: 400,
   sidebarHidden: false,
+  sidebarWidth: 214,
   theme: "dark",
   terminalTheme: "pixiu-shell",
   terminalHighlight: true,

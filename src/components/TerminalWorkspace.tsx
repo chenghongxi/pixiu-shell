@@ -347,6 +347,7 @@ export function TerminalWorkspace<T extends { id: string }>({
     <div
       ref={root}
       className="session-content terminal-workspace-layout"
+      hidden={!visible}
       data-terminal-dragging={!!drag}
     >
       <div

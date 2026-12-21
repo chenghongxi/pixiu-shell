@@ -21,6 +21,30 @@ fn identity_entry(id: Uuid) -> Result<keyring::Entry> {
     .context("无法访问 SSH 密钥口令凭据库")
 }
 
+fn mysql_entry(id: Uuid) -> Result<keyring::Entry> {
+    keyring::Entry::new("pixiu-shell.mysql", &id.to_string())
+        .context("无法访问 MySQL 系统凭据库")
+}
+
+pub(crate) fn read_mysql_password(id: Uuid) -> Result<Option<Zeroizing<String>>> {
+    match mysql_entry(id)?.get_password() {
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error).context("无法读取 MySQL 密码"),
+    }
+}
+
+pub(crate) fn set_mysql_password(id: Uuid, password: Option<&str>) -> Result<()> {
+    let entry = mysql_entry(id)?;
+    match password {
+        Some(password) => entry.set_password(password).context("保存 MySQL 密码失败"),
+        None => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error).context("删除 MySQL 密码失败"),
+        },
+    }
+}
+
 pub(crate) fn identity_passphrase_configured(id: Uuid) -> Result<bool> {
     match identity_entry(id)?.get_password() {
         Ok(value) => Ok(!value.is_empty()),

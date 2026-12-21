@@ -1,6 +1,7 @@
 mod ai;
 mod ai_history;
 mod capture;
+mod databases;
 mod dialogs;
 mod files;
 mod history;

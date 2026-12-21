@@ -1,6 +1,7 @@
 use crate::features::{
     ai::{AiService, history::AiHistoryService},
     capture::CaptureService,
+    databases::DatabaseService,
     files::FilesService,
     history::HistoryService,
     hosts::HostService,
@@ -21,6 +22,7 @@ pub(crate) struct AppState {
     pub(crate) files: FilesService,
     pub(crate) monitor: MonitorService,
     pub(crate) capture: CaptureService,
+    pub(crate) databases: DatabaseService,
     pub(crate) identities: IdentityService,
     pub(crate) settings: SettingsService,
     pub(crate) ai: AiService,
@@ -44,6 +46,7 @@ impl AppState {
             files: FilesService::new(database.clone(), known_hosts.clone()),
             monitor: MonitorService::new(database.clone(), known_hosts.clone()),
             capture: CaptureService::new(database.clone(), known_hosts.clone()),
+            databases: DatabaseService::new(database.clone()),
             identities: IdentityService::new(database.clone()),
             settings: SettingsService::new(database.clone()),
             ai: AiService::new(database.clone(), sessions),

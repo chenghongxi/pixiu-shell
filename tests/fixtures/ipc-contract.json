@@ -1,4 +1,29 @@
 {
+  "mysql_connections": [],
+  "mysql_connection_save": [
+    "connection",
+    "password",
+    "clear_password"
+  ],
+  "mysql_connection_delete": [
+    "id"
+  ],
+  "mysql_connection_test": [
+    "connection",
+    "password",
+    "clear_password"
+  ],
+  "mysql_inspect": [
+    "id",
+    "request"
+  ],
+  "mysql_execute": [
+    "id",
+    "database",
+    "sql",
+    "confirmed",
+    "options"
+  ],
   "ai_cancel": [
     "request_id"
   ],

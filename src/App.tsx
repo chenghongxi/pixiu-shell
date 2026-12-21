@@ -22,6 +22,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -43,6 +44,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings,
   Sun,
   Tag,
   TerminalSquare,
@@ -80,8 +82,13 @@ import { ObjectStorageFolderIcon } from "@/components/ObjectStorageFolderIcon";
 import { AssistantIcon, MonitorIcon } from "@/components/MonitorIcon";
 import { HostEditor } from "@/components/HostEditor";
 import { SettingsPage } from "@/components/SettingsPage";
+import { SidebarResizeHandle } from "@/components/SidebarResizeHandle";
 import { DatabasesPage } from "@/components/DatabasesPage";
+import { DatabaseTree } from "@/components/databases/DatabaseTree";
+import { useDatabaseConnections } from "@/lib/use-database-connections";
 import { HostTree } from "@/components/HostTree";
+import { GroupPath } from "@/components/GroupPath";
+import { ResourceListNotice } from "@/components/ResourceListNotice";
 import {
   APP_NAV_ACTIONS,
   APP_NAV_PLACES,
@@ -170,25 +177,6 @@ interface Session {
 function sessionTitle(session: Session) {
   return session.label || session.host.name;
 }
-function GroupPath({ path }: { path: string }) {
-  const segments = path.split("/").filter(Boolean);
-  if (!segments.length)
-    return <span className="workspace-group-path__empty">未分组</span>;
-  return (
-    <span className="workspace-group-path" title={path}>
-      {segments.map((segment, index) => (
-        <span
-          key={`${segment}-${index}`}
-          className="workspace-group-path__segment"
-          data-current={index === segments.length - 1 || undefined}
-        >
-          {index ? <ChevronRight aria-hidden="true" /> : null}
-          <span>{segment}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
 function uniqueLocalHostCopyName(
   name: string,
   hosts: LocalHost[],
@@ -223,6 +211,7 @@ export default function App() {
   );
   const [ready, setReady] = useState(!desktop);
   const [view, setView] = useState<AppView>("workspace");
+  const databases = useDatabaseConnections(ready && !lockStatus.locked);
   const [settingsTab, setSettingsTab] = useState("appearance");
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
@@ -1041,6 +1030,10 @@ export default function App() {
   const hosts = localHosts.map(fromLocal);
   const selected = hosts.find((host) => host.id === selectedId);
   const activeSession = sessions.find((session) => session.id === active);
+  const hostAiActive =
+    view === "workspace" &&
+    !!activeSession &&
+    activeSession.target.mode !== "shell";
   const filesUnavailable =
     !activeSession || activeSession.target.mode === "shell";
   const hostProfileOpen =
@@ -1151,12 +1144,13 @@ export default function App() {
       ...(tree?.querySelectorAll<HTMLElement>(".host-row") ?? []),
     ].find((element) => element.dataset.hostId === id);
     if (!tree || !row) return;
-    const bounds = tree.getBoundingClientRect();
+    const scroll = tree.closest<HTMLElement>(".app-nav__places") ?? tree;
+    const bounds = scroll.getBoundingClientRect();
     const rowBounds = row.getBoundingClientRect();
     if (rowBounds.top < bounds.top)
-      tree.scrollTop += rowBounds.top - bounds.top;
+      scroll.scrollTop += rowBounds.top - bounds.top;
     else if (rowBounds.bottom > bounds.bottom)
-      tree.scrollTop += rowBounds.bottom - bounds.bottom;
+      scroll.scrollTop += rowBounds.bottom - bounds.bottom;
   }, [
     revealRevision,
     expandedGroups,
@@ -1188,6 +1182,14 @@ export default function App() {
       selectHostGroup(null);
       return;
     }
+    if (item.id === "databases") {
+      if (!preferences.sidebarHidden) {
+        databases.setTreeOpen((current) => view !== "databases" || !current);
+      }
+      if (view === "databases") databases.showList();
+      setView("databases");
+      return;
+    }
     if (item.view) setView(item.view);
   }
   function renderNavItem(item: AppNavItem) {
@@ -1201,21 +1203,29 @@ export default function App() {
         className="app-nav__item"
         aria-label={item.label}
         title={
-          item.id === "hosts" &&
+          (item.id === "hosts" || item.id === "databases") &&
           !preferences.sidebarHidden &&
-          view === "workspace"
-            ? hostTreeOpen
-              ? "收起主机树"
-              : "展开主机树"
+          active
+            ? (item.id === "hosts" ? hostTreeOpen : databases.treeOpen)
+              ? `收起${item.label}树`
+              : `展开${item.label}树`
             : item.label
         }
         aria-current={item.kind === "page" && active ? "page" : undefined}
         aria-expanded={
           item.id === "hosts"
             ? hostTreeOpen && !preferences.sidebarHidden
-            : undefined
+            : item.id === "databases"
+              ? databases.treeOpen && !preferences.sidebarHidden
+              : undefined
         }
-        aria-controls={item.id === "hosts" ? "sidebar-host-tree" : undefined}
+        aria-controls={
+          item.id === "hosts"
+            ? "sidebar-host-tree"
+            : item.id === "databases"
+              ? "sidebar-database-tree"
+              : undefined
+        }
         data-active={active}
         onClick={() => selectNav(item)}
         onContextMenu={
@@ -1240,7 +1250,12 @@ export default function App() {
     <>
       <div
         inert={lockStatus.locked}
-        style={lockStatus.locked ? { visibility: "hidden" } : undefined}
+        style={
+          {
+            "--sidebar-width": `${preferences.sidebarWidth ?? 214}px`,
+            visibility: lockStatus.locked ? "hidden" : undefined,
+          } as CSSProperties
+        }
         className={cn(
           "app-shell",
           desktop && /Mac/.test(navigator.platform) && "native-macos",
@@ -1290,10 +1305,19 @@ export default function App() {
                 </svg>
               </button>
             </div>
+            <button
+              type="button"
+              className="window-brand"
+              title="PiXiu SHELL"
+              aria-label="PiXiu SHELL"
+              onClick={() => setView("workspace")}
+            >
+              <span className="window-brand__name">PiXiu SHELL</span>
+            </button>
           </div>
           <div className="window-drag-space" />
           <div className="window-actions">
-            {view === "workspace" ? (
+            {view === "workspace" && activeSession ? (
               <>
                 <Button
                   size="icon-sm"
@@ -1337,16 +1361,6 @@ export default function App() {
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      aria-label="主机 AI"
-                      title="主机 AI 助手"
-                      data-active={aiOpen}
-                      onClick={() => setAiOpen((value) => !value)}
-                    >
-                      <AssistantIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
                       aria-label="主机监控"
                       title={
                         activeSession ? "主机监控" : "主机监控，请连接主机"
@@ -1377,6 +1391,16 @@ export default function App() {
             <Button
               size="icon-sm"
               variant="ghost"
+              aria-label={hostAiActive ? "主机 AI" : "AI 助手"}
+              title={hostAiActive ? "主机 AI 助手" : "AI 助手"}
+              data-active={aiOpen}
+              onClick={() => setAiOpen((value) => !value)}
+            >
+              <AssistantIcon className="size-3.5" />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
               aria-label="切换主题"
               title={resolvedTheme === "dark" ? "切换亮色模式" : "切换深色模式"}
               onClick={(event) => {
@@ -1396,35 +1420,19 @@ export default function App() {
             >
               {resolvedTheme === "dark" ? <Sun /> : <Moon />}
             </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="设置"
+              title="设置"
+              data-active={view === "settings"}
+              onClick={() => settings()}
+            >
+              <Settings />
+            </Button>
           </div>
         </header>
         <aside className="sidebar app-nav" aria-label="主导航">
-          <button
-            type="button"
-            className="app-nav__brand"
-            title="Pixiu Shell"
-            aria-label="Pixiu Shell"
-            onClick={() => setView("workspace")}
-          >
-            <span className="app-nav__mark" aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none">
-                <path
-                  d="M7 8l12 8-12 8"
-                  stroke="currentColor"
-                  strokeWidth="5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M17.2 24h10"
-                  stroke="currentColor"
-                  strokeWidth="5.4"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-            <span className="app-nav__brand-name">Pixiu</span>
-          </button>
           <nav className="app-nav__list app-nav__places" aria-label="功能模块">
             <div className="app-nav__host-section">
               {APP_NAV_PLACES.filter((item) => item.id === "hosts").map(
@@ -1491,13 +1499,32 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-            {APP_NAV_PLACES.filter((item) => item.id !== "hosts").map(
-              renderNavItem,
-            )}
+            {APP_NAV_PLACES.filter(
+              (item) => item.id !== "hosts" && item.id !== "databases",
+            ).map(renderNavItem)}
+            <div className="app-nav__host-section">
+              {APP_NAV_PLACES.filter((item) => item.id === "databases").map(
+                renderNavItem,
+              )}
+              <div
+                id="sidebar-database-tree"
+                className="host-tree app-nav__host-tree"
+                role="region"
+                aria-label="数据库树"
+                hidden={preferences.sidebarHidden || !databases.treeOpen}
+              >
+                <DatabaseTree
+                  state={databases}
+                  onNavigate={() => setView("databases")}
+                />
+              </div>
+            </div>
           </nav>
           <div className="app-nav__spacer" />
           <nav className="app-nav__list" aria-label="快捷操作">
-            {APP_NAV_ACTIONS.map(renderNavItem)}
+            {APP_NAV_ACTIONS.filter((item) => item.id !== "settings").map(
+              renderNavItem,
+            )}
             <Button
               type="button"
               variant="ghost"
@@ -1521,6 +1548,17 @@ export default function App() {
             </Button>
           </nav>
         </aside>
+        {!preferences.sidebarHidden && (
+          <SidebarResizeHandle
+            width={preferences.sidebarWidth ?? 214}
+            onResize={(sidebarWidth) =>
+              patchPreferences({ sidebarWidth }).catch((error) => {
+                toast.error(errorMessage(error));
+                throw error;
+              })
+            }
+          />
+        )}
         {hostTreeMenu ? (
           <div
             ref={hostTreeMenuRef}
@@ -1652,23 +1690,33 @@ export default function App() {
               </Alert>
             </div>
           ) : null}
-          <div className="settings-container" hidden={view !== "settings"}>
-            <SettingsPage
-              lockStatus={lockStatus}
-              onLockStatus={setLockStatus}
-              onLock={() => void lockWorkspace()}
-              preferences={preferences}
-              onSave={savePreferences}
-              tab={settingsTab}
-              onTab={setSettingsTab}
-              onContinueAi={continueAiConversation}
-            />
-          </div>
-          <div className="module-page" hidden={view !== "databases"}>
-            <DatabasesPage />
-          </div>
-          <div className="terminal-workspace" hidden={view !== "workspace"}>
+          <div className="terminal-workspace">
             <div className="session-layout">
+              <div
+                className="settings-container session-content"
+                hidden={view !== "settings"}
+              >
+                <SettingsPage
+                  lockStatus={lockStatus}
+                  onLockStatus={setLockStatus}
+                  onLock={() => void lockWorkspace()}
+                  preferences={preferences}
+                  onSave={savePreferences}
+                  tab={settingsTab}
+                  onTab={setSettingsTab}
+                  onContinueAi={continueAiConversation}
+                />
+              </div>
+              <div className="session-content" hidden={view !== "databases"}>
+                <section className="connection-page" aria-label="数据库管理">
+                  <DatabasesPage
+                    state={databases}
+                    enabled={
+                      view === "databases" && ready && !lockStatus.locked
+                    }
+                  />
+                </section>
+              </div>
               <TerminalWorkspace
                 sessions={sessions}
                 layout={terminalLayout}
@@ -1737,32 +1785,12 @@ export default function App() {
               >
                 <section className="connection-page">
                   {!selected && workspaceHostNotice ? (
-                    <div className="workspace-host-tools">
-                      <div className="host-notice">
-                        <svg
-                          className="host-notice__icon"
-                          viewBox="0 0 1024 1024"
-                          aria-hidden="true"
-                        >
-                          <path
-                            fill="currentColor"
-                            d="M512 64a448 448 0 1 1 0 896.064A448 448 0 0 1 512 64m67.2 275.072c33.28 0 60.288-23.104 60.288-57.344s-27.072-57.344-60.288-57.344c-33.28 0-60.16 23.104-60.16 57.344s26.88 57.344 60.16 57.344M590.912 699.2c0-6.848 2.368-24.64 1.024-34.752l-52.608 60.544c-10.88 11.456-24.512 19.392-30.912 17.28a12.99 12.99 0 0 1-8.256-14.72l87.68-276.992c7.168-35.136-12.544-67.2-54.336-71.296-44.096 0-108.992 44.736-148.48 101.504 0 6.784-1.28 23.68.064 33.792l52.544-60.608c10.88-11.328 23.552-19.328 29.952-17.152a12.8 12.8 0 0 1 7.808 16.128L388.48 728.576c-10.048 32.256 8.96 63.872 55.04 71.04 67.84 0 107.904-43.648 147.456-100.416z"
-                          />
-                        </svg>
-                        <span>
-                          管理主机，支持新增、编辑、删除、批量导入节点。节点可用于远程
-                          SSH 连接。
-                        </span>
-                        <button
-                          type="button"
-                          className="host-notice__close"
-                          aria-label="关闭提示"
-                          onClick={() => setWorkspaceHostNotice(false)}
-                        >
-                          <X />
-                        </button>
-                      </div>
-                    </div>
+                    <ResourceListNotice
+                      onClose={() => setWorkspaceHostNotice(false)}
+                    >
+                      管理主机，支持新增、编辑、删除、批量导入节点。节点可用于远程
+                      SSH 连接。
+                    </ResourceListNotice>
                   ) : null}
                   {selected ? (
                     <>
@@ -2249,7 +2277,7 @@ export default function App() {
                   !aiOpen &&
                   !monitorPanelOpen &&
                   !capturePanelOpen &&
-                  !(fileTarget && !hostProfileOpen)
+                  !(fileTarget && view === "workspace" && !hostProfileOpen)
                 }
               >
                 <div className="ai-panels" hidden={!aiOpen}>
@@ -2266,7 +2294,7 @@ export default function App() {
                         aiResume?.destination === "chat" ? aiResume.item : null
                       }
                       historyScope=""
-                      visible={aiOpen && !activeSession && view === "workspace"}
+                      visible={aiOpen && !hostAiActive}
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}
                     />
@@ -2330,6 +2358,7 @@ export default function App() {
                     target={fileTarget.target}
                     name={fileTarget.name}
                     username={fileTarget.username}
+                    hidden={view !== "workspace"}
                     onClose={() => setFileTarget(null)}
                   />
                 ) : null}

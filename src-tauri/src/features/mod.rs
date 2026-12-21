@@ -1,5 +1,6 @@
 pub(crate) mod ai;
 pub(crate) mod capture;
+pub(crate) mod databases;
 pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod hosts;
