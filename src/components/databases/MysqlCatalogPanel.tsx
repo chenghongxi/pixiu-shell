@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronsUpDown,
   ChevronDown,
+  ChevronRight,
   FileCode2,
   LoaderCircle,
   RefreshCw,
@@ -255,24 +256,38 @@ export function MysqlCatalogPanel({
       className="mysql-catalog-panel"
     >
       <header className="mysql-object-heading">
-        <div className="mysql-object-heading__path">
-          <span title={connection.name}>{connection.name}</span>
-          {!isConnection && (
-            <>
-              <span>/</span>
-              <strong title={database}>{database}</strong>
-            </>
-          )}
+        <div className="mysql-object-heading__context">
+          <nav className="mysql-object-heading__path" aria-label="数据库路径">
+            {isConnection ? (
+              <strong title={connection.name}>{connection.name}</strong>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  title={`返回连接概览：${connection.name}`}
+                  onClick={() => onOpen({ kind: "connection", database: "" })}
+                >
+                  {connection.name}
+                </button>
+                <ChevronRight aria-hidden="true" />
+                <strong title={database} aria-current="page">
+                  {database}
+                </strong>
+              </>
+            )}
+          </nav>
+          <span className="mysql-object-heading__count">
+            {isConnection
+              ? "数据库"
+              : (databaseObjectCategories.find((item) => item.kind === category)
+                  ?.label ?? "对象")}
+            <span>
+              {filtered.length}
+              {data?.truncated ? "+" : ""}
+            </span>
+          </span>
         </div>
-        <span className="mysql-object-heading__count">
-          {isConnection
-            ? "数据库"
-            : (databaseObjectCategories.find((item) => item.kind === category)
-                ?.label ?? "对象")}{" "}
-          · {filtered.length}
-          {data?.truncated ? "+" : ""}
-        </span>
-        <Button variant="ghost" size="sm" onClick={() => query()}>
+        <Button variant="outline" size="sm" onClick={() => query()}>
           <FileCode2 />
           SQL 控制台
         </Button>

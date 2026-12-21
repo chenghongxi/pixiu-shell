@@ -4,8 +4,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDown,
   ArrowUp,
@@ -36,6 +38,7 @@ import {
 } from "@/lib/mysql-data";
 import {
   mysqlFilterLabels,
+  mysqlColumnFilterSql,
   mysqlGridPredicate,
   mysqlGridExport,
   mysqlGridCompare,
@@ -69,6 +72,7 @@ import {
 import { DatabaseListPagination } from "./DatabaseListPagination";
 import { MysqlTableInspector } from "./MysqlTableInspector";
 import { MysqlColumnSettings } from "./MysqlListSettings";
+import { MysqlColumnFilterDialog } from "./MysqlColumnFilterDialog";
 
 export interface MysqlExecutionOptions {
   timeoutSeconds?: number;
@@ -79,6 +83,107 @@ export type MysqlRunSql = (
   options?: MysqlExecutionOptions,
 ) => Promise<MysqlResult[] | null>;
 
+function MysqlGridResizeHandle({
+  label,
+  orientation,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  orientation: "horizontal" | "vertical";
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  const vertical = orientation === "vertical";
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
+  const resize = (next: number) =>
+    onChange(Math.max(min, Math.min(max, Math.round(next))));
+  return (
+    <div
+      className={vertical ? "mysql-column-drag" : "mysql-row-drag"}
+      role="separator"
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation={orientation}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      onKeyDown={(event) => {
+        const decrease = vertical ? "ArrowLeft" : "ArrowUp";
+        const increase = vertical ? "ArrowRight" : "ArrowDown";
+        if (event.key === decrease || event.key === increase) {
+          event.preventDefault();
+          resize(value + (event.key === decrease ? -10 : 10));
+        }
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        stop.current?.();
+        const pointer = event.pointerId;
+        const start = vertical ? event.clientX : event.clientY;
+        const move = (event: PointerEvent) => {
+          if (event.pointerId !== pointer) return;
+          event.preventDefault();
+          resize(value + (vertical ? event.clientX : event.clientY) - start);
+        };
+        const finish = (event: PointerEvent) => {
+          if (event.pointerId === pointer) stop.current?.();
+        };
+        const cancel = () => stop.current?.();
+        stop.current = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", finish);
+          window.removeEventListener("pointercancel", finish);
+          window.removeEventListener("blur", cancel);
+          stop.current = null;
+        };
+        window.addEventListener("pointermove", move, { passive: false });
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+        window.addEventListener("blur", cancel);
+      }}
+    />
+  );
+}
+
+export function MysqlRowStatusSelect({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Select value={value} onValueChange={onChange} disabled={disabled}>
+      <SelectTrigger className="mysql-row-status" aria-label="行状态">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper">
+        {[
+          ["all", "全部行"],
+          ["changed", "变更项"],
+          ["updated", "更新项"],
+          ["new", "新增项"],
+          ["deleted", "删除项"],
+        ].map(([value, label]) => (
+          <SelectItem key={value} value={value}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 export function MysqlDataGrid({
   result,
   target,
@@ -86,11 +191,15 @@ export function MysqlDataGrid({
   disabled = false,
   leading,
   showStatus = true,
+  rowStatus,
+  toolbarContainer,
+  changesContainer,
   onRefresh,
   onApply,
   onDirty,
   onSort,
   onFilter,
+  onLoadFilterValues,
   offset = 0,
   consoleMode = false,
   layoutKey,
@@ -102,11 +211,15 @@ export function MysqlDataGrid({
   disabled?: boolean;
   leading?: ReactNode;
   showStatus?: boolean;
+  rowStatus?: string;
+  toolbarContainer?: HTMLElement | null;
+  changesContainer?: HTMLElement | null;
   onRefresh: () => void;
   onApply: MysqlRunSql;
   onDirty?: (dirty: boolean) => void;
   onSort?: (name: string, direction: "ASC" | "DESC") => void;
   onFilter?: (expression: string) => void;
+  onLoadFilterValues?: (column: string) => Promise<string[]>;
   offset?: number;
   consoleMode?: boolean;
   layoutKey?: string;
@@ -129,7 +242,8 @@ export function MysqlDataGrid({
     [selection, result],
   );
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const [status, setStatus] = useState("all");
+  const [localStatus, setStatus] = useState("all");
+  const status = rowStatus ?? localStatus;
   const [keyword, setKeyword] = useState("");
   const [hidden, setHidden] = useState<string[]>([]);
   const [order, setOrder] = useState<string[]>([]);
@@ -147,14 +261,12 @@ export function MysqlDataGrid({
       return {};
     }
   });
+  const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
   const [pageState, setPage] = useState({ key: "", page: 1 });
   const [pageSize, setPageSize] = useState(50);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [filters, setFilters] = useState<MysqlGridFilter[]>([]);
-  const [filterDialog, setFilterDialog] = useState<MysqlGridFilter | null>(
-    null,
-  );
-  const [filterError, setFilterError] = useState("");
+  const [filterColumn, setFilterColumn] = useState<string | null>(null);
   const [exportDialog, setExportDialog] = useState<{
     format: string;
     scope: string;
@@ -736,6 +848,198 @@ export function MysqlDataGrid({
       ))}
     </>
   );
+  const toolbar = (
+    <div className="mysql-data-toolbar">
+      {leading}
+      {showStatus && rowStatus === undefined && (
+        <MysqlRowStatusSelect value={status} onChange={setStatus} />
+      )}
+      {!showStatus && (searchExpanded || !consoleMode) && (
+        <Input
+          ref={searchInput}
+          className="mysql-result-search"
+          aria-label="筛选当前结果"
+          placeholder="搜索结果 / 列名"
+          value={keyword}
+          onChange={(event) => {
+            setKeyword(event.target.value);
+            resetSelection();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setKeyword("");
+              setSearchExpanded(false);
+              resetSelection();
+            }
+          }}
+        />
+      )}
+      {consoleMode && !searchExpanded && result.columns.length > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setSearchExpanded(true);
+            requestAnimationFrame(() => searchInput.current?.focus());
+          }}
+        >
+          搜索
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className={`mysql-list-tool${consoleMode ? " mysql-query-refresh" : ""}`}
+        title="刷新结果"
+        aria-label="刷新结果"
+        disabled={busy}
+        onClick={onRefresh}
+      >
+        <RefreshCw className={busy ? "animate-spin" : ""} />
+        <span className="mysql-grid-action-label">刷新</span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="mysql-list-tool"
+        title={target ? "新增行" : "当前结果不可新增行"}
+        aria-label="新增行"
+        disabled={busy || !target || uncertain}
+        onClick={() => add()}
+      >
+        <Plus />
+        <span className="mysql-grid-action-label">新增行</span>
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="mysql-list-tool"
+            title="更多操作"
+            aria-label="更多操作"
+          >
+            <Ellipsis />
+            <span className="mysql-grid-action-label">
+              {consoleMode ? "更多" : "行操作"}
+            </span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {consoleMode && (
+            <>
+              <DropdownMenuItem
+                disabled={!target || busy || uncertain}
+                onSelect={() => setPaste("")}
+              >
+                粘贴为新增行
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!target || !selectedIds.length || busy || uncertain}
+                onSelect={() => {
+                  select(selectedIds);
+                  setClone(true);
+                }}
+              >
+                克隆所选行为新行
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!canEdit || !selectedIds.length || busy || uncertain}
+                onSelect={() => {
+                  const column = columns.find((name) => writable(name, 0));
+                  if (column) {
+                    select(selectedIds);
+                    setBulk({ column, value: "", null: false });
+                  }
+                }}
+              >
+                批量修改所选
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!target || !connectionId}
+                onSelect={() => setTableInfo(true)}
+              >
+                表信息
+              </DropdownMenuItem>
+            </>
+          )}
+          {!consoleMode && (
+            <>
+              <DropdownMenuItem
+                onSelect={() => select(rows.map((row) => row.id))}
+              >
+                全选行
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected.length}
+                onSelect={() => select([])}
+              >
+                清除选择
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected.length}
+                onSelect={() => void copy(mysqlCsv(exported))}
+              >
+                复制选中行
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected.length || !canEdit || busy || uncertain}
+                onSelect={() => remove(selected)}
+              >
+                删除选中行
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected.length || !canEdit || busy || uncertain}
+                onSelect={() => {
+                  const column = columns.find((name) => writable(name, 0));
+                  if (column) setBulk({ column, value: "", null: false });
+                }}
+              >
+                批量编辑
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!selected.length || busy || uncertain}
+                onSelect={() => remove(selected, true)}
+              >
+                还原选中行
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="mysql-list-tool"
+            title="导出数据"
+            aria-label="导出数据"
+          >
+            <Download />
+            <span className="mysql-grid-action-label">导出</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">{exportMenu}</DropdownMenuContent>
+      </DropdownMenu>
+      <MysqlColumnSettings
+        columns={columnNames.map((name) => ({ id: name, label: name }))}
+        hidden={new Set(hidden)}
+        keepOne
+        onHidden={(name, hide) => {
+          if (consoleMode) resetSelection();
+          setHidden((items) =>
+            hide ? [...items, name] : items.filter((item) => item !== name),
+          );
+        }}
+        onMove={moveColumn}
+      >
+        <span className="mysql-grid-action-label">
+          {consoleMode ? "列设置" : "列"}
+        </span>
+      </MysqlColumnSettings>
+    </div>
+  );
   return (
     <div
       className={`mysql-data-view${consoleMode ? " mysql-query-grid" : ""}`}
@@ -753,221 +1057,16 @@ export function MysqlDataGrid({
         copySelection("tsv");
       }}
     >
-      <div className="mysql-data-toolbar">
-        {leading}
-        {showStatus && (
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger className="mysql-row-status" aria-label="行状态">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper">
-              {[
-                ["all", "全部行"],
-                ["changed", "变更项"],
-                ["updated", "更新项"],
-                ["new", "新增项"],
-                ["deleted", "删除项"],
-              ].map(([value, label]) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-        {!showStatus && (searchExpanded || !consoleMode) && (
-          <Input
-            ref={searchInput}
-            className="mysql-result-search"
-            aria-label="筛选当前结果"
-            placeholder="搜索结果 / 列名"
-            value={keyword}
-            onChange={(event) => {
-              setKeyword(event.target.value);
-              resetSelection();
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setKeyword("");
-                setSearchExpanded(false);
-                resetSelection();
-              }
-            }}
-          />
-        )}
-        {consoleMode && !searchExpanded && result.columns.length > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSearchExpanded(true);
-              requestAnimationFrame(() => searchInput.current?.focus());
-            }}
-          >
-            搜索
-          </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className={`mysql-list-tool${consoleMode ? " mysql-query-refresh" : ""}`}
-          title="刷新结果"
-          aria-label="刷新结果"
-          disabled={busy}
-          onClick={onRefresh}
-        >
-          <RefreshCw className={busy ? "animate-spin" : ""} />
-          <span className="mysql-grid-action-label">刷新</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="mysql-list-tool"
-          title={target ? "新增行" : "当前结果不可新增行"}
-          aria-label="新增行"
-          disabled={busy || !target || uncertain}
-          onClick={() => add()}
-        >
-          <Plus />
-          <span className="mysql-grid-action-label">新增行</span>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="mysql-list-tool"
-              title="更多操作"
-              aria-label="更多操作"
-            >
-              <Ellipsis />
-              <span className="mysql-grid-action-label">
-                {consoleMode ? "更多" : "行操作"}
-              </span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {consoleMode && (
-              <>
-                <DropdownMenuItem
-                  disabled={!target || busy || uncertain}
-                  onSelect={() => setPaste("")}
-                >
-                  粘贴为新增行
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!target || !selectedIds.length || busy || uncertain}
-                  onSelect={() => {
-                    select(selectedIds);
-                    setClone(true);
-                  }}
-                >
-                  克隆所选行为新行
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={
-                    !canEdit || !selectedIds.length || busy || uncertain
-                  }
-                  onSelect={() => {
-                    const column = columns.find((name) => writable(name, 0));
-                    if (column) {
-                      select(selectedIds);
-                      setBulk({ column, value: "", null: false });
-                    }
-                  }}
-                >
-                  批量修改所选
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!target || !connectionId}
-                  onSelect={() => setTableInfo(true)}
-                >
-                  表信息
-                </DropdownMenuItem>
-              </>
-            )}
-            {!consoleMode && (
-              <>
-                <DropdownMenuItem
-                  onSelect={() => select(rows.map((row) => row.id))}
-                >
-                  全选行
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!selected.length}
-                  onSelect={() => select([])}
-                >
-                  清除选择
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!selected.length}
-                  onSelect={() => void copy(mysqlCsv(exported))}
-                >
-                  复制选中行
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!selected.length || !canEdit || busy || uncertain}
-                  onSelect={() => remove(selected)}
-                >
-                  删除选中行
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!selected.length || !canEdit || busy || uncertain}
-                  onSelect={() => {
-                    const column = columns.find((name) => writable(name, 0));
-                    if (column) setBulk({ column, value: "", null: false });
-                  }}
-                >
-                  批量编辑
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!selected.length || busy || uncertain}
-                  onSelect={() => remove(selected, true)}
-                >
-                  还原选中行
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="mysql-list-tool"
-              title="导出数据"
-              aria-label="导出数据"
-            >
-              <Download />
-              <span className="mysql-grid-action-label">导出</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">{exportMenu}</DropdownMenuContent>
-        </DropdownMenu>
-        <MysqlColumnSettings
-          columns={columnNames.map((name) => ({ id: name, label: name }))}
-          hidden={new Set(hidden)}
-          keepOne
-          onHidden={(name, hide) => {
-            if (consoleMode) resetSelection();
-            setHidden((items) =>
-              hide ? [...items, name] : items.filter((item) => item !== name),
-            );
-          }}
-          onMove={moveColumn}
-        >
-          <span className="mysql-grid-action-label">
-            {consoleMode ? "列设置" : "列"}
-          </span>
-        </MysqlColumnSettings>
-      </div>
-      {!consoleMode && changesToolbar}
+      {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
+      {!consoleMode &&
+        (changesContainer
+          ? createPortal(changesToolbar, changesContainer)
+          : changesToolbar)}
       {consoleMode && filters.length > 0 && (
         <div className="mysql-query-filters" aria-label="筛选条件">
-          {filters.map((filter) => (
+          {filters.map((filter, index) => (
             <Button
-              key={filter.column}
+              key={`${filter.column}:${index}`}
               variant="outline"
               size="sm"
               title="移除筛选条件"
@@ -976,7 +1075,8 @@ export function MysqlDataGrid({
                 resetSelection();
               }}
             >
-              {filter.column} {mysqlFilterLabels[filter.op]} {filter.value}
+              {filter.column} {mysqlFilterLabels[filter.op]}{" "}
+              {filter.values?.join(", ") ?? filter.value}
               <X />
             </Button>
           ))}
@@ -1035,7 +1135,6 @@ export function MysqlDataGrid({
                 <th
                   key={name}
                   onContextMenu={(event) => {
-                    if (!consoleMode) return;
                     event.preventDefault();
                     event.currentTarget
                       .querySelector<HTMLButtonElement>(
@@ -1100,24 +1199,22 @@ export function MysqlDataGrid({
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent>
-                        {consoleMode && (
+                        {(consoleMode || onFilter) && (
                           <>
                             <DropdownMenuItem
+                              disabled={
+                                busy || /binary|blob|bit/i.test(type(name))
+                              }
                               onSelect={() => {
-                                setFilterDialog(
-                                  filters.find(
-                                    (item) => item.column === name,
-                                  ) ?? {
-                                    column: name,
-                                    op: "equals",
-                                    value: "",
-                                  },
-                                );
-                                setFilterError("");
+                                setFilterColumn(name);
                               }}
                             >
-                              筛选列
+                              筛选
                             </DropdownMenuItem>
+                          </>
+                        )}
+                        {consoleMode && (
+                          <>
                             <DropdownMenuItem
                               disabled={
                                 !filters.some((item) => item.column === name)
@@ -1209,68 +1306,14 @@ export function MysqlDataGrid({
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
-                  <input
-                    className="mysql-column-resizer"
-                    type="range"
-                    min={90}
-                    max={640}
+                  <MysqlGridResizeHandle
+                    label={`调整 ${name} 列宽`}
+                    orientation="vertical"
                     value={widths[name] ?? mysqlColumnWidth(name, type(name))}
-                    aria-label={`列宽 ${name}`}
-                    onChange={(event) =>
-                      setWidth(name, Number(event.target.value))
-                    }
+                    min={90}
+                    max={1600}
+                    onChange={(width) => setWidth(name, width)}
                   />
-                  {consoleMode && (
-                    <div
-                      className="mysql-column-drag"
-                      role="separator"
-                      tabIndex={0}
-                      aria-label={`调整 ${name} 列宽`}
-                      aria-orientation="vertical"
-                      aria-valuemin={90}
-                      aria-valuemax={1600}
-                      aria-valuenow={
-                        widths[name] ?? mysqlColumnWidth(name, type(name))
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === "ArrowLeft" ||
-                          event.key === "ArrowRight"
-                        ) {
-                          event.preventDefault();
-                          setWidth(
-                            name,
-                            (widths[name] ??
-                              mysqlColumnWidth(name, type(name))) +
-                              (event.key === "ArrowLeft" ? -10 : 10),
-                          );
-                        }
-                      }}
-                      onPointerDown={(event) => {
-                        event.preventDefault();
-                        const element = event.currentTarget;
-                        element.dataset.startX = String(event.clientX);
-                        element.dataset.startWidth = String(
-                          widths[name] ?? mysqlColumnWidth(name, type(name)),
-                        );
-                        element.setPointerCapture(event.pointerId);
-                      }}
-                      onPointerMove={(event) => {
-                        if (
-                          !event.currentTarget.hasPointerCapture(
-                            event.pointerId,
-                          )
-                        )
-                          return;
-                        setWidth(
-                          name,
-                          Number(event.currentTarget.dataset.startWidth) +
-                            event.clientX -
-                            Number(event.currentTarget.dataset.startX),
-                        );
-                      }}
-                    />
-                  )}
                 </th>
               ))}
             </tr>
@@ -1279,6 +1322,11 @@ export function MysqlDataGrid({
             {visibleRows.map((row, position) => (
               <tr
                 key={row.id}
+                style={
+                  {
+                    "--mysql-row-height": `${rowHeights[row.id] ?? 34}px`,
+                  } as CSSProperties
+                }
                 data-selected={selectedSet.has(row.id)}
                 data-change={
                   row.change?.deleted
@@ -1363,6 +1411,16 @@ export function MysqlDataGrid({
                         ? (page - 1) * pageSize + position + 1
                         : row.row + offset + 1}
                   </button>
+                  <MysqlGridResizeHandle
+                    label={`调整第 ${position + 1} 行高`}
+                    orientation="horizontal"
+                    value={rowHeights[row.id] ?? 34}
+                    min={34}
+                    max={320}
+                    onChange={(height) =>
+                      setRowHeights((items) => ({ ...items, [row.id]: height }))
+                    }
+                  />
                 </td>
                 {columns.map((name, columnPosition) => {
                   const value = row.values[columnIndex(name)];
@@ -1937,134 +1995,37 @@ export function MysqlDataGrid({
           )}
         </footer>
       )}
-      <Dialog
-        open={!!filterDialog}
-        onOpenChange={(open) => {
-          if (!open) setFilterDialog(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>列筛选 · {filterDialog?.column}</DialogTitle>
-            <DialogDescription className="sr-only">
-              筛选当前返回的完整结果
-            </DialogDescription>
-          </DialogHeader>
-          {filterDialog && (
-            <>
-              <Select
-                value={filterDialog.op}
-                onValueChange={(op) => {
-                  setFilterDialog({
-                    ...filterDialog,
-                    op: op as MysqlGridFilter["op"],
-                  });
-                  setFilterError("");
-                }}
-              >
-                <SelectTrigger aria-label="筛选条件">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper">
-                  {Object.entries(mysqlFilterLabels).map(([value, label]) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {!["isNull", "isNotNull"].includes(filterDialog.op) && (
-                <Textarea
-                  aria-label="筛选值"
-                  value={filterDialog.value}
-                  onChange={(event) =>
-                    setFilterDialog({
-                      ...filterDialog,
-                      value: event.target.value,
-                    })
-                  }
-                />
-              )}
-              {filterDialog.op === "in" && (
-                <div className="max-h-48 overflow-auto">
-                  {[
-                    ...new Set(
-                      result.rows.map(
-                        (row) =>
-                          row[columnIndex(filterDialog.column)] ?? "NULL",
-                      ),
-                    ),
-                  ].map((value) => (
-                    <label
-                      key={value}
-                      className="flex items-center gap-2 py-1 text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={filterDialog.value.split("\n").includes(value)}
-                        onChange={(event) => {
-                          const values = filterDialog.value
-                            ? filterDialog.value.split("\n")
-                            : [];
-                          setFilterDialog({
-                            ...filterDialog,
-                            value: (event.target.checked
-                              ? [...values, value]
-                              : values.filter((item) => item !== value)
-                            ).join("\n"),
-                          });
-                        }}
-                      />
-                      {value}
-                    </label>
-                  ))}
-                </div>
-              )}
-              {filterError && (
-                <p role="alert" className="text-xs text-destructive">
-                  {filterError}
-                </p>
-              )}
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setFilters((items) =>
-                      items.filter(
-                        (item) => item.column !== filterDialog.column,
-                      ),
-                    );
-                    setFilterDialog(null);
-                    resetSelection();
-                  }}
-                >
-                  清除
-                </Button>
-                <Button
-                  onClick={() => {
-                    try {
-                      mysqlGridPredicate(filterDialog);
-                    } catch (error) {
-                      setFilterError(errorMessage(error));
-                      return;
-                    }
-                    setFilters((items) => [
-                      ...items.filter(
-                        (item) => item.column !== filterDialog.column,
-                      ),
-                      filterDialog,
-                    ]);
-                    setFilterDialog(null);
-                    resetSelection();
-                  }}
-                >
-                  应用
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      {filterColumn !== null && (
+        <MysqlColumnFilterDialog
+          key={filterColumn}
+          column={filterColumn}
+          initial={filters.filter((item) => item.column === filterColumn)}
+          values={result.rows
+            .map((row) => row[columnIndex(filterColumn)])
+            .filter((value): value is string => value !== null)}
+          loadValues={
+            onLoadFilterValues
+              ? () => onLoadFilterValues(filterColumn)
+              : undefined
+          }
+          onApply={(conditions) => {
+            if (consoleMode) {
+              setFilters((items) => [
+                ...items.filter((item) => item.column !== filterColumn),
+                ...conditions,
+              ]);
+              resetSelection();
+            } else onFilter?.(mysqlColumnFilterSql(conditions));
+          }}
+          onClear={() => {
+            setFilters((items) =>
+              items.filter((item) => item.column !== filterColumn),
+            );
+            resetSelection();
+          }}
+          onClose={() => setFilterColumn(null)}
+        />
+      )}
       <Dialog
         open={!!exportDialog}
         onOpenChange={(open) => {

@@ -148,6 +148,7 @@ export function AiAssistant({
   onSelectModel,
   resume,
   historyScope,
+  scope = "host",
 }: {
   host?: Host;
   target?: Target;
@@ -158,7 +159,9 @@ export function AiAssistant({
   onSelectModel: (gatewayId: string, model: string) => Promise<void>;
   resume?: AiConversation | null;
   historyScope: string;
+  scope?: "host" | "database";
 }) {
+  const assistantTitle = scope === "database" ? "数据库 AI" : "主机 AI";
   const [mode, setMode] = useState<AiAction>(host ? "custom" : "chat");
   const [contextScope, setContextScope] = useState<ContextScope>("selection");
   const chatId = useRef<string>(crypto.randomUUID());
@@ -680,12 +683,12 @@ export function AiAssistant({
       ref={panelRef}
       className="ai-panel"
       hidden={!visible}
-      aria-label={`主机 AI · ${host?.name ?? "Chat"}`}
+      aria-label={`${assistantTitle} · ${host?.name ?? "Chat"}`}
     >
       <header>
         <div>
           <AssistantIcon />
-          <strong>主机 AI</strong>
+          <strong>{assistantTitle}</strong>
           <span>{host?.name ?? "Chat"}</span>
         </div>
         <div className="ai-panel__actions">
@@ -747,12 +750,16 @@ export function AiAssistant({
                         </EmptyMedia>
                         <EmptyTitle>
                           {mode === "chat"
-                            ? "独立问答"
+                            ? scope === "database"
+                              ? "数据库问答"
+                              : "独立问答"
                             : "结合当前主机分析"}
                         </EmptyTitle>
                         <EmptyDescription>
                           {mode === "chat"
-                            ? "直接提问，无需连接 SSH，也不会读取终端内容。"
+                            ? scope === "database"
+                              ? "讨论 SQL、表结构与查询优化，不会自动读取或执行数据库内容。"
+                              : "直接提问，无需连接 SSH，也不会读取终端内容。"
                             : "结合终端内容提问，或使用自动排查采集主机证据。"}
                         </EmptyDescription>
                       </EmptyHeader>
@@ -961,9 +968,11 @@ export function AiAssistant({
           />
           <Textarea
             ref={promptInput}
-            aria-label="向主机 AI 提问"
+            aria-label={`向${assistantTitle}提问`}
             style={{ height: composerHeight }}
-            placeholder="描述问题或输入命令目标…"
+            placeholder={scope === "database"
+              ? "描述数据库问题或输入 SQL…"
+              : "描述问题或输入命令目标…"}
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             maxLength={4000}

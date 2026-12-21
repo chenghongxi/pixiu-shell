@@ -1391,8 +1391,20 @@ export default function App() {
             <Button
               size="icon-sm"
               variant="ghost"
-              aria-label={hostAiActive ? "主机 AI" : "AI 助手"}
-              title={hostAiActive ? "主机 AI 助手" : "AI 助手"}
+              aria-label={
+                view === "databases"
+                  ? "数据库 AI"
+                  : hostAiActive
+                    ? "主机 AI"
+                    : "AI 助手"
+              }
+              title={
+                view === "databases"
+                  ? "数据库 AI 助手"
+                  : hostAiActive
+                    ? "主机 AI 助手"
+                    : "AI 助手"
+              }
               data-active={aiOpen}
               onClick={() => setAiOpen((value) => !value)}
             >
@@ -2283,7 +2295,7 @@ export default function App() {
                 <div className="ai-panels" hidden={!aiOpen}>
                   <Suspense
                     fallback={
-                      <div className="table-empty">正在加载主机 AI…</div>
+                      <div className="table-empty">正在加载 AI…</div>
                     }
                   >
                     <AiAssistant
@@ -2294,6 +2306,7 @@ export default function App() {
                         aiResume?.destination === "chat" ? aiResume.item : null
                       }
                       historyScope=""
+                      scope={view === "databases" ? "database" : "host"}
                       visible={aiOpen && !hostAiActive}
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}

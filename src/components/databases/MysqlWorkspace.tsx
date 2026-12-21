@@ -530,12 +530,12 @@ export function MysqlWorkspace({
         const databases = state
           .databaseRows(connection.id)
           .flatMap(([name]) => (name ? [name] : []));
-        const tables =
-          state.catalog.entries[
-            catalogKey(connection.id, tab.target.database)
-          ]?.data?.rows.flatMap(([name, kind]) =>
-            name && (kind === "BASE TABLE" || kind === "VIEW") ? [name] : [],
-          ) ?? [];
+        const objects =
+          state.catalog.entries[catalogKey(connection.id, tab.target.database)]
+            ?.data?.rows ?? [];
+        const tables = objects.flatMap(([name, kind]) =>
+          name && (kind === "BASE TABLE" || kind === "VIEW") ? [name] : [],
+        );
         return (
           <div
             key={tab.id}
@@ -556,14 +556,22 @@ export function MysqlWorkspace({
             ) : tab.target.kind === "table" || tab.target.kind === "view" ? (
               <MysqlTableBrowser
                 connectionId={connection.id}
+                connectionName={connection.name}
                 database={tab.target.database}
                 table={tab.target.name!}
+                tables={objects.flatMap(([name, kind]) =>
+                  name &&
+                  kind === (tab.target.kind === "view" ? "VIEW" : "BASE TABLE")
+                    ? [name]
+                    : [],
+                )}
                 view={tab.view}
                 viewRevision={tab.viewRevision}
                 enabled={visible}
                 readOnly={tab.target.kind === "view"}
                 onApply={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
+                onOpen={(target) => open(connection, target)}
               />
             ) : tab.target.kind === "query" ? (
               <MysqlConsole

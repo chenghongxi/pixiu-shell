@@ -16,7 +16,27 @@ export type MysqlGridFilter = {
   column: string;
   op: keyof typeof mysqlFilterLabels;
   value: string;
+  values?: string[];
 };
+export function mysqlColumnFilterSql(filters: MysqlGridFilter[]) {
+  return filters
+    .map(({ column, op, value, values }) => {
+      const name = quoteMysqlIdentifier(column);
+      if (op === "isNull") return `${name} IS NULL`;
+      if (op === "isNotNull") return `${name} IS NOT NULL`;
+      if (op === "in")
+        return `${name} IN (${(values ?? value.split(/\r?\n/)).map((item) => mysqlValueSql(item)).join(", ")})`;
+      if (op === "like" || op === "notLike") {
+        const pattern = `%${value.replace(/[=%_]/g, "=$&")}%`;
+        return `${name} ${op === "like" ? "LIKE" : "NOT LIKE"} ${mysqlValueSql(pattern)} ESCAPE '='`;
+      }
+      const operator =
+        op === "equals" ? "=" : op === "notEquals" ? "<>" : "REGEXP";
+      return `${name} ${operator} ${mysqlValueSql(value)}`;
+    })
+    .map((condition) => `(${condition})`)
+    .join(" AND ");
+}
 export function mysqlGridCompare(
   left: string | null,
   right: string | null,
@@ -104,7 +124,7 @@ export function mysqlGridPredicate(filter: MysqlGridFilter) {
     filter.op === "regex"
       ? RE2JS.compile(filter.value, RE2JS.CASE_INSENSITIVE)
       : null;
-  const values = new Set(filter.value.split(/\r?\n/));
+  const values = new Set(filter.values ?? filter.value.split(/\r?\n/));
   const needle = filter.value.toLowerCase();
   return (value: string | null) => {
     const text = value ?? "NULL";
