@@ -8325,10 +8325,15 @@ body,
   border: 1px solid var(--input-border);
   background: var(--input);
 }
-[data-slot="input"]:not(:focus-visible),
-[data-slot="textarea"]:not(:focus-visible),
+[data-slot="input"],
+[data-slot="textarea"],
 [data-slot="select-trigger"]:not(:focus-visible) {
   box-shadow: none;
+}
+[data-slot="input"]:focus-visible,
+[data-slot="textarea"]:focus-visible {
+  border-color: var(--muted-foreground);
+  outline: none;
 }
 [data-slot="button"][data-variant="outline"] {
   border: 0;
@@ -8366,8 +8371,7 @@ body,
   background: transparent;
 }
 .host-search-input:focus-within {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline: none;
 }
 .host-search-dialog kbd {
   background: var(--surface);
@@ -8663,11 +8667,7 @@ body .host-search-dialog > .host-search-results {
 }
 .ai-input-shell:focus-within,
 .batch-command-input:focus-within {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-.ai-input-shell:focus-within {
-  outline-color: color-mix(in srgb, var(--ring) 34%, transparent);
+  outline: none;
 }
 .data-table-wrap,
 .connection-detail {
@@ -10012,8 +10012,7 @@ body .host-search-dialog > .host-search-results {
   font-size: 12px;
 }
 .file-form-dialog [data-slot="input"]:focus-visible {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 1px var(--primary);
+  border-color: var(--muted-foreground);
 }
 .file-form-row {
   display: flex;
@@ -10355,11 +10354,15 @@ body .host-search-dialog > .host-search-results {
 .capture-config__fields [data-slot="input"]:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--foreground) 24%, transparent);
 }
-.capture-select-trigger[data-slot="select-trigger"]:focus-visible,
-.capture-config__fields [data-slot="input"]:focus-visible {
+.capture-select-trigger[data-slot="select-trigger"]:focus-visible {
   border-color: var(--ring);
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+.capture-config__fields [data-slot="input"]:focus-visible {
+  border-color: var(--muted-foreground);
+  outline: none;
+  box-shadow: none;
 }
 .capture-iface-refresh[data-slot="button"] {
   width: 30px;
@@ -11651,27 +11654,68 @@ body .host-search-dialog > .host-search-results {
   font-weight: 500;
 }
 .mysql-object-heading__path > .mysql-object-heading__select {
+  justify-content: flex-start;
+  width: auto;
   flex-shrink: 1;
   height: 28px;
-  gap: 6px;
-  padding: 0 4px;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  box-shadow: none;
   color: var(--foreground);
   font-size: 13px;
   font-weight: 500;
 }
-.mysql-object-heading__path > .mysql-object-heading__select:hover {
-  background: var(--hover);
-  color: var(--foreground);
+.mysql-object-heading__path > .mysql-object-heading__select:hover,
+.mysql-object-heading__path
+  > .mysql-object-heading__select[aria-expanded="true"] {
+  background: transparent;
+  color: var(--primary);
 }
-.mysql-object-heading__select > [data-slot="select-value"] {
+.mysql-object-heading__select > span {
   display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .mysql-object-heading__select > svg {
+  width: 15px;
+  height: 15px;
   color: var(--foreground);
   opacity: 1;
+}
+.mysql-table-select-content {
+  width: min(280px, calc(100vw - 32px));
+  max-height: min(360px, var(--radix-popover-content-available-height));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.mysql-table-select-content .searchable-choice-list {
+  max-height: min(
+    280px,
+    calc(var(--radix-popover-content-available-height) - 62px)
+  );
+  padding-bottom: 0;
+}
+.mysql-table-select-content .searchable-choice-search input {
+  height: 30px;
+  font-size: 12px;
+}
+.mysql-table-select-content .searchable-choice-list button {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.mysql-table-select-content .searchable-choice-list button:hover,
+.mysql-table-select-content
+  .searchable-choice-list
+  button[aria-selected="true"] {
+  color: var(--primary);
+}
+.mysql-table-select-content .searchable-choice-list p {
+  font-size: 12px;
 }
 .mysql-object-heading__count {
   display: flex;
@@ -11693,7 +11737,7 @@ body .host-search-dialog > .host-search-results {
 .mysql-object-heading__actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   max-width: 100%;
 }
 .mysql-object-heading__actions > div {
@@ -11701,14 +11745,11 @@ body .host-search-dialog > .host-search-results {
 }
 .mysql-list .mysql-object-heading__properties[data-slot="button"] {
   flex-shrink: 0;
-  height: 32px;
-  padding-inline: 9px;
   color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 400;
 }
 .mysql-object-heading__actions .mysql-data-toolbar {
   margin: 0;
+  gap: 2px;
 }
 .mysql-object-layout {
   position: relative;
@@ -11722,10 +11763,11 @@ body .host-search-dialog > .host-search-results {
 .mysql-query-conditions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex-shrink: 0;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--border);
 }
 .mysql-query-conditions [data-slot="input"] {
@@ -11740,8 +11782,20 @@ body .host-search-dialog > .host-search-results {
 .mysql-list .mysql-query-conditions .mysql-list-tool {
   width: auto;
   flex: none;
-  padding-inline: 10px;
-  gap: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+.mysql-list .mysql-query-conditions .mysql-list-tool:hover,
+.mysql-list .mysql-query-conditions .mysql-list-tool[data-state="open"] {
+  background: transparent;
+  color: var(--primary);
+}
+.mysql-query-commands,
+.mysql-query-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
 }
 .mysql-table-main .mysql-data-toolbar {
   margin: 0;
@@ -11761,6 +11815,25 @@ body .host-search-dialog > .host-search-results {
 }
 .mysql-data-toolbar .mysql-grid-action-label {
   font-size: 12px;
+}
+.mysql-list .mysql-object-heading__actions .mysql-list-tool,
+.mysql-list .mysql-object-heading__properties[data-slot="button"],
+.mysql-list .mysql-query-conditions .mysql-list-tool {
+  height: 28px;
+  gap: 4px;
+  padding-inline: 5px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+}
+.mysql-object-heading__actions .mysql-grid-action-label,
+.mysql-query-commands .mysql-grid-action-label {
+  font-size: inherit;
+}
+.mysql-object-heading__actions .mysql-list-tool > svg,
+.mysql-query-commands .mysql-list-tool > svg {
+  width: 12px;
+  height: 12px;
 }
 .mysql-table-main .mysql-data-footer {
   padding: 8px 12px;
@@ -11924,7 +11997,7 @@ body .host-search-dialog > .host-search-results {
 }
 .mysql-condition {
   display: flex;
-  flex: 1 1 220px;
+  flex: 1 1 200px;
   align-items: center;
   gap: 8px;
   min-width: 160px;
@@ -11965,7 +12038,7 @@ body .host-search-dialog > .host-search-results {
   text-align: left;
 }
 .mysql-condition--order {
-  flex: 0.55 1 190px;
+  flex: 0.65 1 180px;
 }
 .mysql-result-search[data-slot="input"] {
   margin-left: auto;
@@ -12017,6 +12090,12 @@ body .host-search-dialog > .host-search-results {
 }
 .mysql-data-grid tr:hover td {
   background: var(--hover);
+}
+.mysql-data-grid[data-mysql-resizing] tr:hover:not([data-selected="true"]) td,
+.mysql-data-grid:has(tr[data-mysql-resizing])
+  tr:hover:not([data-selected="true"])
+  td {
+  background: var(--card);
 }
 .mysql-data-grid tr[data-selected="true"] td {
   background: var(--active);
@@ -12117,6 +12196,28 @@ body .host-search-dialog > .host-search-results {
   z-index: 60;
   max-height: min(600px, var(--radix-context-menu-content-available-height));
   overflow: auto;
+}
+.mysql-column-menu .dropdown-menu-item,
+.mysql-grid-filter-menu .dropdown-menu-item {
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 8px;
+}
+.mysql-column-menu .dropdown-menu-item > svg,
+.mysql-grid-filter-menu .dropdown-menu-item > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.mysql-grid-filter-menu {
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: min(320px, var(--radix-dropdown-menu-content-available-height));
+  overflow: auto;
+}
+.mysql-grid-filter-menu .dropdown-menu-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mysql-data-footer,
 .mysql-data-timing,
@@ -12415,6 +12516,19 @@ body .host-search-dialog > .host-search-results {
 .mysql-column-drag:focus {
   background: var(--active);
 }
+.mysql-grid-resize-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  touch-action: none;
+  user-select: none;
+}
+.mysql-data-grid[data-column-edge] tbody,
+.mysql-data-grid[data-column-edge] .mysql-data-cell,
+.mysql-data-grid[data-mysql-resizing="column"],
+.mysql-data-grid[data-mysql-resizing="column"] .mysql-data-cell {
+  cursor: col-resize;
+}
 .mysql-row-drag {
   position: absolute;
   right: 0;
@@ -12689,12 +12803,6 @@ body .host-search-dialog > .host-search-results {
   font-size: 12px;
 }
 @media (max-width: 1100px) {
-  .mysql-condition {
-    flex-basis: calc(100% - 104px);
-  }
-  .mysql-condition--order {
-    flex-basis: 180px;
-  }
   .mysql-console-toolbar .mysql-console-db {
     width: 200px;
   }

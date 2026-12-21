@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -13,10 +14,18 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
+  ClipboardCopy,
+  Copy,
   Download,
   Ellipsis,
+  Funnel,
+  FunnelX,
+  Info,
+  ListFilter,
   Plus,
   RefreshCw,
+  Trash2,
+  EyeOff,
   X,
 } from "lucide-react";
 import { ContextMenu } from "radix-ui";
@@ -83,24 +92,122 @@ export type MysqlRunSql = (
   options?: MysqlExecutionOptions,
 ) => Promise<MysqlResult[] | null>;
 
-function MysqlGridResizeHandle({
-  label,
-  orientation,
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  label: string;
-  orientation: "horizontal" | "vertical";
+interface MysqlGridResizeOptions {
+  element: HTMLElement;
+  handle?: HTMLElement;
+  vertical: boolean;
   value: number;
   min: number;
   max: number;
+  property: string;
   onChange: (value: number) => void;
+}
+
+function useMysqlGridResize() {
+  const stop = useRef<((commit: boolean) => void) | null>(null);
+  useEffect(() => () => stop.current?.(false), []);
+  function startResize(
+    event: ReactPointerEvent<HTMLElement>,
+    {
+      element,
+      handle,
+      vertical,
+      value,
+      min,
+      max,
+      property,
+      onChange,
+    }: MysqlGridResizeOptions,
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stop.current?.(true);
+    const pointer = event.pointerId;
+    const start = vertical ? event.clientX : event.clientY;
+    const previous = element.style.getPropertyValue(property);
+    const previousCursor = document.body.style.cursor;
+    const previousSelect = document.body.style.userSelect;
+    let next = value;
+    let painted = value;
+    let frame = 0;
+    document.body.style.cursor = vertical ? "col-resize" : "row-resize";
+    document.body.style.userSelect = "none";
+    element.dataset.mysqlResizing = vertical ? "column" : "row";
+    const shield = document.createElement("div");
+    shield.className = "mysql-grid-resize-shield";
+    shield.style.cursor = vertical ? "col-resize" : "row-resize";
+    shield.setAttribute("aria-hidden", "true");
+    document.body.append(shield);
+    // Preview dimensions without rerendering every cell on pointer movement.
+    const preview = () => {
+      frame = 0;
+      if (next === painted) return;
+      element.style.setProperty(property, `${next}px`);
+      handle?.setAttribute("aria-valuenow", String(next));
+      painted = next;
+    };
+    const update = (event: PointerEvent) => {
+      next = Math.max(
+        min,
+        Math.min(
+          max,
+          Math.round(
+            value + (vertical ? event.clientX : event.clientY) - start,
+          ),
+        ),
+      );
+    };
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== pointer) return;
+      event.preventDefault();
+      update(event);
+      if (!frame) frame = requestAnimationFrame(preview);
+    };
+    const finish = (event: PointerEvent) => {
+      if (event.pointerId !== pointer) return;
+      if (event.type === "pointerup") update(event);
+      stop.current?.(true);
+    };
+    const cancel = () => stop.current?.(true);
+    stop.current = (commit) => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", cancel);
+      shield.remove();
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousSelect;
+      delete element.dataset.mysqlResizing;
+      delete element.dataset.columnEdge;
+      stop.current = null;
+      if (commit) {
+        preview();
+        if (next !== value) onChange(next);
+      } else {
+        element.style.setProperty(property, previous);
+      }
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", cancel);
+  }
+  return { startResize, resizing: stop };
+}
+
+function MysqlGridResizeHandle({
+  label,
+  orientation,
+  ...options
+}: Omit<MysqlGridResizeOptions, "element" | "handle" | "vertical"> & {
+  label: string;
+  orientation: "horizontal" | "vertical";
 }) {
+  const { startResize } = useMysqlGridResize();
+  const { value, min, max, onChange } = options;
   const vertical = orientation === "vertical";
-  const stop = useRef<(() => void) | null>(null);
-  useEffect(() => () => stop.current?.(), []);
   const resize = (next: number) =>
     onChange(Math.max(min, Math.min(max, Math.round(next))));
   return (
@@ -122,32 +229,10 @@ function MysqlGridResizeHandle({
         }
       }}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        event.stopPropagation();
-        stop.current?.();
-        const pointer = event.pointerId;
-        const start = vertical ? event.clientX : event.clientY;
-        const move = (event: PointerEvent) => {
-          if (event.pointerId !== pointer) return;
-          event.preventDefault();
-          resize(value + (vertical ? event.clientX : event.clientY) - start);
-        };
-        const finish = (event: PointerEvent) => {
-          if (event.pointerId === pointer) stop.current?.();
-        };
-        const cancel = () => stop.current?.();
-        stop.current = () => {
-          window.removeEventListener("pointermove", move);
-          window.removeEventListener("pointerup", finish);
-          window.removeEventListener("pointercancel", finish);
-          window.removeEventListener("blur", cancel);
-          stop.current = null;
-        };
-        window.addEventListener("pointermove", move, { passive: false });
-        window.addEventListener("pointerup", finish);
-        window.addEventListener("pointercancel", finish);
-        window.addEventListener("blur", cancel);
+        const handle = event.currentTarget;
+        const element = handle.closest(vertical ? "table" : "tr");
+        if (!element) return;
+        startResize(event, { ...options, element, handle, vertical });
       }}
     />
   );
@@ -193,6 +278,7 @@ export function MysqlDataGrid({
   showStatus = true,
   rowStatus,
   toolbarContainer,
+  queryActionsContainer,
   changesContainer,
   onRefresh,
   onApply,
@@ -213,6 +299,7 @@ export function MysqlDataGrid({
   showStatus?: boolean;
   rowStatus?: string;
   toolbarContainer?: HTMLElement | null;
+  queryActionsContainer?: HTMLElement | null;
   changesContainer?: HTMLElement | null;
   onRefresh: () => void;
   onApply: MysqlRunSql;
@@ -284,6 +371,7 @@ export function MysqlDataGrid({
   const dragging = useRef(false);
   const rowDragging = useRef(false);
   const rowAnchor = useRef(0);
+  const { startResize: resizeColumn, resizing } = useMysqlGridResize();
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const stop = () => {
@@ -543,6 +631,23 @@ export function MysqlDataGrid({
         /* Resizing remains usable when storage is unavailable. */
       }
     }
+  }
+  function bodyColumnEdge(event: { target: EventTarget; clientX: number }) {
+    const target = event.target;
+    if (
+      !(target instanceof HTMLElement) ||
+      target.closest(
+        "input, textarea, button, [role=separator], [role=combobox]",
+      )
+    )
+      return -1;
+    const cell = target.closest("td");
+    if (!cell || cell.cellIndex === 0) return -1;
+    const bounds = cell.getBoundingClientRect();
+    if (Math.abs(event.clientX - bounds.right) <= 4) return cell.cellIndex - 1;
+    if (Math.abs(event.clientX - bounds.left) <= 4 && cell.cellIndex > 1)
+      return cell.cellIndex - 2;
+    return -1;
   }
   function change(update: (items: MysqlRowChange[]) => MysqlRowChange[]) {
     setDraft((previous) => ({
@@ -848,6 +953,63 @@ export function MysqlDataGrid({
       ))}
     </>
   );
+  const queryActions = (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className={`mysql-list-tool${consoleMode ? " mysql-query-refresh" : ""}`}
+        title="刷新结果"
+        aria-label="刷新结果"
+        disabled={busy}
+        onClick={onRefresh}
+      >
+        <RefreshCw className={busy ? "animate-spin" : ""} />
+        <span className="mysql-grid-action-label">刷新</span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="mysql-list-tool"
+        title={target ? "新增行" : "当前结果不可新增行"}
+        aria-label="新增行"
+        disabled={busy || !target || uncertain}
+        onClick={() => add()}
+      >
+        <Plus />
+        <span className="mysql-grid-action-label">新增行</span>
+      </Button>
+      {!consoleMode && onFilter && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mysql-list-tool"
+              title="按字段筛选"
+              aria-label="按字段筛选"
+              disabled={busy}
+            >
+              <Funnel />
+              筛选
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="mysql-grid-filter-menu">
+            {columnNames.map((name) => (
+              <DropdownMenuItem
+                key={name}
+                disabled={/binary|blob|bit/i.test(type(name))}
+                onSelect={() => setFilterColumn(name)}
+              >
+                <Funnel />
+                <span>{name}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </>
+  );
   const toolbar = (
     <div className="mysql-data-toolbar">
       {leading}
@@ -886,30 +1048,7 @@ export function MysqlDataGrid({
           搜索
         </Button>
       )}
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className={`mysql-list-tool${consoleMode ? " mysql-query-refresh" : ""}`}
-        title="刷新结果"
-        aria-label="刷新结果"
-        disabled={busy}
-        onClick={onRefresh}
-      >
-        <RefreshCw className={busy ? "animate-spin" : ""} />
-        <span className="mysql-grid-action-label">刷新</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="mysql-list-tool"
-        title={target ? "新增行" : "当前结果不可新增行"}
-        aria-label="新增行"
-        disabled={busy || !target || uncertain}
-        onClick={() => add()}
-      >
-        <Plus />
-        <span className="mysql-grid-action-label">新增行</span>
-      </Button>
+      {!queryActionsContainer && queryActions}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -1058,6 +1197,8 @@ export function MysqlDataGrid({
       }}
     >
       {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
+      {queryActionsContainer &&
+        createPortal(queryActions, queryActionsContainer)}
       {!consoleMode &&
         (changesContainer
           ? createPortal(changesToolbar, changesContainer)
@@ -1091,13 +1232,17 @@ export function MysqlDataGrid({
         <table
           className="mysql-data-grid"
           aria-label="MySQL 数据表格"
-          style={{
-            width: columns.reduce(
-              (sum, name) =>
-                sum + (widths[name] ?? mysqlColumnWidth(name, type(name))),
-              48,
-            ),
-          }}
+          style={
+            {
+              ...Object.fromEntries(
+                columns.map((name, index) => [
+                  `--mysql-column-${index}`,
+                  `${widths[name] ?? mysqlColumnWidth(name, type(name))}px`,
+                ]),
+              ),
+              width: `calc(48px${columns.map((_, index) => ` + var(--mysql-column-${index})`).join("")})`,
+            } as CSSProperties
+          }
         >
           <colgroup>
             <col style={{ width: 48 }} />
@@ -1105,10 +1250,7 @@ export function MysqlDataGrid({
               <col
                 key={name}
                 style={{
-                  width:
-                    index === columns.length - 1
-                      ? undefined
-                      : (widths[name] ?? mysqlColumnWidth(name, type(name))),
+                  width: `var(--mysql-column-${index})`,
                 }}
               />
             ))}
@@ -1131,7 +1273,7 @@ export function MysqlDataGrid({
                   #
                 </button>
               </th>
-              {columns.map((name) => (
+              {columns.map((name, index) => (
                 <th
                   key={name}
                   onContextMenu={(event) => {
@@ -1198,7 +1340,7 @@ export function MysqlDataGrid({
                           <ChevronDown />
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent>
+                      <DropdownMenuContent className="mysql-column-menu">
                         {(consoleMode || onFilter) && (
                           <>
                             <DropdownMenuItem
@@ -1209,6 +1351,7 @@ export function MysqlDataGrid({
                                 setFilterColumn(name);
                               }}
                             >
+                              <Funnel />
                               筛选
                             </DropdownMenuItem>
                           </>
@@ -1226,12 +1369,14 @@ export function MysqlDataGrid({
                                 resetSelection();
                               }}
                             >
+                              <FunnelX />
                               清除列筛选
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               disabled={sort?.name !== name}
                               onSelect={() => sortBy(name)}
                             >
+                              <ListFilter />
                               清除排序
                             </DropdownMenuItem>
                           </>
@@ -1240,12 +1385,14 @@ export function MysqlDataGrid({
                           disabled={busy}
                           onSelect={() => sortBy(name, "ASC")}
                         >
+                          <ArrowUp />
                           升序排列
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           disabled={busy}
                           onSelect={() => sortBy(name, "DESC")}
                         >
+                          <ArrowDown />
                           降序排列
                         </DropdownMenuItem>
                         <DropdownMenuItem
@@ -1263,9 +1410,11 @@ export function MysqlDataGrid({
                             })
                           }
                         >
+                          <Info />
                           列详情
                         </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => void copy(name)}>
+                          <Copy />
                           复制列名
                         </DropdownMenuItem>
                         <DropdownMenuItem
@@ -1280,6 +1429,7 @@ export function MysqlDataGrid({
                             )
                           }
                         >
+                          <ClipboardCopy />
                           复制列数据
                         </DropdownMenuItem>
                         <DropdownMenuItem
@@ -1289,6 +1439,7 @@ export function MysqlDataGrid({
                             if (consoleMode) resetSelection();
                           }}
                         >
+                          <EyeOff />
                           隐藏列
                         </DropdownMenuItem>
                         <DropdownMenuItem
@@ -1301,6 +1452,7 @@ export function MysqlDataGrid({
                           }
                           onSelect={() => void dropColumn(name)}
                         >
+                          <Trash2 />
                           删除列
                         </DropdownMenuItem>
                       </DropdownMenuContent>
@@ -1312,13 +1464,53 @@ export function MysqlDataGrid({
                     value={widths[name] ?? mysqlColumnWidth(name, type(name))}
                     min={90}
                     max={1600}
+                    property={`--mysql-column-${index}`}
                     onChange={(width) => setWidth(name, width)}
                   />
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody
+            onDoubleClickCapture={(event) => {
+              if (bodyColumnEdge(event) < 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onPointerMove={(event) => {
+              if (event.buttons || resizing.current) return;
+              const table = event.currentTarget.closest("table");
+              if (!table) return;
+              if (bodyColumnEdge(event) >= 0) {
+                if (!table.hasAttribute("data-column-edge"))
+                  table.dataset.columnEdge = "";
+              } else delete table.dataset.columnEdge;
+            }}
+            onPointerLeave={(event) => {
+              const table = event.currentTarget.closest("table");
+              if (table) delete table.dataset.columnEdge;
+            }}
+            onPointerDownCapture={(event) => {
+              const index = bodyColumnEdge(event);
+              const table = event.currentTarget.closest("table");
+              const name = columns[index];
+              if (!table || name === undefined) return;
+              resizeColumn(event, {
+                element: table,
+                handle:
+                  table.tHead?.rows[0]?.cells[
+                    index + 1
+                  ]?.querySelector<HTMLElement>('[role="separator"]') ??
+                  undefined,
+                vertical: true,
+                property: `--mysql-column-${index}`,
+                value: widths[name] ?? mysqlColumnWidth(name, type(name)),
+                min: 90,
+                max: 1600,
+                onChange: (width) => setWidth(name, width),
+              });
+            }}
+          >
             {visibleRows.map((row, position) => (
               <tr
                 key={row.id}
@@ -1414,6 +1606,7 @@ export function MysqlDataGrid({
                   <MysqlGridResizeHandle
                     label={`调整第 ${position + 1} 行高`}
                     orientation="horizontal"
+                    property="--mysql-row-height"
                     value={rowHeights[row.id] ?? 34}
                     min={34}
                     max={320}

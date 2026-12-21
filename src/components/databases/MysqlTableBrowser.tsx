@@ -32,19 +32,13 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { CopyButton } from "@/components/ui/copy-button";
+import { SearchableChoice } from "@/components/SearchableChoice";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { DatabaseListPagination } from "./DatabaseListPagination";
 import {
   MysqlDataGrid,
@@ -224,6 +218,8 @@ export function MysqlTableBrowser({
   const [gridVersion, setGridVersion] = useState(0);
   const [toolbarContainer, setToolbarContainer] =
     useState<HTMLDivElement | null>(null);
+  const [queryActionsContainer, setQueryActionsContainer] =
+    useState<HTMLDivElement | null>(null);
   const [changesContainer, setChangesContainer] =
     useState<HTMLDivElement | null>(null);
   const historyKey = `pixiu-mysql-conditions:${JSON.stringify([connectionId, database, table])}`;
@@ -388,18 +384,21 @@ export function MysqlTableBrowser({
         onChange={setOrder}
         onSearch={search}
       />
-      <Button
-        className="mysql-list-tool"
-        variant="ghost"
-        size="sm"
-        title="查询数据"
-        aria-label="查询数据"
-        disabled={busy || !enabled}
-        onClick={search}
-      >
-        <Search />
-        查询
-      </Button>
+      <div className="mysql-query-commands">
+        <Button
+          className="mysql-list-tool"
+          variant="ghost"
+          size="sm"
+          title="查询数据"
+          aria-label="查询数据"
+          disabled={busy || !enabled}
+          onClick={search}
+        >
+          <Search />
+          查询
+        </Button>
+        <div className="mysql-query-actions" ref={setQueryActionsContainer} />
+      </div>
     </>
   );
   return (
@@ -423,10 +422,17 @@ export function MysqlTableBrowser({
               {database}
             </button>
             <ChevronRight aria-hidden="true" />
-            <Select
+            <SearchableChoice
               value={table}
+              label={readOnly ? "视图" : "数据表"}
+              className="mysql-object-heading__select"
+              contentClassName="mysql-table-select-content"
+              options={[...new Set([table, ...tables])].map((name) => ({
+                value: name,
+                label: name,
+              }))}
               disabled={!enabled}
-              onValueChange={(value) => {
+              onChange={(value) => {
                 if (value !== table)
                   onOpen({
                     kind: readOnly ? "view" : "table",
@@ -434,23 +440,7 @@ export function MysqlTableBrowser({
                     name: value,
                   });
               }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="mysql-object-heading__select"
-                aria-label={readOnly ? "选择视图" : "选择表"}
-                title={table}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                {[...new Set([table, ...tables])].map((name) => (
-                  <SelectItem key={name} value={name}>
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
           </nav>
           <span className="mysql-object-heading__count">
             {columns.length} 个字段
@@ -491,6 +481,7 @@ export function MysqlTableBrowser({
                 disabled={!enabled || busy}
                 rowStatus={rowStatus}
                 toolbarContainer={toolbarContainer}
+                queryActionsContainer={queryActionsContainer}
                 changesContainer={changesContainer}
                 onRefresh={() => guard(() => setRevision((value) => value + 1))}
                 onApply={onApply}

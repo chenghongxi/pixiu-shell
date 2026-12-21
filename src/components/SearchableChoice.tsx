@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 
 export function SearchableChoice({
   value,
@@ -11,6 +12,8 @@ export function SearchableChoice({
   onChange,
   disabled,
   onCreate,
+  className,
+  contentClassName,
 }: {
   value: string;
   options: { value: string; label: string }[];
@@ -18,6 +21,8 @@ export function SearchableChoice({
   onChange: (value: string) => void;
   disabled?: boolean;
   onCreate?: () => void;
+  className?: string;
+  contentClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -42,7 +47,7 @@ export function SearchableChoice({
           role="combobox"
           aria-expanded={open}
           aria-label={label}
-          className="searchable-choice-trigger"
+          className={cn("searchable-choice-trigger", className)}
         >
           <span>{selected?.label ?? "请选择"}</span>
           <ChevronDown />
@@ -52,12 +57,9 @@ export function SearchableChoice({
         <Popover.Content
           align="start"
           sideOffset={5}
-          className="searchable-choice-content"
+          className={cn("searchable-choice-content", contentClassName)}
           style={{
             zIndex: 120,
-            width: "min(360px, calc(100vw - 32px))",
-            maxHeight: "min(420px, 60dvh)",
-            overflow: "hidden",
           }}
           onOpenAutoFocus={(event) => event.preventDefault()}
         >
