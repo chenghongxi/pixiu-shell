@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Pencil, RefreshCw, X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
@@ -7,17 +7,61 @@ import {
   type MysqlTableView,
 } from "@/lib/databases";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
+import { MysqlColumnsViewer } from "./MysqlColumnsViewer";
+import { MysqlDdlViewer } from "./MysqlDdlViewer";
+import { MysqlIndexesViewer } from "./MysqlIndexesViewer";
+import {
+  MysqlForeignKeysViewer,
+  MysqlPartitionsViewer,
+  MysqlTriggersViewer,
+} from "./MysqlMetaTableViewer";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export type MysqlProperty = "overview" | Exclude<MysqlTableView, "data">;
 
+function formatMysqlBytes(value: string | null | undefined) {
+  const amount = Number(value);
+  if (value === null || value === undefined || value === "" || !Number.isFinite(amount))
+    return "—";
+  if (Math.abs(amount) < 1024) return `${Math.round(amount)} B`;
+  if (Math.abs(amount) < 1048576) return `${(amount / 1024).toFixed(2)} KB`;
+  if (Math.abs(amount) < 1073741824) return `${(amount / 1048576).toFixed(2)} MB`;
+  return `${(amount / 1073741824).toFixed(2)} GB`;
+}
+
+const overviewFields = [
+  ["name", "表"],
+  ["database", "数据库"],
+  ["estimatedRows", "估算行数"],
+  ["sizeBytes", "总大小"],
+  ["dataBytes", "数据长度"],
+  ["engine", "引擎"],
+  ["createdAt", "创建日期"],
+  ["collation", "排序规则"],
+  ["rowFormat", "行格式"],
+  ["avgRowBytes", "平均长度"],
+  ["maxDataBytes", "最大数据长度"],
+  ["indexBytes", "索引长度"],
+  ["autoIncrement", "自动递增"],
+  ["dataFreeBytes", "数据可用空间"],
+  ["comment", "注释"],
+] as const;
+
+const byteFields = new Set<string>([
+  "sizeBytes",
+  "dataBytes",
+  "avgRowBytes",
+  "maxDataBytes",
+  "indexBytes",
+  "dataFreeBytes",
+]);
+
 const labels: Record<string, string> = {
   engine: "引擎",
-  estimatedRows: "行数（约）",
-  sizeBytes: "体积",
-  createdAt: "创建时间",
+  estimatedRows: "估算行数",
+  sizeBytes: "总大小",
+  createdAt: "创建日期",
   comment: "注释",
   Field: "字段",
   Type: "类型",
@@ -56,6 +100,7 @@ export function MysqlTableInspector({
   initialTab = "overview",
   revision = 0,
   onClose,
+  onEdit,
 }: {
   connectionId: string;
   database: string;
@@ -64,59 +109,81 @@ export function MysqlTableInspector({
   initialTab?: MysqlProperty;
   revision?: number;
   onClose: () => void;
+  onEdit?: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [refresh, setRefresh] = useState(0);
   const [width, setWidth] = useState(380);
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    result?: MysqlResult;
-    error?: string;
-  } | null>(null);
-  const key = JSON.stringify([
-    connectionId,
-    database,
-    table,
-    tab,
-    refresh,
-    revision,
-  ]);
-  const current = loaded?.key === key ? loaded : null;
+  const scope = JSON.stringify([connectionId, database, table, refresh, revision]);
+  const [cache, setCache] = useState<{
+    scope: string;
+    tabs: Partial<Record<MysqlProperty, { result?: MysqlResult; error?: string }>>;
+  }>({ scope: "", tabs: {} });
+  const pages = cache.scope === scope ? cache.tabs : {};
+  const current = pages[tab];
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
-    void mysqlInspect(
-      connectionId,
-      tab === "overview" ? "objects" : tab,
-      database,
-      table,
-    ).then(
-      (result) => {
-        if (!disposed) setLoaded({ key, result });
-      },
-      (error) => {
-        if (!disposed) setLoaded({ key, error: errorMessage(error) });
-      },
-    );
+    setCache({ scope, tabs: {} });
+    const tabs: MysqlProperty[] = [
+      "overview",
+      "ddl",
+      "columns",
+      "indexes",
+      "foreignKeys",
+      "tableTriggers",
+      "partitions",
+    ];
+    const active = tabRef.current;
+    for (const item of [active, ...tabs.filter((tab) => tab !== active)]) {
+      void mysqlInspect(
+        connectionId,
+        item === "overview" ? "tableStatus" : item,
+        database,
+        table,
+      ).then(
+        (result) => {
+          if (disposed) return;
+          setCache((current) =>
+            current.scope !== scope
+              ? current
+              : { scope, tabs: { ...current.tabs, [item]: { result } } },
+          );
+        },
+        (error) => {
+          if (disposed) return;
+          setCache((current) =>
+            current.scope !== scope
+              ? current
+              : {
+                  scope,
+                  tabs: { ...current.tabs, [item]: { error: errorMessage(error) } },
+                },
+          );
+        },
+      );
+    }
     return () => {
       disposed = true;
     };
-  }, [connectionId, database, table, tab, key, enabled]);
+  }, [scope, enabled, connectionId, database, table]);
   const result = current?.result;
   const ddlIndex =
     result?.columns.findIndex((column) => /^Create /i.test(column)) ?? -1;
   const ddl = result?.rows.map((row) => row[ddlIndex] ?? "").join("\n") ?? "";
-  const overview = result?.rows.find((row) => row[0] === table);
+  const overview = result?.rows[0];
   return (
     <aside
       className="mysql-table-inspector"
-      aria-label={`${table} 属性`}
+      aria-label={`${table} 表属性`}
       style={{ width }}
     >
       <div
         className="mysql-inspector-resizer"
         role="separator"
-        aria-label="属性栏宽度"
+        aria-label="表属性栏宽度"
         aria-orientation="vertical"
         aria-valuemin={280}
         aria-valuemax={720}
@@ -135,6 +202,7 @@ export function MysqlTableInspector({
         }}
         onPointerDown={(event) => {
           event.preventDefault();
+          event.currentTarget.dataset.dragging = "true";
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
@@ -143,17 +211,35 @@ export function MysqlTableInspector({
             event.currentTarget.parentElement!.getBoundingClientRect().right;
           setWidth(Math.max(280, Math.min(720, right - event.clientX)));
         }}
+        onPointerUp={(event) => {
+          event.currentTarget.dataset.dragging = "false";
+        }}
+        onPointerCancel={(event) => {
+          event.currentTarget.dataset.dragging = "false";
+        }}
       />
       <header className="mysql-inspector-header">
         <div>
           <strong title={table}>{table}</strong>
-          <span title={database}>{database}</span>
         </div>
+        {onEdit ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="mysql-inspector-tool"
+            title="编辑表结构"
+            aria-label="编辑表结构"
+            onClick={onEdit}
+          >
+            <Pencil />
+          </Button>
+        ) : null}
         <Button
           variant="ghost"
           size="icon-sm"
-          title="刷新属性"
-          aria-label="刷新属性"
+          className="mysql-inspector-tool"
+          title="刷新表属性"
+          aria-label="刷新表属性"
           onClick={() => setRefresh((value) => value + 1)}
         >
           <RefreshCw />
@@ -161,8 +247,9 @@ export function MysqlTableInspector({
         <Button
           variant="ghost"
           size="icon-sm"
-          title="关闭属性"
-          aria-label="关闭属性"
+          className="mysql-inspector-tool"
+          title="关闭表属性"
+          aria-label="关闭表属性"
           onClick={onClose}
         >
           <X />
@@ -176,12 +263,12 @@ export function MysqlTableInspector({
           {(
             [
               ["overview", "概览"],
-              ["columns", "结构"],
+              ["ddl", "DDL"],
+              ["columns", "字段"],
               ["indexes", "索引"],
               ["foreignKeys", "外键"],
               ["tableTriggers", "触发器"],
               ["partitions", "分区"],
-              ["ddl", "DDL"],
             ] as const
           ).map(([value, label]) => (
             <TabsTrigger key={value} value={value}>
@@ -201,41 +288,46 @@ export function MysqlTableInspector({
           </Alert>
         ) : !result ? (
           <div className="table-empty" role="status">
-            正在加载...
+            {Object.keys(pages).length ? "" : "正在加载..."}
           </div>
         ) : tab === "ddl" ? (
-          <>
-            <div className="mysql-inspector-copy">
-              <CopyButton label="复制 DDL" value={ddl} disabled={!ddl} />
-            </div>
-            <pre>{ddl || "暂无建表语句"}</pre>
-          </>
+          <MysqlDdlViewer value={ddl} />
+        ) : tab === "columns" ? (
+          <MysqlColumnsViewer result={result} />
+        ) : tab === "indexes" ? (
+          <MysqlIndexesViewer result={result} />
+        ) : tab === "foreignKeys" ? (
+          <MysqlForeignKeysViewer result={result} database={database} />
+        ) : tab === "tableTriggers" ? (
+          <MysqlTriggersViewer result={result} />
+        ) : tab === "partitions" ? (
+          <MysqlPartitionsViewer result={result} />
         ) : tab === "overview" ? (
           <dl className="mysql-inspector-facts">
-            <dt>表名</dt>
-            <dd>{table}</dd>
-            <dt>数据库</dt>
-            <dd>{database}</dd>
-            {Object.entries(labels)
-              .filter(
-                ([name]) =>
-                  result.columns.includes(name) && !/^[A-Z]/.test(name),
-              )
-              .map(([name, label]) => {
-                const value = overview?.[result.columns.indexOf(name)];
-                return (
-                  <div className="contents" key={name}>
-                    <dt>{label}</dt>
-                    <dd>
-                      {value === null || value === undefined || value === ""
-                        ? "—"
-                        : name === "sizeBytes"
-                          ? `${(Number(value) / 1048576).toFixed(2)} MB`
-                          : value}
-                    </dd>
-                  </div>
-                );
-              })}
+            {overviewFields.map(([name, label]) => {
+              const index = result.columns.indexOf(name);
+              const value =
+                index >= 0
+                  ? overview?.[index]
+                  : name === "name"
+                    ? table
+                    : name === "database"
+                      ? database
+                      : null;
+              const empty = value === null || value === undefined || value === "";
+              return (
+                <div className="contents" key={name}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {empty
+                      ? "—"
+                      : byteFields.has(name)
+                        ? formatMysqlBytes(value)
+                        : value}
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
         ) : (
           <table

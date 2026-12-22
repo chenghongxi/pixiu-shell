@@ -129,6 +129,7 @@ export type MysqlInspectKind =
   | "foreignKeys"
   | "tableTriggers"
   | "partitions"
+  | "tableStatus"
   | "ddl"
   | "procedureDdl"
   | "functionDdl"

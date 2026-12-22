@@ -589,6 +589,15 @@ export function MysqlWorkspace({
                 onApply={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
                 onOpen={(target) => open(connection, target)}
+                onEdit={
+                  tab.target.kind === "view"
+                    ? undefined
+                    : () =>
+                        setEditing({
+                          connection,
+                          target: tab.target,
+                        })
+                }
               />
             ) : tab.target.kind === "query" ? (
               <MysqlConsole

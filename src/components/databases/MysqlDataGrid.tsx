@@ -381,7 +381,11 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
   const ctrlSelecting = useRef(false);
   const { startResize: resizeColumn, resizing } = useMysqlGridResize();
   const searchInput = useRef<HTMLInputElement>(null);
-  const flushPendingSelection = useEffectEvent(() => {
+  const resultRef = useRef(result);
+  const selectionRef = useRef(selection);
+  resultRef.current = result;
+  selectionRef.current = selection;
+  const flushPendingSelection = () => {
     if (selectionFrame.current) {
       cancelAnimationFrame(selectionFrame.current);
       selectionFrame.current = 0;
@@ -390,11 +394,13 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
     if (!nextIds) return;
     const shouldClearRange = pendingClearRange.current;
     pendingClearRange.current = false;
-    if (selection.result !== result || selection.ids !== nextIds) {
-      setSelection({ result, ids: nextIds });
+    const currentResult = resultRef.current;
+    const currentSelection = selectionRef.current;
+    if (currentSelection.result !== currentResult || currentSelection.ids !== nextIds) {
+      setSelection({ result: currentResult, ids: nextIds });
     }
     if (shouldClearRange) setRange((current) => (current ? null : current));
-  });
+  };
   useEffect(() => {
     const stopDrag = () => {
       dragging.current = false;

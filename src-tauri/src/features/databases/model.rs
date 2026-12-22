@@ -131,6 +131,7 @@ pub(crate) enum InspectKind {
     ForeignKeys,
     TableTriggers,
     Partitions,
+    TableStatus,
     Ddl,
     ProcedureDdl,
     FunctionDdl,

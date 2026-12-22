@@ -67,8 +67,12 @@ export function MysqlOverlayScroll({ children }: { children: ReactNode }) {
     observer.observe(node);
     const table = node.querySelector("table");
     if (table) observer.observe(table);
+    node.addEventListener("scroll", sync, { passive: true });
     sync();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", sync);
+    };
   }, []);
 
   function updateHover(clientX: number, clientY: number) {
@@ -166,7 +170,6 @@ export function MysqlOverlayScroll({ children }: { children: ReactNode }) {
       <div
         ref={scrollRef}
         className="mysql-data-scroll"
-        onScroll={() => sync()}
       >
         {children}
       </div>

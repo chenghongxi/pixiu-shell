@@ -248,6 +248,7 @@ export function MysqlTableBrowser({
   onApply,
   onDirty,
   onOpen,
+  onEdit,
   readOnly = false,
 }: {
   connectionId: string;
@@ -262,6 +263,7 @@ export function MysqlTableBrowser({
   onApply: MysqlRunSql;
   onDirty: (dirty: boolean) => void;
   onOpen: (target: DatabaseTarget) => void;
+  onEdit?: () => void;
   readOnly?: boolean;
 }) {
   const [result, setResult] = useState<MysqlResult | null>(null);
@@ -739,7 +741,7 @@ export function MysqlTableBrowser({
             className="mysql-object-heading__properties"
             onClick={() => setProperties(true)}
           >
-            属性
+            表属性
           </Button>
         </div>
       </header>
@@ -843,6 +845,7 @@ export function MysqlTableBrowser({
             initialTab={property}
             revision={revision}
             onClose={() => setProperties(false)}
+            onEdit={readOnly ? undefined : onEdit}
           />
         )}
       </div>

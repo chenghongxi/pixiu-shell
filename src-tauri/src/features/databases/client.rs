@@ -274,6 +274,9 @@ fn table_metadata_sql(kind: InspectKind, database: &str, table: &str) -> Result<
              FROM information_schema.PARTITIONS WHERE BINARY TABLE_SCHEMA = {database} AND BINARY TABLE_NAME = {table} \
              AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION"
         ),
+        InspectKind::TableStatus => format!(
+            "SELECT TABLE_NAME AS name, TABLE_SCHEMA AS `database`,              CAST(TABLE_ROWS AS CHAR) AS estimatedRows,              CAST(COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) AS CHAR) AS sizeBytes,              CAST(COALESCE(DATA_LENGTH, 0) AS CHAR) AS dataBytes,              ENGINE AS engine, CAST(CREATE_TIME AS CHAR) AS createdAt,              TABLE_COLLATION AS collation, ROW_FORMAT AS rowFormat,              CAST(AVG_ROW_LENGTH AS CHAR) AS avgRowBytes,              CAST(MAX_DATA_LENGTH AS CHAR) AS maxDataBytes,              CAST(INDEX_LENGTH AS CHAR) AS indexBytes,              CAST(AUTO_INCREMENT AS CHAR) AS autoIncrement,              CAST(DATA_FREE AS CHAR) AS dataFreeBytes,              TABLE_COMMENT AS comment              FROM information_schema.TABLES              WHERE BINARY TABLE_SCHEMA = {database} AND BINARY TABLE_NAME = {table}"
+        ),
         _ => anyhow::bail!("不支持的表元数据类型"),
     })
 }
@@ -303,7 +306,7 @@ fn inspect_sql(request: &InspectRequest) -> Result<String> {
         InspectKind::Tables => format!("SHOW FULL TABLES FROM {}", quote_identifier(&request.database)?),
         InspectKind::Objects => OBJECTS_SQL.into(),
         InspectKind::Data | InspectKind::Count => preview_sql(request)?,
-        InspectKind::ForeignKeys | InspectKind::TableTriggers | InspectKind::Partitions => {
+        InspectKind::ForeignKeys | InspectKind::TableTriggers | InspectKind::Partitions | InspectKind::TableStatus => {
             table_metadata_sql(request.kind, &request.database, &request.table)?
         }
         kind => {

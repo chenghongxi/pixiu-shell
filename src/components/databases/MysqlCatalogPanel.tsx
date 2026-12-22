@@ -260,17 +260,22 @@ export function MysqlCatalogPanel({
       <header className="mysql-object-heading">
         <div className="mysql-object-heading__context">
           <nav className="mysql-object-heading__path" aria-label="数据库路径">
-            {isConnection ? (
-              <strong title={connection.name}>{connection.name}</strong>
-            ) : (
+            <button
+              type="button"
+              title={
+                isConnection
+                  ? connection.name
+                  : `返回连接概览：${connection.name}`
+              }
+              aria-current={isConnection ? "page" : undefined}
+              onClick={() => {
+                if (!isConnection) onOpen({ kind: "connection", database: "" });
+              }}
+            >
+              {connection.name}
+            </button>
+            {isConnection ? null : (
               <>
-                <button
-                  type="button"
-                  title={`返回连接概览：${connection.name}`}
-                  onClick={() => onOpen({ kind: "connection", database: "" })}
-                >
-                  {connection.name}
-                </button>
                 <ChevronRight aria-hidden="true" />
                 <strong title={database} aria-current="page">
                   {database}
@@ -822,6 +827,7 @@ export function MysqlCatalogPanel({
             initialTab={inspecting.tab}
             enabled={enabled}
             onClose={() => setInspecting(null)}
+            onEdit={() => setEditing(inspecting.name)}
           />
         )}
       </div>
