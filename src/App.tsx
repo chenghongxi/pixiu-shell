@@ -85,6 +85,7 @@ import { SettingsPage } from "@/components/SettingsPage";
 import { SidebarResizeHandle } from "@/components/SidebarResizeHandle";
 import { DatabasesPage } from "@/components/DatabasesPage";
 import { DatabaseTree } from "@/components/databases/DatabaseTree";
+import { DatabaseTreeMenus } from "@/components/databases/DatabaseTreeMenus";
 import { useDatabaseConnections } from "@/lib/use-database-connections";
 import { HostTree } from "@/components/HostTree";
 import { GroupPath } from "@/components/GroupPath";
@@ -1238,7 +1239,16 @@ export default function App() {
                   y: event.clientY,
                 });
               }
-            : undefined
+            : item.id === "databases"
+              ? (event) => {
+                  event.preventDefault();
+                  databases.setTreeMenu({
+                    kind: "root",
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }
+              : undefined
         }
       >
         <Icon />
@@ -1571,6 +1581,7 @@ export default function App() {
             }
           />
         )}
+        <DatabaseTreeMenus state={databases} />
         {hostTreeMenu ? (
           <div
             ref={hostTreeMenuRef}
@@ -2465,8 +2476,8 @@ export default function App() {
                   : "创建后的文件夹可用于整理本地主机。"}
             </DialogDescription>
           </DialogHeader>
-          <Field>
-            <FieldLabel htmlFor="host-folder-name">文件夹名称</FieldLabel>
+          <div className="host-folder-form">
+            <label htmlFor="host-folder-name">名称</label>
             <Input
               id="host-folder-name"
               autoFocus
@@ -2478,7 +2489,7 @@ export default function App() {
                 if (event.key === "Enter") void saveFolder();
               }}
             />
-          </Field>
+          </div>
           <DialogFooter>
             <Button
               variant="outline"

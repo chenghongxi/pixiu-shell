@@ -738,7 +738,6 @@ export function MysqlCatalogPanel({
                                   ) : null}
                                   {isConnection || object ? (
                                     <DropdownMenuItem
-                                      className="text-destructive"
                                       disabled={readOnly}
                                       onSelect={() =>
                                         query(

@@ -298,3 +298,40 @@ pub(crate) async fn execute(
     })
     .await?
 }
+
+pub(crate) async fn groups(state: &DatabaseService) -> Result<Vec<String>> {
+    let path = state.database.clone();
+    tokio::task::spawn_blocking(move || repository::groups(&repository::open(&path)?)).await?
+}
+
+pub(crate) async fn save_group(
+    state: &DatabaseService,
+    previous: Option<String>,
+    name: String,
+) -> Result<()> {
+    let path = state.database.clone();
+    let changes = state.changes.clone();
+    tokio::task::spawn_blocking(move || {
+        let _lock = changes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("连接配置锁不可用"))?;
+        repository::save_group(
+            &repository::open(&path)?,
+            previous.as_deref(),
+            name.trim(),
+        )
+    })
+    .await?
+}
+
+pub(crate) async fn delete_group(state: &DatabaseService, name: String) -> Result<()> {
+    let path = state.database.clone();
+    let changes = state.changes.clone();
+    tokio::task::spawn_blocking(move || {
+        let _lock = changes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("连接配置锁不可用"))?;
+        repository::delete_group(&repository::open(&path)?, &name)
+    })
+    .await?
+}

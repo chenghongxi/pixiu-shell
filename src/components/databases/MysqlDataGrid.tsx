@@ -1958,8 +1958,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                             {(() => {
                               const target = cellMenu.current;
                               const row = target
-                                ? sourceById.get(target.rowId) ??
-                                  rows.find((item) => item.id === target.rowId)
+                                ? rows.find((item) => item.id === target.rowId)
                                 : undefined;
                               const name = target?.name ?? "";
                               if (!row || !name) return null;

@@ -328,20 +328,20 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
             </ContextMenu.Portal>
           </ContextMenu.Sub>
           <ContextMenu.Sub>
-            <ContextMenu.SubTrigger className={`${itemClass} text-destructive`}>
+            <ContextMenu.SubTrigger className={itemClass}>
               危险操作
               <ChevronRight />
             </ContextMenu.SubTrigger>
             <ContextMenu.Portal>
               <ContextMenu.SubContent className="dropdown-menu-content mysql-tree-menu">
                 <ContextMenu.Item
-                  className={`${itemClass} text-destructive`}
+                  className={itemClass}
                   onSelect={() => query(`TRUNCATE TABLE ${qualified};`)}
                 >
                   清空表
                 </ContextMenu.Item>
                 <ContextMenu.Item
-                  className={`${itemClass} text-destructive`}
+                  className={itemClass}
                   onSelect={() => query(`DROP TABLE ${qualified};`)}
                 >
                   删除表

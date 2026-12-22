@@ -1,4 +1,4 @@
-import { ChevronDown, Tag, TerminalSquare } from "lucide-react";
+import { ArrowRight, ChevronDown, Tag, TerminalSquare } from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -228,6 +228,25 @@ export function HostTree({
                 <strong>{host.name}</strong>
                 <small>{host.address}</small>
               </span>
+              <ArrowRight
+                className="host-connect-icon"
+                role="button"
+                tabIndex={0}
+                aria-label={`连接 ${host.name}`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  suppressClick.current = true;
+                  onConnect(host);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onConnect(host);
+                }}
+              />
             </button>
           ))}
         </div>

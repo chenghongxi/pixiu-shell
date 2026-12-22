@@ -32,6 +32,8 @@ pub(crate) struct ConnectionConfig {
     pub tls_ca: String,
     #[serde(default)]
     pub has_password: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl ConnectionConfig {
@@ -49,6 +51,15 @@ impl ConnectionConfig {
             .collect::<Vec<_>>()
             .join("/");
         self.tls_ca = self.tls_ca.trim().into();
+        self.tags = self
+            .tags
+            .iter()
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.tags.sort();
+        self.tags.dedup();
         ensure!(!self.id.is_nil(), "连接 ID 无效");
         ensure!(
             !self.name.is_empty() && self.name.len() <= 240,
@@ -66,6 +77,10 @@ impl ConnectionConfig {
         ensure!(
             self.database.len() <= 256 && self.group.len() <= 240 && self.note.len() <= 4000,
             "连接配置过长"
+        );
+        ensure!(
+            self.tags.len() <= 32 && self.tags.iter().all(|tag| tag.len() <= 64),
+            "标签过多或过长"
         );
         ensure!(
             !self.address.contains(['\0', '/', '\\', '\n', '\r']),

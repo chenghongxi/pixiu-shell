@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { desktop, errorMessage } from "./api";
+import { command, desktop, errorMessage } from "./api";
 import {
   databaseDriver,
   databaseGroupPath,
@@ -22,6 +22,29 @@ export function useDatabaseConnections(enabled: boolean) {
   const [group, setGroup] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [treeOpen, setTreeOpen] = useState(true);
+  const [groupBy, setGroupByState] = useState<"group" | "tag">(() => {
+    try {
+      return localStorage.getItem("pixiu-mysql-sidebar-group-by") === "tag"
+        ? "tag"
+        : "group";
+    } catch {
+      return "group";
+    }
+  });
+  const [folders, setFolders] = useState<string[]>([]);
+  const [treeMenu, setTreeMenu] = useState<
+    | { kind: "root"; x: number; y: number }
+    | { kind: "group"; group: string; x: number; y: number }
+    | null
+  >(null);
+  const [folderDialog, setFolderDialog] = useState<
+    | { kind: "create"; parent: string | null }
+    | { kind: "rename"; path: string }
+    | null
+  >(null);
+  const [folderName, setFolderName] = useState("");
+  const [folderDeletePath, setFolderDeletePath] = useState<string | null>(null);
+  const [folderBusy, setFolderBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const refreshVersion = useRef(0);
@@ -39,7 +62,10 @@ export function useDatabaseConnections(enabled: boolean) {
     setError("");
     try {
       const result = await databaseDriver("mysql").list();
-      if (version === refreshVersion.current) setConnections(result);
+      if (version === refreshVersion.current) {
+        setConnections(result);
+        setFolders(await command<string[]>("mysql_groups"));
+      }
     } catch (value) {
       if (version === refreshVersion.current) setError(errorMessage(value));
     } finally {
@@ -58,6 +84,18 @@ export function useDatabaseConnections(enabled: boolean) {
 
   const groups = useMemo(() => {
     const groups = new Map<string, DatabaseConnection[]>();
+    if (groupBy === "tag") {
+      for (const connection of connections) {
+        const tags = connection.tags.length ? connection.tags : ["无标签"];
+        for (const tag of tags) {
+          const items = groups.get(tag) ?? [];
+          items.push(connection);
+          groups.set(tag, items);
+        }
+      }
+      return groups;
+    }
+    for (const folder of folders) groups.set(folder, []);
     for (const connection of connections) {
       const path = databaseGroupPath(connection.group);
       const items = groups.get(path) ?? [];
@@ -65,7 +103,81 @@ export function useDatabaseConnections(enabled: boolean) {
       groups.set(path, items);
     }
     return groups;
-  }, [connections]);
+  }, [connections, folders, groupBy]);
+  function setGroupBy(value: "group" | "tag") {
+    setGroupByState(value);
+    try {
+      localStorage.setItem("pixiu-mysql-sidebar-group-by", value);
+    } catch {
+      // Keep the in-memory grouping if local storage is unavailable.
+    }
+  }
+  function isFolder(path: string) {
+    return folders.some(
+      (name) => name === path || name.startsWith(`${path}/`),
+    );
+  }
+  function closeFolderDialog() {
+    if (!folderBusy) setFolderDialog(null);
+  }
+  function openFolderCreate(parent: string | null) {
+    setTreeMenu(null);
+    setFolderDialog({ kind: "create", parent });
+    setFolderName("");
+  }
+  function openFolderRename(path: string) {
+    setTreeMenu(null);
+    setFolderDialog({ kind: "rename", path });
+    setFolderName(path.split("/").at(-1) ?? path);
+  }
+  async function saveFolder() {
+    if (!folderDialog || folderBusy) return false;
+    const name = folderName.trim();
+    if (!name || name.includes("/")) {
+      throw new Error(!name ? "请输入文件夹名称" : "文件夹名称不能包含 /");
+    }
+    const previous = folderDialog.kind === "rename" ? folderDialog.path : null;
+    const parent =
+      folderDialog.kind === "create"
+        ? folderDialog.parent
+        : folderDialog.path.split("/").slice(0, -1).join("/");
+    const path = parent ? `${parent}/${name}` : name;
+    setFolderBusy(true);
+    try {
+      if (path !== previous) {
+        await command("mysql_group_save", { previous, name: path });
+        await refresh();
+        if (parent)
+          setExpanded((current) => new Set(current).add(parent));
+        setGroup(path);
+        setActive(null);
+        setSelection(null);
+      }
+      setFolderDialog(null);
+    } finally {
+      setFolderBusy(false);
+    }
+    return true;
+  }
+  async function deleteFolder() {
+    if (!folderDeletePath || folderBusy) return;
+    setFolderBusy(true);
+    try {
+      await command("mysql_group_delete", { name: folderDeletePath });
+      if (
+        group === folderDeletePath ||
+        group?.startsWith(`${folderDeletePath}/`)
+      ) {
+        setGroup(null);
+        setActive(null);
+        setSelection(null);
+      }
+      setFolderDeletePath(null);
+      await refresh();
+    } finally {
+      setFolderBusy(false);
+    }
+  }
   function showList(path: string | null = null) {
     setGroup(path);
     setActive(null);
@@ -152,7 +264,23 @@ export function useDatabaseConnections(enabled: boolean) {
     remove,
     setRemove,
     group,
+    groupBy,
+    setGroupBy,
     groups,
+    isFolder,
+    treeMenu,
+    setTreeMenu,
+    folderDialog,
+    folderName,
+    setFolderName,
+    folderDeletePath,
+    setFolderDeletePath,
+    folderBusy,
+    closeFolderDialog,
+    openFolderCreate,
+    openFolderRename,
+    saveFolder,
+    deleteFolder,
     showList,
     expanded,
     toggleGroup(path: string) {

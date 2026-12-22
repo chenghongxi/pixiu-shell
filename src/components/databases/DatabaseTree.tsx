@@ -1,5 +1,5 @@
-import { ChevronDown } from "lucide-react";
-import type { CSSProperties } from "react";
+import { ChevronDown, Tag } from "lucide-react";
+import type { CSSProperties, MouseEvent } from "react";
 import { ObjectStorageFolderIcon } from "../ObjectStorageFolderIcon";
 import { type DatabaseConnection } from "@/lib/databases";
 import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
@@ -21,7 +21,8 @@ export function DatabaseTree({
 }) {
   const roots = new Map<string, Branch>();
   for (const [path, connections] of state.groups) {
-    const segments = path ? path.split("/") : [""];
+    const segments =
+      state.groupBy === "tag" ? [path] : path ? path.split("/") : [""];
     let siblings = roots;
     segments.forEach((segment, index) => {
       const currentPath = segments.slice(0, index + 1).join("/");
@@ -38,6 +39,18 @@ export function DatabaseTree({
       if (index === segments.length - 1) branch.connections = connections;
       siblings = branch.children;
     });
+  }
+  function openMenu(
+    event: MouseEvent<HTMLElement>,
+    path: string | null = null,
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    state.setTreeMenu(
+      state.groupBy === "group" && path && state.isFolder(path)
+        ? { kind: "group", group: path, x: event.clientX, y: event.clientY }
+        : { kind: "root", x: event.clientX, y: event.clientY },
+    );
   }
   function render(branch: Branch, depth = 0) {
     return (
@@ -56,9 +69,14 @@ export function DatabaseTree({
             state.showList(branch.path);
             state.toggleGroup(branch.path);
           }}
+          onContextMenu={(event) => openMenu(event, branch.path)}
         >
           <ChevronDown />
-          <ObjectStorageFolderIcon className="storage-folder-icon" />
+          {state.groupBy === "tag" ? (
+            <Tag />
+          ) : (
+            <ObjectStorageFolderIcon className="storage-folder-icon" />
+          )}
           <span>{branch.label}</span>
         </summary>
         <div className="host-group-children">
@@ -79,7 +97,13 @@ export function DatabaseTree({
     );
   }
   return (
-    <div className="host-tree-content database-tree">
+    <div
+      className="host-tree-content database-tree"
+      onContextMenu={(event) => {
+        if (event.target !== event.currentTarget) return;
+        openMenu(event);
+      }}
+    >
       {[...roots.values()].map((branch) => render(branch))}
     </div>
   );

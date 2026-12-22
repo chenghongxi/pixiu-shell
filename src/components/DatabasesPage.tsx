@@ -85,7 +85,7 @@ export function DatabasesPage({
   const needle = keyword.trim().toLowerCase();
   const filtered = connections.filter(
     (item) =>
-      databaseInGroup(item, state.group) &&
+      databaseInGroup(item, state.group, state.groupBy) &&
       (engine === "all" || item.engine === engine) &&
       [
         item.name,

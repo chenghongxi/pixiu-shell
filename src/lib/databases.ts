@@ -21,6 +21,7 @@ export interface DatabaseConnection {
   tls: boolean;
   tlsCa: string;
   hasPassword: boolean;
+  tags: string[];
 }
 
 export type MysqlConnection = DatabaseConnection & { engine: "mysql" };
@@ -51,13 +52,15 @@ export function databaseGroupPath(group: string) {
 export function databaseInGroup(
   connection: DatabaseConnection,
   group: string | null,
+  groupBy: "group" | "tag" = "group",
 ) {
+  if (group === null) return true;
+  if (groupBy === "tag") {
+    const tags = connection.tags.length ? connection.tags : ["无标签"];
+    return tags.includes(group);
+  }
   const path = databaseGroupPath(connection.group);
-  return (
-    group === null ||
-    path === group ||
-    (!!group && path.startsWith(`${group}/`))
-  );
+  return path === group || path.startsWith(`${group}/`);
 }
 
 export function databaseDriver(engine: DatabaseEngine) {
@@ -69,6 +72,7 @@ export function databaseDriver(engine: DatabaseEngine) {
         ...item,
         engine: "mysql" as const,
         group: databaseGroupPath(item.group),
+        tags: item.tags ?? [],
       })),
     save: (
       connection: DatabaseConnection,

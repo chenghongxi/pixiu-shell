@@ -73,10 +73,12 @@ export function MysqlConnectionEditor({
         tls: false,
         tlsCa: "",
         hasPassword: false,
+        tags: [],
       },
   );
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
+  const [tags, setTags] = useState(connection?.tags?.join(", ") ?? "");
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState("");
@@ -93,17 +95,24 @@ export function MysqlConnectionEditor({
     if (busy) return;
     setBusy(action);
     setError("");
+    const payload = {
+      ...draft,
+      tags: tags
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    };
     try {
       const driver = databaseDriver(draft.engine);
       if (action === "test") {
         const result = await driver.test(
-          draft,
+          payload,
           password || null,
           clearPassword,
         );
         toast.success(`连接成功 · MySQL ${result.rows[0]?.[0] ?? ""}`);
       } else {
-        const saved = await driver.save(draft, password || null, clearPassword);
+        const saved = await driver.save(payload, password || null, clearPassword);
         setPassword("");
         await onSaved(saved);
         toast.success("连接已保存");
@@ -213,6 +222,15 @@ export function MysqlConnectionEditor({
                   </label>
                 </Row>
               ) : null}
+              <Row id="mysql-tags" label="标签">
+                <Input
+                  id="mysql-tags"
+                  placeholder="生产, MySQL, 核心"
+                  value={tags}
+                  onChange={(event) => setTags(event.target.value)}
+                />
+                <p className="host-form-tip">用逗号分隔，可按标签组织连接。</p>
+              </Row>
               <Row id="mysql-group" label="分组">
                 <Input
                   id="mysql-group"

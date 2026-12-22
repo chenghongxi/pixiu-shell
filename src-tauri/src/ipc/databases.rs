@@ -71,3 +71,29 @@ pub(crate) async fn mysql_execute(
         .await
         .map_err(error)
 }
+
+#[tauri::command]
+pub(crate) async fn mysql_groups(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
+    databases::groups(&state.databases).await.map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_group_save(
+    state: State<'_, AppState>,
+    previous: Option<String>,
+    name: String,
+) -> CommandResult<()> {
+    databases::save_group(&state.databases, previous, name)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn mysql_group_delete(
+    state: State<'_, AppState>,
+    name: String,
+) -> CommandResult<()> {
+    databases::delete_group(&state.databases, name)
+        .await
+        .map_err(error)
+}

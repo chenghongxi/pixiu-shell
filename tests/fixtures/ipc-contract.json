@@ -24,6 +24,14 @@
     "confirmed",
     "options"
   ],
+  "mysql_groups": [],
+  "mysql_group_save": [
+    "previous",
+    "name"
+  ],
+  "mysql_group_delete": [
+    "name"
+  ],
   "ai_cancel": [
     "request_id"
   ],

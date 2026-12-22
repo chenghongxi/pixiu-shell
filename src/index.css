@@ -413,8 +413,23 @@ html[data-theme-switching] *::after {
   color: color-mix(in srgb, var(--foreground) 55%, var(--muted-foreground));
 }
 .host-row.selected small,
-.host-row.selected > svg {
+.host-row.selected > svg,
+.host-row.selected .host-connect-icon {
   color: var(--muted-foreground);
+}
+.host-row .host-connect-icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+  align-self: center;
+  color: var(--muted-foreground);
+  opacity: 1;
+  cursor: default;
+}
+.host-row .host-connect-icon:hover,
+.host-row .host-connect-icon:focus-visible {
+  color: var(--foreground);
+  outline: 0;
 }
 .sidebar-empty {
   display: flex;
@@ -649,6 +664,69 @@ html[data-theme-switching] *::after {
 .host-folder-dialog,
 .host-move-dialog {
   max-width: 420px;
+}
+.host-folder-dialog[data-slot="dialog-content"] {
+  width: min(380px, calc(100vw - 32px));
+  max-width: none;
+  gap: 12px;
+  padding: 16px 20px 14px;
+}
+.host-folder-dialog [data-slot="dialog-header"] {
+  gap: 4px;
+  padding-right: 24px;
+  text-align: left;
+}
+.host-folder-dialog [data-slot="dialog-title"] {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.host-folder-dialog [data-slot="dialog-description"] {
+  font-size: 12px;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--foreground) 62%, var(--muted-foreground));
+}
+.host-folder-dialog [data-slot="dialog-close"] {
+  top: 14px;
+  right: 14px;
+}
+.host-folder-dialog [data-slot="dialog-close"] svg {
+  width: 14px;
+  height: 14px;
+}
+.host-folder-form {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.host-folder-form > label {
+  flex: 0 0 36px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 32px;
+}
+.host-folder-form [data-slot="input"] {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 4px;
+  box-shadow: none;
+  font-size: 12px;
+}
+.host-folder-dialog [data-slot="dialog-footer"] {
+  flex-direction: row;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+.host-folder-dialog [data-slot="dialog-footer"] [data-slot="button"] {
+  height: 32px;
+  min-height: 32px;
+  min-width: 60px;
+  padding: 0 15px;
+  font-size: 13px;
 }
 .workspace-host-table__group {
   min-width: 0;
