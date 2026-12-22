@@ -76,22 +76,30 @@ export function useDatabaseConnections(enabled: boolean) {
     target: DatabaseTarget,
   ) {
     activate(connection);
-    setSelection({ connectionId: connection.id, target });
+    setSelection((current) =>
+      current?.connectionId === connection.id &&
+      current.target.kind === target.kind &&
+      current.target.database === target.database &&
+      current.target.name === target.name &&
+      current.target.category === target.category
+        ? current
+        : { connectionId: connection.id, target },
+    );
   }
   function activate(connection: DatabaseConnection | null) {
     setActive(connection);
     if (!connection) setSelection(null);
     if (connection)
       setExpanded((current) => {
-        const next = new Set(current);
         const path = databaseGroupPath(connection.group);
-        if (!path) next.add("");
-        else
-          path
-            .split("/")
-            .forEach((_, index, parts) =>
-              next.add(parts.slice(0, index + 1).join("/")),
-            );
+        const needed = path
+          ? path
+              .split("/")
+              .map((_, index, parts) => parts.slice(0, index + 1).join("/"))
+          : [""];
+        if (needed.every((item) => current.has(item))) return current;
+        const next = new Set(current);
+        for (const item of needed) next.add(item);
         return next;
       });
   }

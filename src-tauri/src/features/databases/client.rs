@@ -278,27 +278,40 @@ fn table_metadata_sql(kind: InspectKind, database: &str, table: &str) -> Result<
     })
 }
 
-pub(super) fn inspect(
+pub(super) fn open(
     config: &ConnectionConfig,
     password: Option<&str>,
-    request: InspectRequest,
-) -> Result<QueryResult> {
-    let mut scoped = config.clone();
-    if !request.database.is_empty() {
-        scoped.database = request.database.clone();
+    timeout: u32,
+) -> Result<Conn> {
+    connect(config, password, timeout)
+}
+
+pub(super) fn select_database(conn: &mut Conn, database: &str) -> Result<()> {
+    if database.is_empty() {
+        return Ok(());
     }
-    let sql = match request.kind {
+    conn.query_drop(format!("USE {}", quote_identifier(database)?))
+        .map_err(|error| anyhow::anyhow!("切换数据库失败：{error}"))
+}
+
+fn inspect_sql(request: &InspectRequest) -> Result<String> {
+    Ok(match request.kind {
         InspectKind::Databases => DATABASES_SQL.into(),
         InspectKind::Overview => "SELECT VERSION() AS version, @@hostname AS hostname, @@port AS port, CURRENT_USER() AS user, @@character_set_server AS charset, @@collation_server AS collation, @@max_connections AS max_connections, @@read_only AS read_only".into(),
         InspectKind::Sessions => "SHOW FULL PROCESSLIST".into(),
         InspectKind::Variables => "SHOW GLOBAL VARIABLES".into(),
         InspectKind::Tables => format!("SHOW FULL TABLES FROM {}", quote_identifier(&request.database)?),
         InspectKind::Objects => OBJECTS_SQL.into(),
-        InspectKind::Data | InspectKind::Count => preview_sql(&request)?,
-        InspectKind::ForeignKeys | InspectKind::TableTriggers | InspectKind::Partitions =>
-            table_metadata_sql(request.kind, &request.database, &request.table)?,
+        InspectKind::Data | InspectKind::Count => preview_sql(request)?,
+        InspectKind::ForeignKeys | InspectKind::TableTriggers | InspectKind::Partitions => {
+            table_metadata_sql(request.kind, &request.database, &request.table)?
+        }
         kind => {
-            let qualified = format!("{}.{}", quote_identifier(&request.database)?, quote_identifier(&request.table)?);
+            let qualified = format!(
+                "{}.{}",
+                quote_identifier(&request.database)?,
+                quote_identifier(&request.table)?
+            );
             match kind {
                 InspectKind::Columns => format!("SHOW FULL COLUMNS FROM {qualified}"),
                 InspectKind::Indexes => format!("SHOW INDEX FROM {qualified}"),
@@ -310,15 +323,18 @@ pub(super) fn inspect(
                 _ => unreachable!(),
             }
         }
-    };
-    let mut conn = connect(&scoped, password, request.timeout_seconds)?;
+    })
+}
+
+pub(super) fn inspect_on(conn: &mut Conn, request: &InspectRequest) -> Result<QueryResult> {
+    let sql = inspect_sql(request)?;
     // Data pages reserve one extra row to detect the next page without truncating.
     let max_rows = if matches!(request.kind, InspectKind::Data) {
         request.page_size.clamp(1, 1000) as usize + 1
     } else {
         MAX_ROWS
     };
-    let mut output = run(&mut conn, &sql, max_rows)?.remove(0);
+    let mut output = run(conn, &sql, max_rows)?.remove(0);
     if matches!(request.kind, InspectKind::Data)
         && output.rows.len() > request.page_size.clamp(1, 1000) as usize
     {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ContextMenu } from "radix-ui";
 import {
   ChevronRight,
@@ -143,15 +143,20 @@ function MetadataBranch({
   );
 }
 
-export function MysqlTableBranch({
-  connection,
-  database,
-  table,
-  depth,
-  selected,
-  state,
-  onNavigate,
-}: {
+function tableBranchPropsEqual(
+  prev: Readonly<TableBranchProps>,
+  next: Readonly<TableBranchProps>,
+) {
+  return (
+    prev.table === next.table &&
+    prev.database === next.database &&
+    prev.connection.id === next.connection.id &&
+    prev.depth === next.depth &&
+    prev.selected === next.selected
+  );
+}
+
+interface TableBranchProps {
   connection: DatabaseConnection;
   database: string;
   table: string;
@@ -159,18 +164,34 @@ export function MysqlTableBranch({
   selected: boolean;
   state: DatabaseConnectionsState;
   onNavigate: () => void;
-}) {
+}
+
+export const MysqlTableBranch = memo(function MysqlTableBranch({
+  connection,
+  database,
+  table,
+  depth,
+  selected,
+  state,
+  onNavigate,
+}: TableBranchProps) {
+  const stateRef = useRef(state);
+  const onNavigateRef = useRef(onNavigate);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+    onNavigateRef.current = onNavigate;
+  });
   const [revision, setRevision] = useState(0);
   const ddlBusy = useRef(false);
   const target = { kind: "table" as const, database, name: table };
   const qualified = `${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)}`;
   function open(options?: DatabaseOpenOptions) {
-    onNavigate();
-    state.openResource(connection, target, options);
+    onNavigateRef.current();
+    stateRef.current.openResource(connection, target, options);
   }
   function query(draft: string) {
-    onNavigate();
-    state.openResource(connection, { kind: "query", database }, { draft });
+    onNavigateRef.current();
+    stateRef.current.openResource(connection, { kind: "query", database }, { draft });
   }
   function copy(text: string) {
     void navigator.clipboard
@@ -248,7 +269,7 @@ export function MysqlTableBranch({
             className={itemClass}
             onSelect={() => {
               setRevision((value) => value + 1);
-              void state.catalog.load(connection.id, database, true);
+              void stateRef.current.catalog.load(connection.id, database, true);
             }}
           >
             刷新
@@ -332,4 +353,4 @@ export function MysqlTableBranch({
       </ContextMenu.Portal>
     </ContextMenu.Root>
   );
-}
+}, tableBranchPropsEqual);

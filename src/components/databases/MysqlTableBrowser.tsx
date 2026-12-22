@@ -2,11 +2,20 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { ChevronDown, ChevronRight, Code2, Search } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Funnel,
+  Search,
+} from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
@@ -39,6 +48,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { DatabaseListPagination } from "./DatabaseListPagination";
 import {
   MysqlDataGrid,
@@ -46,6 +60,7 @@ import {
   type MysqlRunSql,
 } from "./MysqlDataGrid";
 import { MysqlTableInspector } from "./MysqlTableInspector";
+import { MysqlQueryBuilderDialog } from "./MysqlQueryBuilderDialog";
 
 function MysqlConditionInput({
   label,
@@ -54,6 +69,12 @@ function MysqlConditionInput({
   historyKey,
   placeholder,
   disabled,
+  icon,
+  iconLabel,
+  iconActive,
+  builderOpen = false,
+  builderPanel,
+  onBuilderOpenChange,
   onChange,
   onSearch,
 }: {
@@ -63,6 +84,12 @@ function MysqlConditionInput({
   historyKey: string;
   placeholder: string;
   disabled: boolean;
+  icon: ReactNode;
+  iconLabel: string;
+  iconActive: boolean;
+  builderOpen?: boolean;
+  builderPanel?: ReactNode;
+  onBuilderOpenChange?: (open: boolean) => void;
   onChange: (value: string) => void;
   onSearch: () => void;
 }) {
@@ -109,6 +136,49 @@ function MysqlConditionInput({
     >
       <label htmlFor={id}>{label}</label>
       <div className="mysql-condition__input">
+        <Popover open={builderOpen} onOpenChange={onBuilderOpenChange}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="mysql-condition__builder hover:bg-transparent dark:hover:bg-transparent"
+              data-active={iconActive}
+              aria-label={iconLabel}
+              title={iconLabel}
+              disabled={disabled}
+            >
+              {icon}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            className="mysql-query-builder-popover"
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onPointerDownOutside={(event) => {
+              const target = event.target as HTMLElement | null;
+              if (
+                target?.closest(
+                  "[data-slot='select-content'], .mysql-query-value__content",
+                )
+              ) {
+                event.preventDefault();
+              }
+            }}
+            onFocusOutside={(event) => {
+              const target = event.target as HTMLElement | null;
+              if (
+                target?.closest(
+                  "[data-slot='select-content'], .mysql-query-value__content",
+                )
+              ) {
+                event.preventDefault();
+              }
+            }}
+          >
+            {builderPanel}
+          </PopoverContent>
+        </Popover>
         <Input
           ref={input}
           id={id}
@@ -127,7 +197,7 @@ function MysqlConditionInput({
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="mysql-condition__history"
+              className="mysql-condition__history hover:bg-transparent dark:hover:bg-transparent"
               aria-label={`${label} 历史记录`}
               title={`${label} 历史记录`}
               disabled={disabled}
@@ -154,7 +224,9 @@ function MysqlConditionInput({
                 </DropdownMenuItem>
               ))
             ) : (
-              <DropdownMenuItem disabled>暂无历史记录</DropdownMenuItem>
+              <div className="mysql-condition__history-empty" role="status">
+                暂无历史记录
+              </div>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
@@ -170,6 +242,7 @@ export function MysqlTableBrowser({
   table,
   tables,
   enabled,
+  visible = true,
   view = "data",
   viewRevision = 0,
   onApply,
@@ -183,6 +256,7 @@ export function MysqlTableBrowser({
   table: string;
   tables: string[];
   enabled: boolean;
+  visible?: boolean;
   view?: MysqlTableView;
   viewRevision?: number;
   onApply: MysqlRunSql;
@@ -206,6 +280,7 @@ export function MysqlTableBrowser({
   const [order, setOrder] = useState("");
   const [filter, setFilter] = useState({ where: "", order: "" });
   const [appliedFilter, setAppliedFilter] = useState({ where: "", order: "" });
+  const [builder, setBuilder] = useState<"where" | "order" | null>(null);
   const [rowStatus, setRowStatus] = useState("all");
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -230,6 +305,31 @@ export function MysqlTableBrowser({
     promise: Promise<MysqlResult>;
   } | null>(null);
   const available = useRef(enabled);
+  const onApplyRef = useRef(onApply);
+  const onDirtyRef = useRef(onDirty);
+  const whereRef = useRef(where);
+  const busyRef = useRef(busy);
+  const enabledRef = useRef(enabled);
+  const loadedData = useRef("");
+  const loadedCount = useRef("");
+  const appliedStructure = useRef("");
+  const dataKey = JSON.stringify([
+    connectionId,
+    database,
+    table,
+    page,
+    size,
+    filter.where,
+    filter.order,
+    revision,
+  ]);
+  const countKey = JSON.stringify([
+    connectionId,
+    database,
+    table,
+    filter.where,
+    revision,
+  ]);
   const lastSql = mysqlPreviewSql(
     database,
     table,
@@ -238,25 +338,81 @@ export function MysqlTableBrowser({
     filter.where,
     filter.order,
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     available.current = enabled;
-  }, [enabled]);
-  const handleDirty = useCallback(
-    (value: boolean) => {
-      dirty.current = value;
-      onDirty(value);
+    onApplyRef.current = onApply;
+    onDirtyRef.current = onDirty;
+    whereRef.current = where;
+    busyRef.current = busy;
+    enabledRef.current = enabled;
+  }, [enabled, onApply, onDirty, where, busy]);
+  const runSql = useCallback<MysqlRunSql>(
+    (sql, options) => onApplyRef.current(sql, options),
+    [],
+  );
+  const handleDirty = useCallback((value: boolean) => {
+    dirty.current = value;
+    onDirtyRef.current(value);
+  }, []);
+  const runGuarded = useCallback((action: () => void) => {
+    if (busyRef.current || !enabledRef.current) return;
+    if (dirty.current) setDiscard(() => action);
+    else action();
+  }, []);
+  const loadFilterValues = useCallback(
+    async (column: string) => {
+      const name = quoteMysqlIdentifier(column);
+      const output = await runSql(
+        `SELECT ${name}, COUNT(*) FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
+        { maxRows: 500 },
+      );
+      if (!output?.[0]) throw new Error("筛选值未能加载，请重试");
+      return output[0].rows
+        .map((row) => row[0])
+        .filter((value): value is string => value !== null);
     },
-    [onDirty],
+    [runSql, database, table],
   );
   function guard(action: () => void) {
     if (busy || !enabled) return;
     if (dirty.current) setDiscard(() => action);
     else action();
   }
+  const refreshGrid = useCallback(() => {
+    runGuarded(() => setRevision((value) => value + 1));
+  }, [runGuarded]);
+  const handleSort = useCallback(
+    (name: string, direction: "ASC" | "DESC") => {
+      runGuarded(() => {
+        const next = `${quoteMysqlIdentifier(name)} ${direction}`;
+        setOrder(next);
+        setFilter((value) => ({ ...value, order: next }));
+        setPage(1);
+      });
+    },
+    [runGuarded],
+  );
+  const handleFilter = useCallback(
+    (expression: string) => {
+      runGuarded(() => {
+        const current = whereRef.current;
+        const next = current.trim()
+          ? `(${current.trim()}) AND (${expression})`
+          : expression;
+        setWhere(next);
+        setFilter((value) => ({ ...value, where: next }));
+        setPage(1);
+      });
+    },
+    [runGuarded],
+  );
   useEffect(() => {
-    if (!enabled || dirty.current) return;
+    if (!enabled || !visible || dirty.current) return;
+    if (loadedData.current === dataKey) return;
     const id = ++generation.current;
     let disposed = false;
+    let followUpFrame = 0;
+    let followUpTimer = 0;
     const options = {
       whereClause: filter.where,
       orderBy: filter.order,
@@ -267,79 +423,126 @@ export function MysqlTableBrowser({
         setError("");
       }
     });
-    const structureKey = JSON.stringify([
+    const structureKey = JSON.stringify([connectionId, database, table]);
+    if (structure.current?.key !== structureKey) {
+      structure.current = null;
+      appliedStructure.current = "";
+      setCompleteStructure(false);
+    }
+    void mysqlInspect(
       connectionId,
+      "data",
       database,
       table,
-      revision,
-    ]);
-    if (structure.current?.key !== structureKey) {
-      const promise = mysqlInspect(
-        connectionId,
-        "columns",
-        database,
-        table,
-      ).catch((error) => {
-        if (structure.current?.promise === promise) structure.current = null;
-        throw error;
-      });
-      structure.current = { key: structureKey, promise };
-    }
-    void Promise.all([
-      mysqlInspect(
-        connectionId,
-        "data",
-        database,
-        table,
-        page - 1,
-        size,
-        options,
-      ),
-      structure.current.promise,
-    ])
-      .then(([data, structure]) => {
+      page - 1,
+      size,
+      options,
+    )
+      .then((data) => {
         if (!disposed && available.current && id === generation.current) {
+          loadedData.current = dataKey;
           setResult(data);
-          setColumns(mysqlColumns(structure));
-          setCompleteStructure(!structure.truncated);
-          setAppliedFilter(filter);
+          setAppliedFilter({ where: filter.where, order: filter.order });
         }
+        return data;
       })
       .catch((value) => {
-        if (!disposed) {
+        if (!disposed && id === generation.current) {
           setResult(null);
           setError(errorMessage(value));
         }
+        throw value;
       })
       .finally(() => {
-        if (!disposed) setBusy(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [connectionId, database, table, page, size, filter, revision, enabled]);
-  useEffect(() => {
-    if (!enabled || dirty.current) return;
-    let disposed = false;
-    queueMicrotask(() => {
-      if (!disposed) setCountError("");
-    });
-    void mysqlInspect(connectionId, "count", database, table, 0, 100, {
-      whereClause: filter.where,
-    })
-      .then((count) => {
-        if (!disposed) setTotal(count.rows[0]?.[0] ?? "0");
+        if (!disposed && id === generation.current) setBusy(false);
       })
-      .catch((value) => {
-        if (!disposed) {
-          setTotal("0");
-          setCountError(errorMessage(value));
+      .then(() => {
+        if (disposed || id !== generation.current) return;
+        if (
+          appliedStructure.current === structureKey &&
+          loadedCount.current === countKey
+        ) {
+          return;
         }
-      });
+        const runFollowUps = async () => {
+          if (disposed || id !== generation.current) return;
+          if (structure.current?.key !== structureKey) {
+            const promise = mysqlInspect(
+              connectionId,
+              "columns",
+              database,
+              table,
+            ).catch((error) => {
+              if (structure.current?.promise === promise)
+                structure.current = null;
+              throw error;
+            });
+            structure.current = { key: structureKey, promise };
+          }
+          const structureRequest = structure.current;
+          if (
+            structureRequest &&
+            appliedStructure.current !== structureKey
+          ) {
+            try {
+              const details = await structureRequest.promise;
+              if (
+                !disposed &&
+                available.current &&
+                structureRequest.key === structureKey &&
+                appliedStructure.current !== structureKey
+              ) {
+                appliedStructure.current = structureKey;
+                setColumns(mysqlColumns(details));
+                setCompleteStructure(!details.truncated);
+              }
+            } catch {
+              if (!disposed && structureRequest.key === structureKey) {
+                setCompleteStructure(false);
+              }
+            }
+          }
+          if (disposed || id !== generation.current) return;
+          if (loadedCount.current === countKey) return;
+          try {
+            const count = await mysqlInspect(
+              connectionId,
+              "count",
+              database,
+              table,
+              0,
+              100,
+              { whereClause: filter.where },
+            );
+            if (!disposed) {
+              loadedCount.current = countKey;
+              setTotal(count.rows[0]?.[0] ?? "0");
+              setCountError("");
+            }
+          } catch (value) {
+            if (!disposed) {
+              setTotal("0");
+              setCountError(errorMessage(value));
+            }
+          }
+        };
+        const startFollowUps = () => {
+          followUpTimer = window.setTimeout(() => {
+            void runFollowUps();
+          }, 0);
+        };
+        if (typeof requestAnimationFrame === "function") {
+          followUpFrame = requestAnimationFrame(startFollowUps);
+        } else {
+          startFollowUps();
+        }
+      }, () => {});
     return () => {
       disposed = true;
+      if (followUpFrame) cancelAnimationFrame(followUpFrame);
+      if (followUpTimer) window.clearTimeout(followUpTimer);
     };
-  }, [connectionId, database, table, filter.where, revision, enabled]);
+  }, [connectionId, database, table, page, size, filter.where, filter.order, revision, enabled, visible, dataKey, countKey]);
   useEffect(() => {
     if (view === "data") return;
     queueMicrotask(() => {
@@ -352,9 +555,12 @@ export function MysqlTableBrowser({
     : Math.min(Number.MAX_SAFE_INTEGER, Number(total) || 0);
   function search() {
     guard(() => {
-      setFilter({ where, order });
+      const next = { where, order };
+      const reload =
+        filter.where === next.where && filter.order === next.order && page === 1;
+      setFilter(next);
       setPage(1);
-      setRevision((value) => value + 1);
+      if (reload) setRevision((value) => value + 1);
     });
   }
   const controls = (
@@ -371,6 +577,58 @@ export function MysqlTableBrowser({
         applied={appliedFilter.where}
         historyKey={`${historyKey}:where`}
         disabled={!enabled}
+        icon={<Funnel />}
+        iconLabel="可视化筛选"
+        iconActive={Boolean(appliedFilter.where)}
+        builderOpen={visible && builder === "where"}
+        onBuilderOpenChange={(open) => setBuilder(open ? "where" : null)}
+        builderPanel={
+          <MysqlQueryBuilderDialog
+            kind="where"
+            columns={columns
+              .filter((column) => !/binary|blob|bit/i.test(column.type))
+              .map((column) => column.name)}
+            hasExisting={Boolean(appliedFilter.where)}
+            pageValues={(column) => {
+              if (!result) return [];
+              const index = result.columns.indexOf(column);
+              if (index < 0) return [];
+              return [
+                ...new Set(
+                  result.rows
+                    .map((row) => row[index])
+                    .filter((value): value is string => value !== null),
+                ),
+              ];
+            }}
+            loadValues={async (column) => {
+              const name = quoteMysqlIdentifier(column);
+              const output = await runSql(
+                `SELECT ${name}, COUNT(*) FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
+                { maxRows: 500 },
+              );
+              if (!output?.[0]) throw new Error("筛选值未能加载，请重试");
+              return output[0].rows
+                .map((row) => row[0])
+                .filter((value): value is string => value !== null);
+            }}
+            onApply={(expression) => {
+              guard(() => {
+                setWhere(expression);
+                setFilter((value) => ({ ...value, where: expression }));
+                setPage(1);
+              });
+            }}
+            onClear={() => {
+              guard(() => {
+                setWhere("");
+                setFilter((value) => ({ ...value, where: "" }));
+                setPage(1);
+              });
+            }}
+            onClose={() => setBuilder(null)}
+          />
+        }
         onChange={setWhere}
         onSearch={search}
       />
@@ -381,6 +639,33 @@ export function MysqlTableBrowser({
         applied={appliedFilter.order}
         historyKey={`${historyKey}:order`}
         disabled={!enabled}
+        icon={<ArrowUpDown />}
+        iconLabel="可视化排序"
+        iconActive={Boolean(appliedFilter.order)}
+        builderOpen={visible && builder === "order"}
+        onBuilderOpenChange={(open) => setBuilder(open ? "order" : null)}
+        builderPanel={
+          <MysqlQueryBuilderDialog
+            kind="order"
+            columns={columns.map((column) => column.name)}
+            hasExisting={Boolean(appliedFilter.order)}
+            onApply={(expression) => {
+              guard(() => {
+                setOrder(expression);
+                setFilter((value) => ({ ...value, order: expression }));
+                setPage(1);
+              });
+            }}
+            onClear={() => {
+              guard(() => {
+                setOrder("");
+                setFilter((value) => ({ ...value, order: "" }));
+                setPage(1);
+              });
+            }}
+            onClose={() => setBuilder(null)}
+          />
+        }
         onChange={setOrder}
         onSearch={search}
       />
@@ -471,6 +756,8 @@ export function MysqlTableBrowser({
             </div>
           )}
           <div className="mysql-query-conditions">{controls}</div>
+          <div className="mysql-table-viewport">
+            <div className="mysql-table-frame">
           <div className="mysql-table-content">
             {result ? (
               <MysqlDataGrid
@@ -483,38 +770,12 @@ export function MysqlTableBrowser({
                 toolbarContainer={toolbarContainer}
                 queryActionsContainer={queryActionsContainer}
                 changesContainer={changesContainer}
-                onRefresh={() => guard(() => setRevision((value) => value + 1))}
-                onApply={onApply}
-                onLoadFilterValues={async (column) => {
-                  const name = quoteMysqlIdentifier(column);
-                  const output = await onApply(
-                    `SELECT ${name}, COUNT(*) FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
-                    { maxRows: 500 },
-                  );
-                  if (!output?.[0]) throw new Error("筛选值未能加载，请重试");
-                  return output[0].rows
-                    .map((row) => row[0])
-                    .filter((value): value is string => value !== null);
-                }}
+                onRefresh={refreshGrid}
+                onApply={runSql}
+                onLoadFilterValues={loadFilterValues}
                 onDirty={handleDirty}
-                onSort={(name, direction) =>
-                  guard(() => {
-                    const next = `${quoteMysqlIdentifier(name)} ${direction}`;
-                    setOrder(next);
-                    setFilter((value) => ({ ...value, order: next }));
-                    setPage(1);
-                  })
-                }
-                onFilter={(expression) =>
-                  guard(() => {
-                    const next = where.trim()
-                      ? `(${where.trim()}) AND (${expression})`
-                      : expression;
-                    setWhere(next);
-                    setFilter((value) => ({ ...value, where: next }));
-                    setPage(1);
-                  })
-                }
+                onSort={handleSort}
+                onFilter={handleFilter}
                 offset={(page - 1) * size}
               />
             ) : (
@@ -528,10 +789,25 @@ export function MysqlTableBrowser({
               <div className="mysql-data-timing">
                 <span>{result?.elapsedMs ?? 0} ms</span>
                 <span>{countError ? "行数未知" : `共 ${total} 行`}</span>
-                <button className="host-link" onClick={() => setShowSql(true)}>
-                  <Code2 />
-                  查看 SQL
-                </button>
+                <Popover open={showSql && visible} onOpenChange={setShowSql}>
+                  <PopoverTrigger asChild>
+                    <button type="button" className="host-link">
+                      <Code2 />
+                      查看 SQL
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    side="top"
+                    align="start"
+                    className="mysql-sql-popover"
+                  >
+                    <div className="mysql-sql-popover__header">
+                      <span>查询 SQL</span>
+                      <CopyButton label="复制 SQL" value={lastSql} />
+                    </div>
+                    <pre>{lastSql}</pre>
+                  </PopoverContent>
+                </Popover>
               </div>
               <div ref={setChangesContainer} />
             </div>
@@ -554,6 +830,8 @@ export function MysqlTableBrowser({
               }
             />
           </footer>
+            </div>
+          </div>
         </div>
         {properties && (
           <MysqlTableInspector
@@ -568,25 +846,13 @@ export function MysqlTableBrowser({
           />
         )}
       </div>
-      <Dialog open={showSql && enabled} onOpenChange={setShowSql}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>查询 SQL</DialogTitle>
-            <DialogDescription>当前表数据查询</DialogDescription>
-          </DialogHeader>
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-xs">
-            {lastSql}
-          </pre>
-          <CopyButton label="复制 SQL" value={lastSql} />
-        </DialogContent>
-      </Dialog>
       <Dialog
-        open={!!discard && enabled}
+        open={!!discard && visible}
         onOpenChange={(open) => {
           if (!open) setDiscard(null);
         }}
       >
-        <DialogContent>
+        <DialogContent className="mysql-table-dialog">
           <DialogHeader>
             <DialogTitle>放弃未提交的变更？</DialogTitle>
             <DialogDescription>

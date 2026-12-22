@@ -74,12 +74,14 @@ export function MysqlCatalogPanel({
   target,
   state,
   enabled,
+  shown = true,
   onOpen,
 }: {
   connection: DatabaseConnection;
   target: DatabaseTarget;
   state: DatabaseConnectionsState;
   enabled: boolean;
+  shown?: boolean;
   onOpen: (
     target: DatabaseTarget,
     draft?: string,
@@ -824,7 +826,7 @@ export function MysqlCatalogPanel({
           />
         )}
       </div>
-      {enabled && editing !== null ? (
+      {shown && editing !== null ? (
         <MysqlTableEditor
           connectionId={connection.id}
           database={database}

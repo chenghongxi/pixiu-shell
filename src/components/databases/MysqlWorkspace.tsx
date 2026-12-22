@@ -1,4 +1,5 @@
 import {
+  startTransition,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -143,7 +144,19 @@ export function MysqlWorkspace({
     const connection = state.connections.find(
       (item) => item.id === tab.connectionId,
     );
-    if (connection) state.selectResource(connection, tab.target);
+    if (!connection) return;
+    const selection = state.selection;
+    if (
+      selection?.connectionId === connection.id &&
+      selection.target.kind === tab.target.kind &&
+      selection.target.database === tab.target.database &&
+      selection.target.name === tab.target.name &&
+      selection.target.category === tab.target.category
+    )
+      return;
+    startTransition(() => {
+      state.selectResource(connection, tab.target);
+    });
   }
   function open(
     connection: DatabaseConnection,
@@ -522,7 +535,8 @@ export function MysqlWorkspace({
         </Button>
       </div>
       {tabs.map((tab) => {
-        const visible = enabled && !!active && tab.id === selected;
+        const visible = tab.id === selected;
+        const live = enabled && !!active;
         const connection = state.connections.find(
           (item) => item.id === tab.connectionId,
         );
@@ -540,6 +554,7 @@ export function MysqlWorkspace({
           <div
             key={tab.id}
             hidden={tab.id !== selected}
+            inert={tab.id !== selected ? true : undefined}
             className="mysql-work-pane"
           >
             {tab.target.kind === "connection" ||
@@ -548,7 +563,8 @@ export function MysqlWorkspace({
                 connection={connection}
                 target={tab.target}
                 state={state}
-                enabled={visible}
+                enabled={live}
+                shown={visible}
                 onOpen={(target, draft, view) =>
                   open(connection, target, draft, view)
                 }
@@ -567,7 +583,8 @@ export function MysqlWorkspace({
                 )}
                 view={tab.view}
                 viewRevision={tab.viewRevision}
-                enabled={visible}
+                enabled={live}
+                visible={visible}
                 readOnly={tab.target.kind === "view"}
                 onApply={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
@@ -581,7 +598,7 @@ export function MysqlWorkspace({
                 tables={tables}
                 sql={tab.sql}
                 enabled={enabled}
-                visible={visible}
+                visible={live && visible}
                 busy={tab.busy}
                 onChange={(sql) => patch(tab.id, { sql, dirty: true })}
                 onDatabase={(database) => {
@@ -598,7 +615,7 @@ export function MysqlWorkspace({
               <MysqlObjectPanel
                 connectionId={connection.id}
                 target={tab.target}
-                enabled={visible}
+                enabled={live}
               />
             )}
           </div>

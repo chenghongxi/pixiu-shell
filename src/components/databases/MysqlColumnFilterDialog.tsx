@@ -130,7 +130,7 @@ export function MysqlColumnFilterDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="mysql-column-filter">
+      <DialogContent className="mysql-table-dialog mysql-column-filter">
         <DialogHeader>
           <DialogTitle>筛选 · {column}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -160,7 +160,7 @@ export function MysqlColumnFilterDialog({
                     <SelectTrigger aria-label={`筛选条件 ${index + 1}`}>
                       <SelectValue />
                     </SelectTrigger>
-                    <SelectContent position="popper">
+                    <SelectContent position="popper" className="mysql-table-select-content">
                       {Object.entries(mysqlFilterLabels).map(
                         ([value, label]) => (
                           <SelectItem key={value} value={value}>
