@@ -11359,7 +11359,7 @@ body .host-search-dialog > .host-search-results {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: 20px 12px 12px;
+  padding: 0 12px 12px;
 }
 .mysql-catalog-frame {
   display: flex;
@@ -11367,7 +11367,7 @@ body .host-search-dialog > .host-search-results {
   flex: 0 1 auto;
   min-height: 0;
   overflow: hidden;
-  padding: 0 12px 12px;
+  padding: 12px 20px 7px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--card);
@@ -11517,7 +11517,7 @@ body .host-search-dialog > .host-search-results {
 .mysql-catalog-list > .mysql-list-toolbar {
   flex-shrink: 0;
   margin: 0;
-  padding: 20px 12px 0;
+  padding: 12px 12px;
   border-bottom: 0;
 }
 .mysql-catalog-selection {
