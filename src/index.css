@@ -11871,6 +11871,41 @@ body .host-search-dialog > .host-search-results {
   width: 13px;
   height: 13px;
 }
+.mysql-sessions .mysql-history__search {
+  width: clamp(160px, 100cqw - 440px, 400px);
+}
+.mysql-sessions__command::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 2px;
+  background: currentColor;
+}
+.mysql-history__more .mysql-history__group:only-child {
+  border: 0;
+  padding-block: 0;
+}
+.mysql-sessions .mysql-catalog-table__selection input {
+  vertical-align: middle;
+  accent-color: var(--primary);
+}
+@container (max-width: 600px) {
+  .mysql-sessions .mysql-history__filters {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) repeat(4, 32px);
+  }
+  .mysql-sessions .mysql-history__search {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .mysql-sessions .mysql-history__filters [data-slot="select-trigger"] {
+    width: 100%;
+  }
+}
 .mysql-work-pane,
 .mysql-table-browser,
 .mysql-console,

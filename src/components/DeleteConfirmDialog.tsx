@@ -30,6 +30,7 @@ export function DeleteConfirmDialog({
   label,
   hint,
   confirmText = "删除",
+  loadingText = "删除中…",
   loading = false,
   onOpenChange,
   onConfirm,
@@ -40,6 +41,7 @@ export function DeleteConfirmDialog({
   label: string;
   hint?: string;
   confirmText?: string;
+  loadingText?: string;
   loading?: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
@@ -81,7 +83,7 @@ export function DeleteConfirmDialog({
             取消
           </Button>
           <Button disabled={loading} onClick={onConfirm}>
-            {loading ? "删除中…" : confirmText}
+            {loading ? loadingText : confirmText}
           </Button>
         </DialogFooter>
       </DialogContent>

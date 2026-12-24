@@ -44,6 +44,8 @@ import {
   type QueryRecord,
 } from "@/lib/mysql-history";
 import { MysqlResultTable } from "./MysqlResultTable";
+import { MysqlOverview } from "./MysqlOverview";
+import { MysqlSessions } from "./MysqlSessions";
 import { MysqlCatalogPanel } from "./MysqlCatalogPanel";
 import { MysqlTableBrowser } from "./MysqlTableBrowser";
 import { MysqlConsole } from "./MysqlConsole";
@@ -674,7 +676,8 @@ export function MysqlWorkspace({
               />
             ) : (
               <MysqlObjectPanel
-                connectionId={connection.id}
+                connection={connection}
+                catalog={state.catalog}
                 target={target}
                 enabled={live}
               />
@@ -711,17 +714,25 @@ export function MysqlWorkspace({
 }
 
 function MysqlObjectPanel({
-  connectionId,
+  connection,
+  catalog,
   target,
   enabled,
 }: {
-  connectionId: string;
+  connection: DatabaseConnection;
+  catalog: DatabaseConnectionsState["catalog"];
   target: DatabaseTarget;
   enabled: boolean;
 }) {
+  const connectionId = connection.id;
   const [result, setResult] = useState<MysqlResult | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const { load } = catalog;
+  useEffect(() => {
+    if (enabled && target.kind === "overview") void load(connectionId);
+  }, [connectionId, enabled, target.kind, load]);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
@@ -751,6 +762,26 @@ function MysqlObjectPanel({
     revision,
     enabled,
   ]);
+  if (target.kind === "overview") {
+    return (
+      <MysqlOverview
+        connection={connection}
+        catalog={catalog.entries[catalogKey(connectionId)]}
+        result={result}
+        error={error}
+      />
+    );
+  }
+  if (target.kind === "sessions") {
+    return (
+      <MysqlSessions
+        connectionId={connectionId}
+        result={result}
+        error={error}
+        onRefresh={refresh}
+      />
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
       <div className="flex shrink-0 items-center justify-between">
@@ -762,7 +793,7 @@ function MysqlObjectPanel({
           size="icon-sm"
           title="刷新结果"
           aria-label="刷新结果"
-          onClick={() => setRevision((value) => value + 1)}
+          onClick={refresh}
         >
           <RefreshCw />
         </Button>
