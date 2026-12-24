@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, LoaderCircle } from "lucide-react";
-import { checkOnStartup, checkUpdate, useUpdateState } from "@/lib/update";
+import { appInfo, checkOnStartup, checkUpdate, useUpdateState } from "@/lib/update";
 import { Button } from "./ui/button";
 
 export function UpdateButton({
@@ -11,21 +11,27 @@ export function UpdateButton({
   onOpen: () => void;
 }) {
   const { busy, installing, outcome } = useUpdateState();
+  const [installedVersion, setInstalledVersion] = useState("");
   const started = useRef(false);
   useEffect(() => {
     if (!ready || started.current) return;
     started.current = true;
+    void appInfo()
+      .then((info) => setInstalledVersion(info.version))
+      .catch(() => undefined);
     if (checkOnStartup()) void checkUpdate();
   }, [ready]);
 
   const version = outcome?.state === "available" ? outcome.latest : null;
-  const label = installing
+  const current = installedVersion || outcome?.current;
+  const action = installing
     ? "正在更新，查看进度"
     : busy
       ? "正在检查更新"
       : version
         ? `发现新版本 ${version}，查看更新`
         : "检查更新";
+  const label = current ? `${action}（当前版本：${current}）` : action;
 
   return (
     <Button

@@ -30,7 +30,7 @@ const baseColumns = [
   column("duration", "执行耗时", 106),
   column("database", "数据库", 130),
   column("table", "主表", 116),
-  column("source", "来源", 84),
+  column("source", "来源", 100),
   column("status", "状态", 80),
   column("sql", "SQL 摘要"),
 ];
@@ -101,6 +101,8 @@ function QueryDetail({
     </MysqlSqlDetail>
   );
 }
+
+const actionColumnWidth = 132;
 
 export function MysqlQueryHistory({
   items,
@@ -322,7 +324,7 @@ export function MysqlQueryHistory({
               },
               {
                 label: "来源",
-                options: ["全部来源", "控制台", "数据表"],
+                options: ["全部来源", "SQL 控制台", "数据表"],
                 value: source,
                 set: setSource,
               },
@@ -370,7 +372,7 @@ export function MysqlQueryHistory({
               style={{
                 minWidth: visible.reduce(
                   (sum, c) => sum + (c.width || 190),
-                  116,
+                  actionColumnWidth,
                 ),
               }}
             >
@@ -378,7 +380,7 @@ export function MysqlQueryHistory({
                 {visible.map((c) => (
                   <col key={c.id} style={{ width: c.width || undefined }} />
                 ))}
-                <col style={{ width: 116 }} />
+                <col style={{ width: actionColumnWidth }} />
               </colgroup>
               <thead>
                 <tr>
@@ -439,7 +441,7 @@ export function MysqlQueryHistory({
                             className="host-link"
                             onClick={() => onOpen(item)}
                           >
-                            新建查询
+                            SQL 控制台
                           </button>
                         </div>
                       </td>

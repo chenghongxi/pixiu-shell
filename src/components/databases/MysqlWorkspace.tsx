@@ -8,12 +8,11 @@ import {
 } from "react";
 import {
   ArrowLeft,
-  Code2,
   Database,
+  FileCode2,
   Gauge,
   History,
   LoaderCircle,
-  Plus,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -206,7 +205,7 @@ export function MysqlWorkspace({
     }
     const title =
       target.kind === "query"
-        ? `查询 ${++sequence.current}`
+        ? `SQL 控制台 ${++sequence.current}`
         : target.kind === "connection"
           ? connection.name
           : target.kind === "database"
@@ -332,7 +331,7 @@ export function MysqlWorkspace({
     return new Promise((resolve, reject) => {
       const request: PendingSql = {
         tabId: tab.id,
-        source: tab.target.kind === "query" ? "控制台" : "数据表",
+        source: tab.target.kind === "query" ? "SQL 控制台" : "数据表",
         connection,
         database: tab.target.database,
         sql,
@@ -481,7 +480,7 @@ export function MysqlWorkspace({
                 {tab.busy ? (
                   <LoaderCircle className="animate-spin" />
                 ) : tab.target.kind === "query" ? (
-                  <Code2 />
+                  <FileCode2 />
                 ) : tab.target.kind === "history" ? (
                   <History />
                 ) : (
@@ -510,11 +509,12 @@ export function MysqlWorkspace({
             <Button
               variant="ghost"
               size="icon-sm"
+              className="w-7"
               title="实例管理"
               aria-label="实例管理"
               disabled={!active}
             >
-              <Gauge />
+              <Gauge className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -531,6 +531,7 @@ export function MysqlWorkspace({
         <Button
           variant="ghost"
           size="icon-sm"
+          className="w-7"
           title="查询历史"
           aria-label="查询历史"
           disabled={!active}
@@ -538,18 +539,19 @@ export function MysqlWorkspace({
             active && open(active, { kind: "history", database: currentDatabase })
           }
         >
-          <History />
+          <History className="size-3.5" />
         </Button>
         <Button
           variant="ghost"
           size="icon-sm"
-          title="新建查询"
-          aria-label="新建查询"
+          className="mr-1.5 w-7"
+          title="SQL 控制台"
+          aria-label="SQL 控制台"
           onClick={() =>
             active && open(active, { kind: "query", database: currentDatabase })
           }
         >
-          <Plus />
+          <FileCode2 className="size-3.5" />
         </Button>
       </div>
       {tabs.map((tab) => {

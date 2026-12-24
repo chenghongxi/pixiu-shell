@@ -5,7 +5,7 @@ export interface QueryRecord {
   connectionId: string;
   connectionName: string;
   database: string;
-  source: "控制台" | "数据表";
+  source: "SQL 控制台" | "数据表";
   time: number;
   elapsedMs: number;
   sql: string;

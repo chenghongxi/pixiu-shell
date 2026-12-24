@@ -263,7 +263,7 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
             className={itemClass}
             onSelect={() => query(mysqlTableSql(database, table))}
           >
-            新建查询
+            SQL 控制台
           </ContextMenu.Item>
           <ContextMenu.Item
             className={itemClass}

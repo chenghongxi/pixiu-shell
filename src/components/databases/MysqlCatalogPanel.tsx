@@ -5,7 +5,6 @@ import {
   ChevronsUpDown,
   ChevronDown,
   ChevronRight,
-  FileCode2,
   LoaderCircle,
   RefreshCw,
   Search,
@@ -294,10 +293,6 @@ export function MysqlCatalogPanel({
             </span>
           </span>
         </div>
-        <Button variant="outline" size="sm" onClick={() => query()}>
-          <FileCode2 />
-          SQL 控制台
-        </Button>
       </header>
       <div className="mysql-object-layout">
         <div className="mysql-catalog-list flex-1">

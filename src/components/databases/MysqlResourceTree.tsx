@@ -175,7 +175,7 @@ function DatabaseBranch({
       >
         <FileCode2 />
         <span>
-          <strong>新建查询</strong>
+          <strong>SQL 控制台</strong>
         </span>
       </button>
     </ResourceBranch>

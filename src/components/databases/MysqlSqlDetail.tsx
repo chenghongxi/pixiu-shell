@@ -122,7 +122,7 @@ export function MysqlSqlDetail({
             </CopyButton>
             {onOpen && (
               <button type="button" className="host-link" onClick={onOpen}>
-                在新查询中打开
+                在 SQL 控制台中打开
               </button>
             )}
           </div>
