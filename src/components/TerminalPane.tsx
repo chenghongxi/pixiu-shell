@@ -6,6 +6,7 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { recordVisit } from "@/lib/recent-connections";
 import {
   isAutomaticReadOnly,
   cleanDiagnosticOutput,
@@ -588,6 +589,10 @@ export function TerminalPane({
       // Ignore transient storage errors for inline suggestions.
     }
   }, []);
+  useEffect(() => {
+    if (status === "connected" && target.mode !== "shell")
+      recordVisit("host", target.id);
+  }, [status, target.id, target.mode]);
   useEffect(() => {
     if (status !== "connected") return;
     void loadHistoryCache();

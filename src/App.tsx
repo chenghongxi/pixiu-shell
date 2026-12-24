@@ -20,6 +20,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -81,6 +82,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { ObjectStorageFolderIcon } from "@/components/ObjectStorageFolderIcon";
 import { AssistantIcon, MonitorIcon } from "@/components/MonitorIcon";
 import { HostEditor } from "@/components/HostEditor";
+import { HomePage } from "@/components/HomePage";
+import { connectionEntries } from "@/lib/connection-search";
 import { SettingsPage } from "@/components/SettingsPage";
 import { SidebarResizeHandle } from "@/components/SidebarResizeHandle";
 import { DatabasesPage } from "@/components/DatabasesPage";
@@ -91,8 +94,7 @@ import { HostTree } from "@/components/HostTree";
 import { GroupPath } from "@/components/GroupPath";
 import { ResourceListNotice } from "@/components/ResourceListNotice";
 import {
-  APP_NAV_ACTIONS,
-  APP_NAV_PLACES,
+  APP_NAV,
   type AppNavItem,
   type AppView,
 } from "@/lib/app-nav";
@@ -211,7 +213,7 @@ export default function App() {
         : "bash",
   );
   const [ready, setReady] = useState(!desktop);
-  const [view, setView] = useState<AppView>("workspace");
+  const [view, setView] = useState<AppView>("home");
   const databases = useDatabaseConnections(ready && !lockStatus.locked);
   const [settingsTab, setSettingsTab] = useState("appearance");
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
@@ -246,7 +248,7 @@ export default function App() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(),
   );
-  const [hostTreeOpen, setHostTreeOpen] = useState(true);
+  const [hostTreeOpen, setHostTreeOpen] = useState(false);
   const hostTreeRef = useRef<HTMLDivElement>(null);
   const hostTreeMenuRef = useRef<HTMLDivElement>(null);
   const [hostTreeMenu, setHostTreeMenu] = useState<
@@ -269,6 +271,7 @@ export default function App() {
   const [movingHostSaving, setMovingHostSaving] = useState(false);
   const [revealRevision, setRevealRevision] = useState(0);
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
+  const homeSearch = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -633,10 +636,10 @@ export default function App() {
     const editing =
       element?.closest('input,textarea,[contenteditable="true"]') &&
       !element.closest(".terminal-surface");
-    const blocked =
-      view !== "workspace" ||
-      editing ||
-      document.querySelector('[role="dialog"]');
+    const dialogOpen = document.querySelector('[role="dialog"]');
+    const homeAction =
+      view === "home" && (action === "newShell" || action === "fullscreen");
+    const blocked = (view !== "workspace" && !homeAction) || editing || dialogOpen;
     if (!action) {
       const custom = (preferences.userShortcuts ?? []).find(
         (item) => item.binding && shortcutMatches(event, item.binding),
@@ -658,6 +661,12 @@ export default function App() {
     event.preventDefault();
     event.stopPropagation();
     if (action === "search") {
+      if (homeSearch.current) {
+        if (dialogOpen) return;
+        homeSearch.current.focus();
+        homeSearch.current.select();
+        return;
+      }
       setHostSearchOpen((value) => !value);
       return;
     }
@@ -1028,7 +1037,7 @@ export default function App() {
     }
     openConnection(host, purpose);
   }
-  const hosts = localHosts.map(fromLocal);
+  const hosts = useMemo(() => localHosts.map(fromLocal), [localHosts]);
   const selected = hosts.find((host) => host.id === selectedId);
   const activeSession = sessions.find((session) => session.id === active);
   const hostAiActive =
@@ -1160,8 +1169,28 @@ export default function App() {
     selectedId,
     activeSession?.host.id,
   ]);
-  function isNavActive(item: AppNavItem) {
-    return !!item.view && view === item.view;
+  function searchEntries() {
+    return connectionEntries({
+      hosts,
+      databases: databases.connections,
+      sessions: sessions.map((session) => ({
+        id: session.id,
+        name: sessionTitle(session),
+        host: session.host,
+        local: session.target.mode === "shell",
+        open: () => {
+          activateSession(session);
+          requestAnimationFrame(() =>
+            terminalHandles.current.get(session.id)?.focus(),
+          );
+        },
+      })),
+      onHost: (host) => void connect(host),
+      onDatabase: (connection) => {
+        databases.openResource(connection, { kind: "connection", database: "" });
+        setView("databases");
+      },
+    });
   }
   function selectNav(item: AppNavItem) {
     if (item.id === "local-shell") {
@@ -1170,10 +1199,6 @@ export default function App() {
     }
     if (item.id === "lock") {
       void lockWorkspace();
-      return;
-    }
-    if (item.view === "settings") {
-      settings();
       return;
     }
     if (item.id === "hosts") {
@@ -1195,7 +1220,7 @@ export default function App() {
   }
   function renderNavItem(item: AppNavItem) {
     const Icon = item.icon;
-    const active = isNavActive(item);
+    const active = view === item.view;
     return (
       <Button
         key={item.id}
@@ -1318,11 +1343,11 @@ export default function App() {
             <button
               type="button"
               className="window-brand"
-              title="PiXiu SHELL"
-              aria-label="PiXiu SHELL"
-              onClick={() => setView("workspace")}
+              title="Pixiu Shell"
+              aria-label="Pixiu Shell"
+              onClick={() => setView("home")}
             >
-              <span className="window-brand__name">PiXiu SHELL</span>
+              <span className="window-brand__name">Pixiu Shell</span>
             </button>
           </div>
           <div className="window-drag-space" />
@@ -1456,10 +1481,9 @@ export default function App() {
         </header>
         <aside className="sidebar app-nav" aria-label="主导航">
           <nav className="app-nav__list app-nav__places" aria-label="功能模块">
+            {renderNavItem(APP_NAV.home)}
             <div className="app-nav__host-section">
-              {APP_NAV_PLACES.filter((item) => item.id === "hosts").map(
-                renderNavItem,
-              )}
+              {renderNavItem(APP_NAV.hosts)}
               <div
                 ref={hostTreeRef}
                 id="sidebar-host-tree"
@@ -1521,13 +1545,9 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-            {APP_NAV_PLACES.filter(
-              (item) => item.id !== "hosts" && item.id !== "databases",
-            ).map(renderNavItem)}
+            {renderNavItem(APP_NAV.shell)}
             <div className="app-nav__host-section">
-              {APP_NAV_PLACES.filter((item) => item.id === "databases").map(
-                renderNavItem,
-              )}
+              {renderNavItem(APP_NAV.databases)}
               <div
                 id="sidebar-database-tree"
                 className="host-tree app-nav__host-tree"
@@ -1544,9 +1564,7 @@ export default function App() {
           </nav>
           <div className="app-nav__spacer" />
           <nav className="app-nav__list" aria-label="快捷操作">
-            {APP_NAV_ACTIONS.filter((item) => item.id !== "settings").map(
-              renderNavItem,
-            )}
+            {renderNavItem(APP_NAV.lock)}
             <Button
               type="button"
               variant="ghost"
@@ -1715,6 +1733,32 @@ export default function App() {
           ) : null}
           <div className="terminal-workspace">
             <div className="session-layout">
+              {view === "home" && !lockStatus.locked && (
+                <HomePage
+                  entries={searchEntries()}
+                  searchRef={homeSearch}
+                  loading={loading || databases.loading || !ready}
+                  onShell={newSystemShell}
+                  onCreateHost={() => setHostCreateOpen(true)}
+                  onCreateDatabase={() => {
+                    databases.setEditor("new");
+                    setView("databases");
+                  }}
+                  onAllHosts={() => {
+                    setHostTreeOpen(true);
+                    selectHostGroup(null);
+                  }}
+                  onAllDatabases={() => {
+                    databases.setTreeOpen(true);
+                    databases.showList();
+                    setView("databases");
+                  }}
+                  onImport={() => setWorkspaceBatchImportOpen(true)}
+                  onKeys={() => settings("identities")}
+                  onShortcuts={() => settings("shortcuts")}
+                  onAssistant={() => setAiOpen(true)}
+                />
+              )}
               <div
                 className="settings-container session-content"
                 hidden={view !== "settings"}
@@ -2423,27 +2467,13 @@ export default function App() {
         </main>
         {hostSearchOpen ? (
           <HostSearch
-            hosts={hosts}
-            sessions={sessions.map((session) => ({
-              id: session.id,
-              name: sessionTitle(session),
-              host: session.host,
-            }))}
+            entries={searchEntries()}
             onClose={() => {
               setHostSearchOpen(false);
-              requestAnimationFrame(() =>
-                terminalHandles.current.get(active)?.focus(),
-              );
-            }}
-            onHost={(host) => void connect(host)}
-            onSession={(id) => {
-              const session = sessions.find((session) => session.id === id);
-              if (session) {
-                activateSession(session);
+              if (view === "workspace")
                 requestAnimationFrame(() =>
-                  terminalHandles.current.get(id)?.focus(),
+                  terminalHandles.current.get(active)?.focus(),
                 );
-              }
             }}
           />
         ) : null}

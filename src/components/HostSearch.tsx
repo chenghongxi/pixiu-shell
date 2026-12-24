@@ -1,5 +1,11 @@
 import { useId, useState } from "react";
-import { Search, Server, TerminalSquare, ArrowUpRight } from "lucide-react";
+import {
+  Search,
+  Server,
+  TerminalSquare,
+  ArrowUpRight,
+  Database,
+} from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -7,60 +13,34 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { SearchInput } from "./ui/input";
-import type { Host } from "@/lib/api";
+import {
+  matchConnections,
+  type ConnectionEntry,
+} from "@/lib/connection-search";
+
+const sections = {
+  session: { icon: TerminalSquare, label: "已打开的终端", action: "切换终端" },
+  host: { icon: Server, label: "主机", action: "离线主机" },
+  database: { icon: Database, label: "数据库", action: "连接数据库" },
+};
+
 export function HostSearch({
-  hosts,
-  sessions,
+  entries: resources,
   onClose,
-  onHost,
-  onSession,
 }: {
-  hosts: Host[];
-  sessions: { id: string; name: string; host: Host }[];
+  entries: ConnectionEntry[];
   onClose: () => void;
-  onHost: (host: Host) => void;
-  onSession: (id: string) => void;
 }) {
   const [query, setQuery] = useState(""),
     [index, setIndex] = useState(0);
   const id = useId();
-  const match = (host: Host, name: string) =>
-    [
-      name,
-      host.address,
-      ...(host.searchAddresses ?? []),
-      ...(host.groupPaths ?? [host.group]),
-      ...host.tags,
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(query.trim().toLowerCase());
-  const entries = [
-    ...sessions
-      .filter((session) => match(session.host, session.name))
-      .map((session) => ({
-        key: `session:${session.id}`,
-        kind: "session",
-        name: session.name,
-        host: session.host,
-        select: () => onSession(session.id),
-      })),
-    ...hosts
-      .filter((host) => match(host, host.name))
-      .map((host) => ({
-        key: `host:${host.mode}:${host.id}`,
-        kind: "host",
-        name: host.name,
-        host,
-        select: () => onHost(host),
-      })),
-  ];
+  const entries = matchConnections(resources, query);
   const selected = Math.min(index, Math.max(0, entries.length - 1));
   function pick(position: number) {
     const entry = entries[position];
     if (entry) {
       onClose();
-      entry.select();
+      entry.open();
     }
   }
   function move(next: number) {
@@ -99,9 +79,9 @@ export function HostSearch({
         showCloseButton={false}
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
-        <DialogTitle className="sr-only">搜索主机与终端</DialogTitle>
+        <DialogTitle className="sr-only">快速连接</DialogTitle>
         <DialogDescription className="sr-only">
-          输入主机名、IP、分组或标签，方向键选择，回车连接主机或切换已有终端。
+          输入名称、IP、分组或标签，方向键选择，回车连接或切换已有终端。
         </DialogDescription>
         <div className="host-search-input">
           <Search />
@@ -114,8 +94,8 @@ export function HostSearch({
               entries.length ? `${id}-${selected}` : undefined
             }
             aria-autocomplete="list"
-            aria-label="搜索主机与终端"
-            placeholder="搜索主机、IP、标签或已打开的终端…"
+            aria-label="搜索主机、数据库与终端"
+            placeholder="搜索主机、数据库、IP、标签或已打开的终端…"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -147,41 +127,38 @@ export function HostSearch({
           id={`${id}-results`}
           aria-label="搜索结果"
         >
-          {entries.map((entry, i) => (
-            <div key={entry.key}>
-              {i === 0 || entries[i - 1].kind !== entry.kind ? (
-                <div className="host-search-section">
-                  {entry.kind === "session" ? "已打开的终端" : "主机"}
-                </div>
-              ) : null}
-              <button
-                type="button"
-                role="option"
-                tabIndex={-1}
-                id={`${id}-${i}`}
-                aria-selected={i === selected}
-                className="host-search-result"
-                onMouseMove={() => setIndex(i)}
-                onClick={() => pick(i)}
-              >
-                <span className={`host-search-symbol ${entry.kind}`}>
-                  {entry.kind === "session" ? <TerminalSquare /> : <Server />}
-                </span>
-                <span>
-                  <strong>{entry.name}</strong>
-                  <small>
-                    {entry.host.address} · {entry.host.group}
-                  </small>
-                </span>
-                <em>
-                  {entry.kind === "session" ? "切换终端" : "离线主机"}
-                </em>
-                <ArrowUpRight />
-              </button>
-            </div>
-          ))}
+          {entries.map((entry, i) => {
+            const { icon: Icon, label, action } = sections[entry.kind];
+            return (
+              <div key={entry.key}>
+                {i === 0 || entries[i - 1].kind !== entry.kind ? (
+                  <div className="host-search-section">{label}</div>
+                ) : null}
+                <button
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  id={`${id}-${i}`}
+                  aria-selected={i === selected}
+                  className="host-search-result"
+                  onMouseMove={() => setIndex(i)}
+                  onClick={() => pick(i)}
+                >
+                  <span className={`host-search-symbol ${entry.kind}`}>
+                    <Icon />
+                  </span>
+                  <span>
+                    <strong>{entry.name}</strong>
+                    <small>{entry.detail}</small>
+                  </span>
+                  <em>{action}</em>
+                  <ArrowUpRight />
+                </button>
+              </div>
+            );
+          })}
           {!entries.length ? (
-            <p className="host-search-empty">没有匹配的主机或终端</p>
+            <p className="host-search-empty">没有匹配的主机、数据库或终端</p>
           ) : null}
         </div>
         <footer>

@@ -8577,7 +8577,7 @@ body .host-search-dialog > .host-search-results {
 }
 /* 窄窗口让停靠区浮在终端之上；grid-area 必须置回 auto，否则绝对定位的包含块会是 0 宽的网格轨道。 */
 @media (max-width: 1150px) {
-  .session-layout > .panel-dock {
+  .session-layout:not(:has(> .home-page)) > .panel-dock {
     position: absolute;
     z-index: 10;
     grid-area: auto;

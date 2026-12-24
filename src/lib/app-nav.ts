@@ -1,13 +1,13 @@
 import {
   Database,
+  House,
   LockKeyhole,
   Server,
-  Settings2,
   TerminalSquare,
   type LucideIcon,
 } from "lucide-react";
 
-export type AppView = "workspace" | "databases" | "settings";
+export type AppView = "home" | "workspace" | "databases" | "settings";
 
 export type AppNavItem = {
   id: string;
@@ -17,30 +17,27 @@ export type AppNavItem = {
   view?: AppView;
 };
 
-export const APP_NAV_PLACES: AppNavItem[] = [
-  { id: "hosts", label: "主机", icon: Server, kind: "page", view: "workspace" },
-  {
+export const APP_NAV = {
+  home: { id: "home", label: "首页", icon: House, kind: "page", view: "home" },
+  hosts: {
+    id: "hosts",
+    label: "主机",
+    icon: Server,
+    kind: "page",
+    view: "workspace",
+  },
+  shell: {
     id: "local-shell",
     label: "本机终端",
     icon: TerminalSquare,
     kind: "action",
   },
-  {
+  databases: {
     id: "databases",
     label: "数据库",
     icon: Database,
     kind: "page",
     view: "databases",
   },
-];
-
-export const APP_NAV_ACTIONS: AppNavItem[] = [
-  { id: "lock", label: "锁定", icon: LockKeyhole, kind: "action" },
-  {
-    id: "settings",
-    label: "设置",
-    icon: Settings2,
-    kind: "page",
-    view: "settings",
-  },
-];
+  lock: { id: "lock", label: "锁定", icon: LockKeyhole, kind: "action" },
+} satisfies Record<string, AppNavItem>;

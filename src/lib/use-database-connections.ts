@@ -9,6 +9,7 @@ import {
   type DatabaseOpenOptions,
 } from "./databases";
 import { catalogKey, useMysqlCatalog } from "./use-mysql-catalog";
+import { recordVisit } from "./recent-connections";
 
 export function useDatabaseConnections(enabled: boolean) {
   const [connections, setConnections] = useState<DatabaseConnection[]>([]);
@@ -21,7 +22,7 @@ export function useDatabaseConnections(enabled: boolean) {
   const [remove, setRemove] = useState<DatabaseConnection[]>([]);
   const [group, setGroup] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeOpen, setTreeOpen] = useState(false);
   const [groupBy, setGroupByState] = useState<"group" | "tag">(() => {
     try {
       return localStorage.getItem("pixiu-mysql-sidebar-group-by") === "tag"
@@ -254,6 +255,7 @@ export function useDatabaseConnections(enabled: boolean) {
       target: DatabaseTarget,
       options?: DatabaseOpenOptions,
     ) {
+      recordVisit("database", connection.id);
       selectResource(connection, target);
       setRequest({ id: crypto.randomUUID(), connection, target, options });
     },
