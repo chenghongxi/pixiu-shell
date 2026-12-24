@@ -301,6 +301,13 @@ fn inspect_sql(request: &InspectRequest) -> Result<String> {
     Ok(match request.kind {
         InspectKind::Databases => DATABASES_SQL.into(),
         InspectKind::Overview => "SELECT VERSION() AS version, @@hostname AS hostname, @@port AS port, CURRENT_USER() AS user, @@character_set_server AS charset, @@collation_server AS collation, @@max_connections AS max_connections, @@read_only AS read_only".into(),
+        InspectKind::GlobalStatus => concat!(
+            "SHOW GLOBAL STATUS WHERE Variable_name IN (",
+            "'Uptime','Threads_connected','Threads_running','Slow_queries',",
+            "'Questions','Com_commit','Com_rollback','Bytes_received','Bytes_sent',",
+            "'Com_select','Com_insert','Com_update','Com_delete',",
+            "'Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads')"
+        ).into(),
         InspectKind::Sessions => "SHOW FULL PROCESSLIST".into(),
         InspectKind::Variables => "SHOW GLOBAL VARIABLES".into(),
         InspectKind::Tables => format!("SHOW FULL TABLES FROM {}", quote_identifier(&request.database)?),

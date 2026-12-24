@@ -168,6 +168,7 @@ import { TerminalWorkspace } from "@/components/TerminalWorkspace";
 import { PanelDock } from "@/components/PanelDock";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
+import { MysqlMonitor } from "@/components/databases/MysqlMonitor";
 import { PacketCapture } from "@/components/PacketCapture";
 import { BatchCommand } from "@/components/BatchCommand";
 interface Session {
@@ -289,6 +290,7 @@ export default function App() {
     item: AiConversation;
   } | null>(null);
   const [monitorOpen, setMonitorOpen] = useState(false);
+  const [mysqlMonitorId, setMysqlMonitorId] = useState<string | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const terminalHandles = useRef(new Map<string, TerminalHandle>());
   const [fileTarget, setFileTarget] = useState<{
@@ -1062,6 +1064,13 @@ export default function App() {
     view === "workspace" &&
     !!activeSession &&
     activeSession.target.mode !== "shell";
+  const mysqlConnection =
+    ready && !lockStatus.locked && view === "databases" && databases.active?.engine === "mysql"
+      ? databases.active
+      : null;
+  const monitoredMysql =
+    mysqlMonitorId === mysqlConnection?.id ? mysqlConnection : null;
+  if (mysqlMonitorId !== null && !monitoredMysql) setMysqlMonitorId(null);
   const capturePanelOpen =
     captureOpen &&
     view === "workspace" &&
@@ -1424,6 +1433,19 @@ export default function App() {
                 ) : null}
               </>
             ) : null}
+            {mysqlConnection && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="MySQL 监控"
+                aria-pressed={!!monitoredMysql}
+                title={`MySQL 监控：${mysqlConnection.name}`}
+                data-active={!!monitoredMysql}
+                onClick={() => setMysqlMonitorId(monitoredMysql ? null : mysqlConnection.id)}
+              >
+                <MonitorIcon className="size-3.5" />
+              </Button>
+            )}
             <Button
               size="icon-sm"
               variant="ghost"
@@ -2348,6 +2370,7 @@ export default function App() {
                 hidden={
                   !aiOpen &&
                   !monitorPanelOpen &&
+                  !monitoredMysql &&
                   !capturePanelOpen &&
                   !(fileTarget && view === "workspace" && !hostProfileOpen)
                 }
@@ -2409,6 +2432,15 @@ export default function App() {
                     />
                   ) : null}
                 </div>
+                {monitoredMysql && (
+                  <div className="ai-panels">
+                    <MysqlMonitor
+                      key={monitoredMysql.id}
+                      connection={monitoredMysql}
+                      onClose={() => setMysqlMonitorId(null)}
+                    />
+                  </div>
+                )}
                 <div className="ai-panels" hidden={!capturePanelOpen}>
                   {sessions
                     .filter((session) => session.target.mode !== "shell")

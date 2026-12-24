@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
+import { clock, uptime, rateScale, usePageVisible } from "@/lib/monitor";
 import { ChevronDown, Search, X } from "lucide-react";
-import { MetricChart } from "./MetricChart";
+import { Metric, MetricChart } from "./MetricChart";
 import { MonitorIcon } from "./MonitorIcon";
 import { Button } from "./ui/button";
 import { Alert, AlertDescription } from "./ui/alert";
@@ -25,11 +26,6 @@ const maxPoints = 60;
 /** Each probe sleeps one second on the host, so 10s keeps traffic modest. */
 const intervalMs = 10000;
 
-function subscribeVisibility(listener: () => void) {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
-
 interface Sample {
   at: number;
   metrics: HostMetrics;
@@ -48,10 +44,7 @@ export function HostMonitor({
 }) {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [error, setError] = useState("");
-  const pageVisible = useSyncExternalStore(
-    subscribeVisibility,
-    () => !document.hidden,
-  );
+  const pageVisible = usePageVisible();
   useEffect(() => {
     if (!visible || !pageVisible) return;
     const monitorId = crypto.randomUUID();
@@ -90,11 +83,11 @@ export function HostMonitor({
   const labels = samples.map((sample) => clock(sample.at));
   const percent = (used: number, total: number) =>
     total > 0 ? Math.min(100, (used / total) * 100) : 0;
-  const network = rateScale(samples, (metrics) => [
+  const network = rateScale(samples, ({ metrics }) => [
     metrics.netRxBytesPerSec,
     metrics.netTxBytesPerSec,
   ]);
-  const disk = rateScale(samples, (metrics) => [
+  const disk = rateScale(samples, ({ metrics }) => [
     metrics.diskReadBytesPerSec,
     metrics.diskWriteBytesPerSec,
   ]);
@@ -196,7 +189,6 @@ export function HostMonitor({
           title={`磁盘 IO（${disk.unit}）`}
           unit={disk.unit}
           labels={labels}
-          tickFormat={disk.tick}
           series={[
             {
               name: "读取",
@@ -241,7 +233,6 @@ export function HostMonitor({
           title={`网络速率（${network.unit}）`}
           unit={network.unit}
           labels={labels}
-          tickFormat={network.tick}
           series={[
             {
               name: "接收",
@@ -384,27 +375,6 @@ function ProcessList({
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="monitor-metric">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function clock(at: number) {
-  return new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
-}
-function uptime(seconds: number) {
-  const total = Math.max(0, Math.floor(seconds));
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  if (days) return `${days} 天 ${hours} 小时 ${minutes} 分`;
-  if (hours) return `${hours} 小时 ${minutes} 分`;
-  return `${minutes} 分 ${total % 60} 秒`;
-}
 function size(kb: number) {
   const mb = kb / 1024;
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
@@ -412,28 +382,4 @@ function size(kb: number) {
 function gib(usedKb: number, totalKb: number) {
   const toGib = (kb: number) => kb / 1024 / 1024;
   return `${toGib(usedKb).toFixed(1)} / ${toGib(totalKb).toFixed(1)} GB`;
-}
-/** Keeps one unit for the whole card so the axis stays readable. */
-function rateScale(
-  samples: Sample[],
-  values: (metrics: HostMetrics) => number[],
-) {
-  const peak = Math.max(
-    0,
-    ...samples.flatMap((sample) => values(sample.metrics)),
-  );
-  if (peak >= 1024 * 1024) {
-    return {
-      unit: "MB/s",
-      convert: (bytes: number) => bytes / 1024 / 1024,
-      format: (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MB/s`,
-      tick: (value: number) => value.toFixed(value >= 10 ? 0 : 1),
-    };
-  }
-  return {
-    unit: "KB/s",
-    convert: (bytes: number) => bytes / 1024,
-    format: (bytes: number) => `${(bytes / 1024).toFixed(1)} KB/s`,
-    tick: (value: number) => value.toFixed(value >= 100 ? 0 : 1),
-  };
 }

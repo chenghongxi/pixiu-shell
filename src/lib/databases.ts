@@ -136,6 +136,7 @@ export type MysqlInspectKind =
   | "triggerDdl"
   | "eventDdl"
   | "overview"
+  | "globalStatus"
   | "sessions"
   | "variables";
 

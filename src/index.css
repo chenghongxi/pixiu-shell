@@ -9451,6 +9451,7 @@ body .host-search-dialog > .host-search-results {
 .metric-card__axis {
   fill: #999;
   font-size: 9px;
+  font-variant-numeric: tabular-nums;
 }
 .metric-card__line {
   fill: none;

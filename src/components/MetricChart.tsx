@@ -2,6 +2,15 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, Minimize2 } from "lucide-react";
 
+export function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="monitor-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
 export interface MetricSeries {
   name: string;
   color: string;
@@ -29,7 +38,6 @@ export function MetricChart({
   max,
   height = 112,
   note,
-  tickFormat,
 }: {
   title: string;
   series: MetricSeries[];
@@ -38,7 +46,6 @@ export function MetricChart({
   max?: number;
   height?: number;
   note?: string;
-  tickFormat?: (value: number) => string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // Keeps area gradient ids unique across several cards on screen.
@@ -71,7 +78,7 @@ export function MetricChart({
   const chartHeight = expanded ? 380 : height;
   const { pad, plotWidth, plotHeight, count, x, y, paths, ticks, axisLabels } =
     useMemo(() => {
-      const pad = { top: 10, right: 10, bottom: 16, left: 34 };
+      const pad = { top: 10, right: 10, bottom: 16, left: 20 };
       const plotWidth = Math.max(width - pad.left - pad.right, 10);
       const plotHeight = Math.max(chartHeight - pad.top - pad.bottom, 10);
       const count = Math.max(
@@ -80,8 +87,7 @@ export function MetricChart({
         0,
       );
       const ceiling =
-        max ??
-        niceCeiling(Math.max(0.0001, ...series.flatMap((item) => item.values)));
+        max ?? niceCeiling(Math.max(0, ...series.flatMap((item) => item.values)) || 1);
       const x = (index: number) =>
         pad.left +
         (count <= 1 ? plotWidth / 2 : (index / (count - 1)) * plotWidth);
@@ -127,9 +133,10 @@ export function MetricChart({
         { length: 6 },
         (_, index) => (ceiling / 5) * index,
       );
+      const divisions = plotWidth < 160 ? 1 : plotWidth < 300 ? 2 : 4;
       const axisLabels = count
-        ? Array.from({ length: 5 }, (_, index) =>
-            Math.round((index / 4) * (count - 1)),
+        ? Array.from({ length: divisions + 1 }, (_, index) =>
+            Math.round((index / divisions) * (count - 1)),
           ).filter((index, position, all) => all.indexOf(index) === position)
         : [];
       return {
@@ -173,7 +180,7 @@ export function MetricChart({
         }}
       >
         {width > 0 ? (
-          <svg width={width} height={chartHeight} aria-hidden="true">
+          <svg className="overflow-visible" width={width} height={chartHeight} aria-hidden="true">
             <defs>
               {series.map((item, position) => (
                 <linearGradient
@@ -198,8 +205,8 @@ export function MetricChart({
                   y1={y(tick)}
                   y2={y(tick)}
                 />
-                <text className="metric-card__axis" x={pad.left - 5} y={y(tick) + 3} textAnchor="end">
-                  {tickFormat ? tickFormat(tick) : formatTick(tick)}
+                <text className="metric-card__axis" x={pad.left - 3} y={y(tick)} dominantBaseline="central" textAnchor="end">
+                  {formatTick(tick)}
                 </text>
               </g>
             ))}
@@ -255,7 +262,7 @@ export function MetricChart({
                 className="metric-card__axis"
                 x={x(index)}
                 y={chartHeight - 4}
-                textAnchor={index === 0 ? "start" : index === count - 1 ? "end" : "middle"}
+                textAnchor={count === 1 ? "middle" : index === 0 ? "start" : index === count - 1 ? "end" : "middle"}
               >
                 {labels[index] ?? ""}
               </text>
@@ -301,10 +308,11 @@ function niceCeiling(value: number) {
   return magnitude * 10;
 }
 function formatTick(value: number) {
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)}G`;
-  if (value >= 1024) return `${Math.round(value / 1024)}M`;
-  if (value >= 10) return String(Math.round(value));
-  return value.toFixed(value < 1 ? 1 : 0);
+  if (value >= 1e9) return `${value / 1e9}G`;
+  if (value >= 1e6) return `${value / 1e6}M`;
+  if (value >= 1e3) return `${value / 1e3}k`;
+  if (value > 0 && value < 0.001) return value.toExponential(0);
+  return String(Number(value.toPrecision(3)));
 }
 function formatValue(value: number) {
   if (!Number.isFinite(value)) return "0";

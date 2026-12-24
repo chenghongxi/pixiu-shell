@@ -138,6 +138,7 @@ pub(crate) enum InspectKind {
     TriggerDdl,
     EventDdl,
     Overview,
+    GlobalStatus,
     Sessions,
     Variables,
 }
