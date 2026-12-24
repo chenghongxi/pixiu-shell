@@ -1224,7 +1224,8 @@ export function TerminalPane({
           }).catch(() => {});
           if (reconnect)
             setNotice({ tone: "success", text: "已重新连接" });
-          if (activeRef.current) instance.focus();
+          if (activeRef.current && document.activeElement === document.body)
+            instance.focus();
         })
         .catch((error) => {
           if (disposed || generation !== attempt) return;

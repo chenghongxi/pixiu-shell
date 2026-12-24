@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -51,9 +51,15 @@ const MysqlWorkspace = lazy(() =>
 export function DatabasesPage({
   enabled = true,
   state,
+  tabSlot,
+  terminalTabs,
+  onActivate,
 }: {
   enabled?: boolean;
   state: DatabaseConnectionsState;
+  tabSlot: HTMLDivElement | null;
+  terminalTabs: ReactNode;
+  onActivate: () => void;
 }) {
   const { connections, active, editor, remove, loading, error, refresh } =
     state;
@@ -164,6 +170,9 @@ export function DatabasesPage({
           <MysqlWorkspace
             state={state}
             enabled={enabled}
+            tabSlot={tabSlot}
+            terminalTabs={terminalTabs}
+            onActivate={onActivate}
             onClose={() => state.setActive(null)}
           />
         </Suspense>

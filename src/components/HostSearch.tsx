@@ -13,6 +13,7 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { SearchInput } from "./ui/input";
+import { Button } from "./ui/button";
 import {
   matchConnections,
   type ConnectionEntry,
@@ -26,9 +27,11 @@ const sections = {
 
 export function HostSearch({
   entries: resources,
+  onShell,
   onClose,
 }: {
   entries: ConnectionEntry[];
+  onShell?: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(""),
@@ -79,7 +82,7 @@ export function HostSearch({
         showCloseButton={false}
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
-        <DialogTitle className="sr-only">快速连接</DialogTitle>
+        <DialogTitle className="sr-only">{onShell ? "打开终端" : "快速连接"}</DialogTitle>
         <DialogDescription className="sr-only">
           输入名称、IP、分组或标签，方向键选择，回车连接或切换已有终端。
         </DialogDescription>
@@ -94,8 +97,10 @@ export function HostSearch({
               entries.length ? `${id}-${selected}` : undefined
             }
             aria-autocomplete="list"
-            aria-label="搜索主机、数据库与终端"
-            placeholder="搜索主机、数据库、IP、标签或已打开的终端…"
+            aria-label={onShell ? "搜索 SSH 主机与终端" : "搜索主机、数据库与终端"}
+            placeholder={onShell
+              ? "搜索 SSH 主机、IP、标签或已打开的终端…"
+              : "搜索主机、数据库、IP、标签或已打开的终端…"}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -151,17 +156,32 @@ export function HostSearch({
                     <strong>{entry.name}</strong>
                     <small>{entry.detail}</small>
                   </span>
-                  <em>{action}</em>
+                  <em>{onShell && entry.kind === "host" ? "连接 SSH" : action}</em>
                   <ArrowUpRight />
                 </button>
               </div>
             );
           })}
           {!entries.length ? (
-            <p className="host-search-empty">没有匹配的主机、数据库或终端</p>
+            <p className="host-search-empty">
+              {onShell ? "没有匹配的主机或终端" : "没有匹配的主机、数据库或终端"}
+            </p>
           ) : null}
         </div>
         <footer>
+          {onShell && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                onClose();
+                onShell();
+              }}
+            >
+              <TerminalSquare className="size-3.5" />
+              本机终端
+            </Button>
+          )}
           <span>
             <kbd>↑</kbd>
             <kbd>↓</kbd>选择

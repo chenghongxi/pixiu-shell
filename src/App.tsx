@@ -164,7 +164,7 @@ import {
   terminalGroups,
   type TerminalLayout,
 } from "@/lib/terminal-layout";
-import { TerminalWorkspace } from "@/components/TerminalWorkspace";
+import { TerminalTab, TerminalWorkspace } from "@/components/TerminalWorkspace";
 import { PanelDock } from "@/components/PanelDock";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
@@ -272,7 +272,9 @@ export default function App() {
   const [moveTarget, setMoveTarget] = useState("");
   const [movingHostSaving, setMovingHostSaving] = useState(false);
   const [revealRevision, setRevealRevision] = useState(0);
-  const [hostSearchOpen, setHostSearchOpen] = useState(false);
+  const [searchMode, setSearchMode] = useState<"all" | "terminal" | null>(null);
+  const [databaseTabSlot, setDatabaseTabSlot] =
+    useState<HTMLDivElement | null>(null);
   const homeSearch = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -611,7 +613,7 @@ export default function App() {
     }
     try {
       const value = await command<LockStatus>("screen_lock");
-      setHostSearchOpen(false);
+      setSearchMode(null);
       setHostTreeMenu(null);
       setLockStatus(value);
     } catch (error) {
@@ -640,9 +642,11 @@ export default function App() {
       element?.closest('input,textarea,[contenteditable="true"]') &&
       !element.closest(".terminal-surface");
     const dialogOpen = document.querySelector('[role="dialog"]');
-    const homeAction =
-      view === "home" && (action === "newShell" || action === "fullscreen");
-    const blocked = (view !== "workspace" && !homeAction) || editing || dialogOpen;
+    const workspaceAction =
+      view === "workspace" ||
+      ((view === "home" || mysqlConnection) &&
+        (action === "newShell" || action === "fullscreen"));
+    const blocked = !workspaceAction || editing || dialogOpen;
     if (!action) {
       const custom = (preferences.userShortcuts ?? []).find(
         (item) => item.binding && shortcutMatches(event, item.binding),
@@ -670,7 +674,7 @@ export default function App() {
         homeSearch.current.select();
         return;
       }
-      setHostSearchOpen((value) => !value);
+      setSearchMode((mode) => (mode ? null : "all"));
       return;
     }
     if (action === "settings") {
@@ -872,23 +876,19 @@ export default function App() {
   function closeHostProfile() {
     setInlineEditingHostId(null);
     setSelectedId(null);
-    if (active !== "home") return;
+    if (view !== "workspace" || active !== "home") return;
     const fallback = sessions.at(-1);
     if (fallback) activateSession(fallback);
   }
   function activateSession(session: Session) {
     setTerminalLayout((layout) => activateTerminal(layout, session.id));
-    if (session.target.mode === "shell") {
-      setView("workspace");
-      setActive(session.id);
-      return;
-    }
+    setActive(session.id);
+    setView("workspace");
+    if (session.target.mode === "shell") return;
 
     // Prefer fresh resource metadata after a host has moved to another group.
     const host = localHosts.find((host) => host.id === session.host.id);
     const current = host ? fromLocal(host) : session.host;
-    setView("workspace");
-    setActive(session.id);
     revealHost(current, false);
   }
   function aiHistoryScope(session: Session) {
@@ -930,10 +930,13 @@ export default function App() {
         groups.find((item) => item.id === group?.id)?.active ??
         groups[0]?.active;
       const survivor = sessions.find((session) => session.id === next);
-      if (survivor) activateSession(survivor);
-      else {
+      if (survivor) {
+        if (view === "workspace") activateSession(survivor);
+        else setActive(survivor.id);
+      } else {
         setActive("home");
         setMonitorOpen(false);
+        if (view === "workspace" && databases.active) setView("databases");
       }
     }
   }
@@ -1008,17 +1011,17 @@ export default function App() {
   }
   function openConnection(host: Host, purpose: "terminal" | "files") {
     const target: Target = { mode: host.mode, id: host.id };
-    if (purpose === "files")
+    if (purpose === "files") {
       setFileTarget({
         target,
         name: host.name,
         username: host.local?.username,
       });
-    else {
+      setView("workspace");
+    } else {
       const id = crypto.randomUUID();
       appendSession({ id, host, target });
     }
-    setView("workspace");
   }
   const closeHostFiles = useCallback(() => {
     setFileTarget((current) => {
@@ -1179,10 +1182,10 @@ export default function App() {
     selectedId,
     activeSession?.host.id,
   ]);
-  function searchEntries() {
+  function searchEntries(terminalOnly = false) {
     return connectionEntries({
       hosts,
-      databases: databases.connections,
+      databases: terminalOnly ? [] : databases.connections,
       sessions: sessions.map((session) => ({
         id: session.id,
         name: sessionTitle(session),
@@ -1291,6 +1294,52 @@ export default function App() {
       </Button>
     );
   }
+  const profileActive = view === "workspace" && active === "home";
+  function renderTerminalTabs() {
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    return terminalGroups(terminalLayout).flatMap(({ tabs }) =>
+      tabs.map((id) => {
+        const session = byId.get(id);
+        if (!session) return null;
+        return (
+          <TerminalTab
+            key={id}
+            id={id}
+            title={sessionTitle(session)}
+            tooltip={session.terminalTitle || sessionTitle(session)}
+            onActivate={() => activateSession(session)}
+            onClose={() => closeSession(id)}
+          />
+        );
+      }),
+    );
+  }
+  const profileTab = selected && (
+    <div
+      className={cn("session-tab", profileActive && "active")}
+      data-tauri-drag-region="false"
+    >
+      <button
+        className="session-tab-label"
+        role="tab"
+        aria-selected={profileActive}
+        tabIndex={profileActive ? 0 : -1}
+        title="主机详情"
+        onClick={() => openHostProfile(selected)}
+      >
+        <Server />
+        <span>详情</span>
+      </button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="关闭主机详情"
+        onClick={closeHostProfile}
+      >
+        <X />
+      </Button>
+    </div>
+  );
   return (
     <>
       <div
@@ -1433,6 +1482,17 @@ export default function App() {
                 ) : null}
               </>
             ) : null}
+            {mysqlConnection && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="终端"
+                title="打开终端（SSH / 本机）"
+                onClick={() => setSearchMode("terminal")}
+              >
+                <TerminalSquare className="size-3.5" />
+              </Button>
+            )}
             {mysqlConnection && (
               <Button
                 size="icon-sm"
@@ -1805,6 +1865,16 @@ export default function App() {
                 <section className="connection-page" aria-label="数据库管理">
                   <DatabasesPage
                     state={databases}
+                    tabSlot={view === "workspace" ? databaseTabSlot : null}
+                    onActivate={() => setView("databases")}
+                    terminalTabs={
+                      mysqlConnection && (
+                        <>
+                          {profileTab}
+                          {renderTerminalTabs()}
+                        </>
+                      )
+                    }
                     enabled={
                       view === "databases" && ready && !lockStatus.locked
                     }
@@ -1823,34 +1893,10 @@ export default function App() {
                 tooltip={(session) =>
                   session.terminalTitle || sessionTitle(session)
                 }
-                homeTab={
-                  selected ? (
-                    <div
-                      className={cn(
-                        "session-tab",
-                        active === "home" && "active",
-                      )}
-                      data-tauri-drag-region="false"
-                    >
-                      <button
-                        className="session-tab-label"
-                        title="主机详情"
-                        onClick={() => openHostProfile(selected)}
-                      >
-                        <Server />
-                        <span>详情</span>
-                      </button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label="关闭主机详情"
-                        onClick={closeHostProfile}
-                      >
-                        <X />
-                      </Button>
-                    </div>
-                  ) : null
+                databaseTabSlot={
+                  databases.active ? setDatabaseTabSlot : undefined
                 }
+                homeTab={profileTab}
                 renderSession={(session, visible) => (
                   <Suspense fallback={<TerminalLoading />}>
                     <TerminalPane
@@ -2502,11 +2548,12 @@ export default function App() {
             </span>
           </footer>
         </main>
-        {hostSearchOpen ? (
+        {searchMode ? (
           <HostSearch
-            entries={searchEntries()}
+            entries={searchEntries(searchMode === "terminal")}
+            onShell={searchMode === "terminal" ? newSystemShell : undefined}
             onClose={() => {
-              setHostSearchOpen(false);
+              setSearchMode(null);
               if (view === "workspace")
                 requestAnimationFrame(() =>
                   terminalHandles.current.get(active)?.focus(),

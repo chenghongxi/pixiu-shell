@@ -2,7 +2,8 @@
 @import "tw-animate-css";
 @custom-variant dark (&:is(.dark *));
 :root {
-  font-family: "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+  --workspace-font: "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+  font-family: var(--workspace-font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -4440,6 +4441,8 @@ body,
 }
 .session-tabrow .session-bar {
   align-items: center;
+  font-family: var(--workspace-font);
+  line-height: 1.5;
   gap: 4px;
   padding: 0 8px;
   min-width: 0;
@@ -4448,7 +4451,11 @@ body,
 }
 .session-tabrow .session-tab {
   border: 0;
-  padding: 0 13px;
+  flex: 0 0 auto;
+  gap: 6px;
+  max-width: 260px;
+  height: 24px;
+  padding-inline: 8px;
 }
 .session-tabrow .session-tab-label {
   min-width: 0;
@@ -7701,8 +7708,6 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
-  background: var(--secondary);
-  border-radius: 7px;
   padding: 0 12px;
 }
 .host-search-input > svg {
@@ -7806,6 +7811,10 @@ body,
   font-size: 10px;
   padding: 10px 8px 2px;
   border-top: 0;
+}
+.host-search-dialog footer > button {
+  font-size: inherit;
+  font-weight: 400;
 }
 .host-search-dialog footer span {
   display: flex;
@@ -8467,7 +8476,7 @@ body,
 .host-search-input:focus-within {
   outline: none;
 }
-.host-search-dialog kbd {
+.host-search-dialog footer kbd {
   background: var(--surface);
 }
 .host-search-dialog footer {
@@ -8621,27 +8630,16 @@ body .host-search-dialog > .host-search-results {
   inset: 0 0 auto;
   z-index: 2;
   height: 34px;
-  background: var(--card);
   pointer-events: auto;
-}
-:root.dark .terminal-group-tabs {
-  background: color-mix(in srgb, #242424 var(--window-opacity), transparent);
 }
 .terminal-group-tabs .session-bar {
   flex: 0 1 auto;
   padding-left: 8px;
 }
-.terminal-group-tabs .session-tab {
-  flex: 0 0 auto;
-  gap: 6px;
-  max-width: 260px;
-  height: 24px;
-  padding-inline: 8px;
-}
 .terminal-group-tabs .session-tab-label {
   touch-action: none;
 }
-.terminal-group-tabs .session-tab-label > svg {
+.session-tabrow .session-tab-label > svg {
   flex-shrink: 0;
 }
 .terminal-group[data-focused="false"] .session-tab.active {

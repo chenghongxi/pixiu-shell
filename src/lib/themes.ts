@@ -168,7 +168,7 @@ export const terminalThemes: Record<string, Palette> = {
   windterm: {
     name: "WindTerm Contrast",
     description: "炭黑 / 浅雾 · 青色、琥珀与紫色高亮",
-    dark: palette("#1e1e1e", "#eeeeec", "#32b5d2", [
+    dark: palette("#070707", "#eeeeec", "#32b5d2", [
       "#262626",
       "#ef5350",
       "#a8cc00",

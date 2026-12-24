@@ -4,6 +4,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -31,6 +33,94 @@ interface DropTarget {
   before?: string | null;
 }
 
+function navigateWorkspaceTabs(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  // Portal events follow the React tree, so navigate the visible tab list.
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  const bar = event.target.closest('[role="tablist"]');
+  if (!bar) return;
+  const tabs = Array.from(
+    bar.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+  );
+  const index = tabs.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? tabs.length - 1
+        : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+  tabs[next].focus();
+  tabs[next].click();
+}
+
+export function WorkspaceTabBar({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      className={cn("session-bar", className)}
+      role="tablist"
+      aria-label="工作区标签"
+      onKeyDown={navigateWorkspaceTabs}
+      {...props}
+    />
+  );
+}
+
+export function TerminalTab({
+  id,
+  title,
+  tooltip,
+  active = false,
+  dragging,
+  onActivate,
+  onClose,
+  onPointerDown,
+}: {
+  id: string;
+  title: string;
+  tooltip: string;
+  active?: boolean;
+  dragging?: boolean;
+  onActivate: () => void;
+  onClose: () => void;
+  onPointerDown?: (event: PointerEvent) => void;
+}) {
+  return (
+    <div
+      className={cn("session-tab shrink-0", active && "active")}
+      data-session-tab-id={id}
+      data-tauri-drag-region="false"
+      data-dragging={dragging || undefined}
+      onAuxClick={(event) => {
+        if (event.button === 1) onClose();
+      }}
+    >
+      <button
+        className="session-tab-label"
+        type="button"
+        role="tab"
+        aria-selected={active}
+        tabIndex={active ? 0 : -1}
+        title={tooltip}
+        onPointerDown={onPointerDown}
+        onClick={onActivate}
+      >
+        <TerminalSquare />
+        <span>{title}</span>
+      </button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`关闭 ${title}`}
+        onClick={onClose}
+      >
+        <X />
+      </Button>
+    </div>
+  );
+}
+
 export function TerminalWorkspace<T extends { id: string }>({
   sessions,
   layout,
@@ -42,6 +132,7 @@ export function TerminalWorkspace<T extends { id: string }>({
   title,
   tooltip,
   renderSession,
+  databaseTabSlot,
   homeTab,
   children,
 }: {
@@ -55,6 +146,7 @@ export function TerminalWorkspace<T extends { id: string }>({
   title: (session: T) => string;
   tooltip: (session: T) => string;
   renderSession: (session: T, visible: boolean) => ReactNode;
+  databaseTabSlot?: (node: HTMLDivElement | null) => void;
   homeTab: ReactNode;
   children: ReactNode;
 }) {
@@ -78,7 +170,8 @@ export function TerminalWorkspace<T extends { id: string }>({
   const { groups, splits } = layoutTerminals(layout, size.width, size.height);
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   const home = active === "home";
-  const headerHeight = sessions.length || homeTab ? TERMINAL_TAB_HEIGHT : 0;
+  const headerHeight =
+    sessions.length || homeTab || databaseTabSlot ? TERMINAL_TAB_HEIGHT : 0;
 
   useLayoutEffect(() => {
     const node = root.current;
@@ -86,6 +179,9 @@ export function TerminalWorkspace<T extends { id: string }>({
     const observer = new ResizeObserver(() => {
       const width = node.clientWidth;
       const height = node.clientHeight;
+      // Keep the last visible size so restoring a hidden workspace never
+      // briefly reflows the terminal buffer into a zero-width pane.
+      if (!width || !height) return;
       setSize((current) =>
         current.width === width && current.height === height
           ? current
@@ -308,41 +404,26 @@ export function TerminalWorkspace<T extends { id: string }>({
       const session = sessionById.get(id);
       if (!session) return null;
       return (
-        <div
+        <TerminalTab
           key={id}
-          className={cn("session-tab", selected === id && "active")}
-          data-session-tab-id={id}
-          data-tauri-drag-region="false"
-          data-dragging={drag?.session === id || undefined}
-          onAuxClick={(event) => {
-            if (event.button === 1) onClose(id);
+          id={id}
+          title={title(session)}
+          tooltip={tooltip(session)}
+          active={selected === id}
+          dragging={drag?.session === id}
+          onPointerDown={(event) => beginDrag(event, id)}
+          onActivate={() => {
+            if (!suppressClick.current) onActivate(session);
           }}
-        >
-          <button
-            className="session-tab-label"
-            type="button"
-            title={tooltip(session)}
-            onPointerDown={(event) => beginDrag(event, id)}
-            onClick={() => {
-              if (!suppressClick.current) onActivate(session);
-            }}
-          >
-            <TerminalSquare />
-            <span>{title(session)}</span>
-          </button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`关闭 ${title(session)}`}
-            onClick={() => onClose(id)}
-          >
-            <X />
-          </Button>
-        </div>
+          onClose={() => onClose(id)}
+        />
       );
     });
   }
   const dragged = drag ? sessionById.get(drag.session) : undefined;
+  const databaseTabs = databaseTabSlot && (
+    <div className="contents" ref={databaseTabSlot} />
+  );
   return (
     <div
       ref={root}
@@ -362,13 +443,14 @@ export function TerminalWorkspace<T extends { id: string }>({
           className="session-tabrow terminal-group-tabs"
           style={{ left: 0, top: 0, width: "100%" }}
         >
-          <div className="session-bar">
+          <WorkspaceTabBar>
+            {databaseTabs}
             {homeTab}
             {renderTabs(
               sessions.map((session) => session.id),
               "",
             )}
-          </div>
+          </WorkspaceTabBar>
           <div className="session-tabrow-space" data-tauri-drag-region />
         </div>
       ) : null}
@@ -382,10 +464,11 @@ export function TerminalWorkspace<T extends { id: string }>({
               data-focused={group.tabs.includes(active)}
             >
               <div className="session-tabrow terminal-group-tabs">
-                <div className="session-bar" data-terminal-tabs={group.id}>
+                <WorkspaceTabBar data-terminal-tabs={group.id}>
+                  {index === 0 && databaseTabs}
                   {index === 0 ? homeTab : null}
                   {renderTabs(group.tabs, group.active)}
-                </div>
+                </WorkspaceTabBar>
                 <div className="session-tabrow-space" data-tauri-drag-region />
               </div>
             </div>

@@ -5,7 +5,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import { WorkspaceTabBar } from "@/components/TerminalWorkspace";
 import {
   ArrowLeft,
   Database,
@@ -95,10 +98,16 @@ export function MysqlWorkspace({
   state,
   enabled,
   onClose,
+  tabSlot,
+  terminalTabs,
+  onActivate,
 }: {
   state: DatabaseConnectionsState;
   enabled: boolean;
   onClose: () => void;
+  tabSlot: HTMLDivElement | null;
+  terminalTabs: ReactNode;
+  onActivate: () => void;
 }) {
   const [tabs, setTabs] = useState<WorkTab[]>([]);
   const [editing, setEditing] = useState<{
@@ -416,94 +425,85 @@ export function MysqlWorkspace({
   }
   const pendingBusy =
     !!pending && tabs.some((tab) => tab.id === pending.tabId && tab.busy);
+  const tabBar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+    });
+  }, [enabled, selected]);
+  const workTabs = tabs.map((tab) => {
+    const current = enabled && tab.id === selected;
+    return (
+      <div key={tab.id} className={`session-tab shrink-0 ${current ? "active" : ""}`}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={current}
+          tabIndex={current ? 0 : -1}
+          className="session-tab-label"
+          title={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}`}
+          onClick={() => {
+            onActivate();
+            selectTab(tab);
+          }}
+        >
+          {tab.busy ? (
+            <LoaderCircle className="animate-spin" />
+          ) : tab.target.kind === "query" ? (
+            <FileCode2 />
+          ) : tab.target.kind === "history" ? (
+            <History />
+          ) : (
+            <Database />
+          )}
+          <span>
+            {tab.title}
+            {tab.dirty || tab.dataDirty ? " *" : ""}
+          </span>
+        </button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          title={`关闭 ${tab.title}`}
+          aria-label={`关闭 ${tab.title}`}
+          disabled={tab.busy || pending?.tabId === tab.id}
+          onClick={() => close(tab.id)}
+        >
+          <X />
+        </Button>
+      </div>
+    );
+  });
+  const databaseTabs = (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        title="连接列表"
+        aria-label="连接列表"
+        onClick={() => {
+          onActivate();
+          onClose();
+        }}
+      >
+        <ArrowLeft />
+      </Button>
+      {workTabs}
+    </>
+  );
   return (
     <section
       hidden={!active}
       aria-label={`MySQL 工作区 ${active?.name ?? ""}`}
       className="mysql-list absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background text-xs"
     >
-      <div className="session-tabrow shrink-0 border-b border-border">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title="连接列表"
-          aria-label="连接列表"
-          onClick={onClose}
-        >
-          <ArrowLeft />
-        </Button>
-        <div
-          className="session-bar min-w-0 flex-1 overflow-x-auto"
-          role="tablist"
-          aria-label="数据库工作标签"
-        >
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`session-tab shrink-0 ${tab.id === selected ? "active" : ""}`}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab.id === selected}
-                tabIndex={tab.id === selected ? 0 : -1}
-                className="session-tab-label"
-                title={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}`}
-                onClick={() => selectTab(tab)}
-                onKeyDown={(event) => {
-                  if (
-                    !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
-                      event.key,
-                    )
-                  )
-                    return;
-                  event.preventDefault();
-                  const index = tabs.indexOf(tab);
-                  const next =
-                    tabs[
-                      event.key === "Home"
-                        ? 0
-                        : event.key === "End"
-                          ? tabs.length - 1
-                          : (index +
-                              (event.key === "ArrowLeft" ? -1 : 1) +
-                              tabs.length) %
-                            tabs.length
-                    ];
-                  selectTab(next);
-                  event.currentTarget
-                    .closest('[role="tablist"]')
-                    ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-                    [tabs.indexOf(next)]?.focus();
-                }}
-              >
-                {tab.busy ? (
-                  <LoaderCircle className="animate-spin" />
-                ) : tab.target.kind === "query" ? (
-                  <FileCode2 />
-                ) : tab.target.kind === "history" ? (
-                  <History />
-                ) : (
-                  <Database />
-                )}
-                <span>
-                  {tab.title}
-                  {tab.dirty || tab.dataDirty ? " *" : ""}
-                </span>
-              </button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                title={`关闭 ${tab.title}`}
-                aria-label={`关闭 ${tab.title}`}
-                disabled={tab.busy || pending?.tabId === tab.id}
-                onClick={() => close(tab.id)}
-              >
-                <X />
-              </Button>
-            </div>
-          ))}
-        </div>
+      <div className="session-tabrow shrink-0">
+        <WorkspaceTabBar ref={tabBar} className="min-w-0 flex-1 overflow-x-auto">
+          {tabSlot && active ? createPortal(databaseTabs, tabSlot) : databaseTabs}
+          {terminalTabs}
+        </WorkspaceTabBar>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
