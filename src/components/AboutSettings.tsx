@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -15,14 +15,12 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   appInfo,
-  cachedProgress,
-  cachedUpdate,
+  checkOnStartup,
   checkUpdate,
   installUpdate,
-  onUpdateProgress,
   openExternal,
-  pendingInstall,
-  pendingUpdate,
+  setCheckOnStartup,
+  useUpdateState,
   type AppInfo,
   type UpdateOutcome,
   type UpdateProgress,
@@ -51,14 +49,6 @@ function formatSize(bytes: number) {
     : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function nowStamp() {
-  return new Date().toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
 /** 安装阶段没有字节进度可推，用它把进度条切成不确定态。 */
 const INDETERMINATE = -1;
 
@@ -72,81 +62,30 @@ function progressPercent(progress: UpdateProgress | null) {
 export function AboutSettings() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [infoError, setInfoError] = useState("");
-  const [outcome, setOutcome] = useState<UpdateOutcome | null>(cachedUpdate());
-  const [checkedAt, setCheckedAt] = useState("");
-  /** 切走标签页时请求可能还在跑，回来时保持“正在检查”而不是假装没查过。 */
-  const [busy, setBusy] = useState(() => pendingUpdate() !== null);
-  const [failure, setFailure] = useState("");
-  const [installing, setInstalling] = useState(() => pendingInstall());
-  const [progress, setProgress] = useState<UpdateProgress | null>(() => cachedProgress());
-  const [installError, setInstallError] = useState("");
-  /** 页面卸载后迟到的结果不再写状态，避免关掉设置页还在更新界面。 */
-  const alive = useRef(true);
+  const [startup, setStartup] = useState(checkOnStartup);
+  const { outcome, checkedAt, busy, failure, installing, progress, installError } =
+    useUpdateState();
 
   useEffect(() => {
-    alive.current = true;
+    let alive = true;
     void appInfo()
       .then((value) => {
-        if (alive.current) setInfo(value);
+        if (alive) setInfo(value);
       })
       .catch((error: unknown) => {
-        if (alive.current) setInfoError(errorMessage(error));
+        if (alive) setInfoError(errorMessage(error));
       });
-    const pending = pendingUpdate();
-    if (pending) {
-      void pending
-        .then((value) => {
-          if (!alive.current) return;
-          setOutcome(value);
-          setCheckedAt(nowStamp());
-        })
-        .catch((error: unknown) => {
-          if (!alive.current) return;
-          setOutcome(null);
-          setFailure(errorMessage(error));
-        })
-        .finally(() => {
-          if (alive.current) setBusy(false);
-        });
-    }
     return () => {
-      alive.current = false;
+      alive = false;
     };
   }, []);
 
-  // 订阅放在挂载时：切走标签页再回来，安装仍在后台推进，进度条能接着显示。
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void onUpdateProgress((value) => {
-      if (alive.current) setProgress(value);
-    })
-      .then((stop) => {
-        unlisten = stop;
-      })
-      .catch(() => {
-        // 事件通道不可用时退化为“没有进度”，不影响安装本身。
-      });
-    return () => {
-      unlisten?.();
-    };
-  }, []);
-
-  async function check() {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
+  function changeStartup(enabled: boolean) {
     try {
-      const value = await checkUpdate();
-      if (!alive.current) return;
-      setOutcome(value);
-      setCheckedAt(nowStamp());
+      setCheckOnStartup(enabled);
+      setStartup(enabled);
     } catch (error) {
-      if (!alive.current) return;
-      // 失败必须单独呈现，绝不能被当成“已是最新”。
-      setOutcome(null);
-      setFailure(errorMessage(error));
-    } finally {
-      if (alive.current) setBusy(false);
+      toast.error(`无法保存更新设置：${errorMessage(error)}`);
     }
   }
 
@@ -154,22 +93,6 @@ export function AboutSettings() {
     void openExternal(url).catch((error: unknown) => {
       toast.error(`打开浏览器失败：${errorMessage(error)}`);
     });
-  }
-
-  async function install() {
-    if (installing || busy) return;
-    setInstalling(true);
-    setInstallError("");
-    setProgress({ phase: "downloading", downloaded: 0, total: null });
-    try {
-      await installUpdate();
-      // 正常情况下走不到这里：安装完成后后端会重启应用。
-    } catch (error) {
-      if (!alive.current) return;
-      setInstallError(errorMessage(error));
-      setProgress(null);
-      setInstalling(false);
-    }
   }
 
   const version = info?.version ?? "";
@@ -183,8 +106,7 @@ export function AboutSettings() {
             关于 Pixiu Shell
           </h2>
           <p>
-            查询官方发布的最新正式版本；发现新版本时可以一键下载并安装，安装完成后应用会自动重启。
-            只在点击时联网，不做后台轮询。
+            仅检查官方正式版。安装更新后，Pixiu Shell 会自动重启。
           </p>
         </div>
         <div className="identity-manager__actions">
@@ -193,7 +115,7 @@ export function AboutSettings() {
             variant="outline"
             size="sm"
             disabled={busy || installing}
-            onClick={() => void check()}
+            onClick={() => void checkUpdate()}
           >
             {busy ? (
               <LoaderCircle className="about-spinning" />
@@ -205,7 +127,7 @@ export function AboutSettings() {
         </div>
       </div>
 
-      <div className="about-version">
+      <div className="about-version flex-wrap">
         <span className="about-version__label">当前版本</span>
         <strong className="about-version__value">
           {version || (infoError ? "未知" : "读取中…")}
@@ -215,6 +137,15 @@ export function AboutSettings() {
             {info.platform} · {info.arch}
           </span>
         ) : null}
+        <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            className="size-3.5 accent-primary"
+            checked={startup}
+            onChange={(event) => changeStartup(event.target.checked)}
+          />
+          启动时检查更新
+        </label>
       </div>
       {infoError ? (
         <p className="about-hint">无法读取安装包版本：{infoError}</p>
@@ -246,7 +177,7 @@ export function AboutSettings() {
             installing={installing}
             progress={progress}
             installError={installError}
-            onInstall={() => void install()}
+            onInstall={() => void installUpdate()}
           />
         ) : null}
       </div>

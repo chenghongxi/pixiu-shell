@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { command } from "./api";
+import { useSyncExternalStore } from "react";
+import { command, errorMessage } from "./api";
 
 /** 当前安装包信息，版本来自安装包本身（Tauri `package_info`）。 */
 export interface AppInfo {
@@ -42,34 +43,70 @@ export function openExternal(url: string) {
   return command<void>("update_open", { url });
 }
 
-/**
- * 标签页切走会卸载内容，把最近一次成功的结果留在模块内存里，切回来还能看到；
- * 失败不缓存，用户点重试时一定重新请求。
- */
-let cached: UpdateOutcome | null = null;
-/** 同一时刻只允许一个在途请求：重复点击直接复用，不会打出一串并发查询。 */
-let inflight: Promise<UpdateOutcome> | null = null;
+const startupKey = "pixiu-shell:check-updates-on-startup";
 
-export function cachedUpdate() {
-  return cached;
+export function checkOnStartup() {
+  try {
+    return localStorage.getItem(startupKey) === "true";
+  } catch {
+    return false;
+  }
 }
 
-/** 正在进行的请求，供切回页面时重新接上，不用再点一次。 */
-export function pendingUpdate() {
-  return inflight;
+export function setCheckOnStartup(enabled: boolean) {
+  localStorage.setItem(startupKey, String(enabled));
 }
 
-export function checkUpdate(): Promise<UpdateOutcome> {
-  if (inflight) return inflight;
-  inflight = command<UpdateOutcome>("update_check")
-    .then((value) => {
-      cached = value;
-      return value;
-    })
-    .finally(() => {
-      inflight = null;
+// 工具栏与关于页共用状态，切换页面不会中断检查或安装。
+interface UpdateState {
+  outcome: UpdateOutcome | null;
+  checkedAt: string;
+  busy: boolean;
+  failure: string;
+  installing: boolean;
+  installError: string;
+  progress: UpdateProgress | null;
+}
+
+let state: UpdateState = {
+  outcome: null,
+  checkedAt: "",
+  busy: false,
+  failure: "",
+  installing: false,
+  installError: "",
+  progress: null,
+};
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function publish(change: Partial<UpdateState>) {
+  state = { ...state, ...change };
+  for (const listener of listeners) listener();
+}
+
+export function useUpdateState() {
+  return useSyncExternalStore(subscribe, () => state);
+}
+
+export async function checkUpdate() {
+  if (state.busy || state.installing) return;
+  publish({ busy: true, failure: "", installError: "" });
+  try {
+    const outcome = await command<UpdateOutcome>("update_check");
+    const checkedAt = new Date().toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
     });
-  return inflight;
+    publish({ outcome, checkedAt, busy: false });
+  } catch (error) {
+    publish({ outcome: null, failure: errorMessage(error), busy: false });
+  }
 }
 
 /**
@@ -82,44 +119,30 @@ export interface UpdateProgress {
   total: number | null;
 }
 
-/**
- * 下载、校验签名并安装，然后由后端重启应用。成功路径上进程会被替换，这个 Promise 不会
- * resolve；失败会 reject（例如官方还没为本平台发布可自动安装的包），调用方要显示原因并
- * 给出「打开发布页面」的退路。
- *
- * 安装状态放在模块里：切走标签页会卸载组件，回来时不该显示成“还没开始”或允许再点一次。
- */
-let installing = false;
-let installer: Promise<void> | null = null;
-let lastProgress: UpdateProgress | null = null;
-
-export function installUpdate() {
-  if (installer) return installer;
-  installing = true;
-  lastProgress = { phase: "downloading", downloaded: 0, total: null };
-  installer = command<void>("update_install").finally(() => {
-    installing = false;
-    installer = null;
+/** 用户确认后才下载、验签并安装，成功后由后端重启应用。 */
+export async function installUpdate() {
+  if (
+    state.installing ||
+    state.busy ||
+    state.outcome?.state !== "available" ||
+    !state.outcome.download
+  )
+    return;
+  publish({
+    installing: true,
+    installError: "",
+    progress: { phase: "downloading", downloaded: 0, total: null },
   });
-  return installer;
-}
-
-/** 是否有安装正在进行，供重新挂载的页面恢复按钮状态。 */
-export function pendingInstall() {
-  return installing;
-}
-
-/** 最近一次进度，供重新挂载的页面把进度条接回去。 */
-export function cachedProgress() {
-  return lastProgress;
-}
-
-/** 订阅安装进度。事件名与后端 `ipc/update.rs` 里 emit 的一致。 */
-export function onUpdateProgress(
-  handler: (progress: UpdateProgress) => void,
-): Promise<UnlistenFn> {
-  return listen<UpdateProgress>("update-progress", (event) => {
-    lastProgress = event.payload;
-    handler(event.payload);
-  });
+  let stop: UnlistenFn | undefined;
+  try {
+    stop = await listen<UpdateProgress>("update-progress", ({ payload }) => {
+      publish({ progress: payload });
+    }).catch(() => undefined);
+    await command<void>("update_install");
+  } catch (error) {
+    publish({ installError: errorMessage(error) });
+  } finally {
+    stop?.();
+    publish({ installing: false, progress: null });
+  }
 }

@@ -85,6 +85,7 @@ import { HostEditor } from "@/components/HostEditor";
 import { HomePage } from "@/components/HomePage";
 import { connectionEntries } from "@/lib/connection-search";
 import { SettingsPage } from "@/components/SettingsPage";
+import { UpdateButton } from "@/components/UpdateButton";
 import { SidebarResizeHandle } from "@/components/SidebarResizeHandle";
 import { DatabasesPage } from "@/components/DatabasesPage";
 import { DatabaseTree } from "@/components/databases/DatabaseTree";
@@ -1467,6 +1468,10 @@ export default function App() {
             >
               {resolvedTheme === "dark" ? <Sun /> : <Moon />}
             </Button>
+            <UpdateButton
+              ready={desktop && ready && !lockStatus.locked}
+              onOpen={() => settings("about")}
+            />
             <Button
               size="icon-sm"
               variant="ghost"
