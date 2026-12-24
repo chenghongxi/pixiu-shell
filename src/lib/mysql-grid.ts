@@ -149,8 +149,16 @@ export function mysqlGridPredicate(filter: MysqlGridFilter) {
   };
 }
 
+export const mysqlExportFormats = [
+  ["csv", "CSV"],
+  ["json", "JSON"],
+  ["tsv", "TSV"],
+  ["md", "Markdown"],
+  ["sql", "SQL INSERT"],
+] as const;
+
 export function mysqlGridExport(
-  result: MysqlResult,
+  result: Pick<MysqlResult, "columns" | "rows">,
   format: string,
   target?: MysqlEditTarget,
 ) {

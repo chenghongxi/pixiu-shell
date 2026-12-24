@@ -13,11 +13,9 @@ import { createPortal } from "react-dom";
 import {
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   ChevronDown,
   ClipboardCopy,
   Copy,
-  Download,
   Ellipsis,
   Funnel,
   FunnelX,
@@ -50,6 +48,7 @@ import {
   mysqlFilterLabels,
   mysqlColumnFilterSql,
   mysqlGridPredicate,
+  mysqlExportFormats,
   mysqlGridExport,
   mysqlGridCompare,
   mysqlPasteRows,
@@ -82,6 +81,7 @@ import {
 import { DatabaseListPagination } from "./DatabaseListPagination";
 import { MysqlTableInspector } from "./MysqlTableInspector";
 import { MysqlColumnSettings } from "./MysqlListSettings";
+import { MysqlExportMenu, MysqlSortButton } from "./MysqlGridControls";
 import { MysqlColumnFilterDialog } from "./MysqlColumnFilterDialog";
 import { MysqlOverlayScroll } from "./MysqlOverlayScroll";
 
@@ -643,16 +643,13 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
     const ids = new Set(selectedIds);
     return rows.filter((row) => ids.has(row.id));
   }, [rows, selectedIds]);
-  const exported: MysqlResult = useMemo(
-    () => ({
-      ...result,
-      columns,
-      rows: exportedRows.map((row) =>
-        columns.map((name) => row.values[columnIndexes.get(name) ?? -1]),
-      ),
-    }),
-    [result, columns, exportedRows, columnIndexes],
-  );
+  function exportData(source = exportedRows, names = columns) {
+    const indexes = names.map((name) => columnIndex(name));
+    return {
+      columns: names,
+      rows: source.map((row) => indexes.map((index) => row.values[index])),
+    };
+  }
   const sourceById = useMemo(
     () => new Map(source.map((row) => [row.id, row])),
     [source],
@@ -772,13 +769,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
       bounds && !selected.length
         ? columns.slice(bounds.left, bounds.right + 1)
         : columns;
-    const data = {
-      ...result,
-      columns: names,
-      rows: exportedRows.map((item) =>
-        names.map((key) => item.values[columnIndex(key)]),
-      ),
-    };
+    const data = exportData(exportedRows, names);
     try {
       void copy(
         format === "tsv"
@@ -890,13 +881,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
         toast.error("当前没有可导出的数据");
         return;
       }
-      const data = {
-        ...result,
-        columns: exportColumns,
-        rows: exportSource.map((row) =>
-          exportColumns.map((name) => row.values[columnIndex(name)]),
-        ),
-      };
+      const data = exportData(exportSource, exportColumns);
       const text = mysqlGridExport(data, format, target);
       downloadMysqlFile(`${filename}.${format}`, text);
       setExportStatus(
@@ -995,30 +980,8 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
       </Button>
     </div>
   );
-  const exportMenu = (
-    <>
-      {["csv", "json", "tsv", "md", "sql"].map((format) => (
-        <DropdownMenuItem
-          key={format}
-          disabled={
-            !exported.rows.length ||
-            (format === "sql" &&
-              (!target ||
-                columns.some((name) => /binary|blob|bit/i.test(type(name)))))
-          }
-          onSelect={() => exportFile(format)}
-        >
-          导出{" "}
-          {format === "md"
-            ? "Markdown"
-            : format === "sql"
-              ? "SQL INSERT"
-              : format.toUpperCase()}
-          {!consoleMode && selected.length ? "（选中行）" : ""}
-        </DropdownMenuItem>
-      ))}
-    </>
-  );
+  const allowInsert =
+    !!target && !columns.some((name) => /binary|blob|bit/i.test(type(name)));
   const queryActions = (
     <>
       <Button
@@ -1195,7 +1158,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!selected.length}
-                onSelect={() => void copy(mysqlCsv(exported))}
+                onSelect={() => void copy(mysqlCsv(exportData()))}
               >
                 复制选中行
               </DropdownMenuItem>
@@ -1224,21 +1187,12 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="mysql-list-tool"
-            title="导出数据"
-            aria-label="导出数据"
-          >
-            <Download />
-            <span className="mysql-grid-action-label">导出</span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="mysql-table-menu">{exportMenu}</DropdownMenuContent>
-      </DropdownMenu>
+      <MysqlExportMenu
+        empty={!exportedRows.length}
+        allowInsert={allowInsert}
+        selected={!consoleMode && selected.length > 0}
+        onExport={exportFile}
+      />
       <MysqlColumnSettings
         columns={columnNames.map((name) => ({ id: name, label: name }))}
         hidden={new Set(hidden)}
@@ -1384,33 +1338,13 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                       </strong>
                       <span title={type(name)}>{type(name) || "—"}</span>
                     </span>
-                    <button
-                      title={`排序 ${name}`}
-                      aria-label={`排序 ${name}`}
+                    <MysqlSortButton
+                      label={name}
                       disabled={busy}
-                      onClick={() =>
-                        sortBy(
-                          name,
-                          sort?.name === name
-                            ? sort.direction === "ASC"
-                              ? "DESC"
-                              : consoleMode
-                                ? undefined
-                                : "ASC"
-                            : "ASC",
-                        )
-                      }
-                    >
-                      {sort?.name === name ? (
-                        sort.direction === "ASC" ? (
-                          <ArrowUp />
-                        ) : (
-                          <ArrowDown />
-                        )
-                      ) : (
-                        <ArrowUpDown />
-                      )}
-                    </button>
+                      direction={sort?.name === name ? sort.direction : undefined}
+                      clearable={consoleMode}
+                      onSort={(direction) => sortBy(name, direction)}
+                    />
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
@@ -2400,23 +2334,11 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent position="popper" className="mysql-table-select-content">
-                  {[
-                    ["csv", "CSV"],
-                    ["json", "JSON"],
-                    ["tsv", "TSV"],
-                    ["md", "Markdown"],
-                    ["sql", "SQL INSERT"],
-                  ].map(([value, label]) => (
+                  {mysqlExportFormats.map(([value, label]) => (
                     <SelectItem
                       key={value}
                       value={value}
-                      disabled={
-                        value === "sql" &&
-                        (!target ||
-                          columns.some((name) =>
-                            /binary|blob|bit/i.test(type(name)),
-                          ))
-                      }
+                      disabled={value === "sql" && !allowInsert}
                     >
                       {label}
                     </SelectItem>

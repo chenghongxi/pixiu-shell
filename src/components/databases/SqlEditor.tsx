@@ -97,6 +97,27 @@ const highlighting = syntaxHighlighting(
   ]),
 );
 
+export function SqlPreview({ value }: { value: string }) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!root.current) return;
+    const editor = new EditorView({
+      parent: root.current,
+      doc: value,
+      extensions: [
+        theme,
+        highlighting,
+        sql({ dialect: MySQL }),
+        EditorView.lineWrapping,
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+      ],
+    });
+    return () => editor.destroy();
+  }, [value]);
+  return <div ref={root} className="min-h-0 flex-1 overflow-hidden" />;
+}
+
 export function SqlEditor({
   value,
   database,

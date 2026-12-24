@@ -437,11 +437,6 @@ export function MysqlCatalogPanel({
                           rows: selectedRows.map((row) =>
                             shownColumns.map((column) => value(row, column.id)),
                           ),
-                          affectedRows: "0",
-                          lastInsertId: null,
-                          elapsedMs: 0,
-                          truncated: false,
-                          hasMore: false,
                         }),
                       )
                     }

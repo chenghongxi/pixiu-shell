@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -17,6 +18,7 @@ import {
   Search,
 } from "lucide-react";
 import { errorMessage } from "@/lib/api";
+import { startQueryTimer } from "@/lib/mysql-history";
 import {
   mysqlInspect,
   quoteMysqlIdentifier,
@@ -245,6 +247,7 @@ export function MysqlTableBrowser({
   visible = true,
   view = "data",
   viewRevision = 0,
+  onBrowse,
   onApply,
   onDirty,
   onOpen,
@@ -260,6 +263,7 @@ export function MysqlTableBrowser({
   visible?: boolean;
   view?: MysqlTableView;
   viewRevision?: number;
+  onBrowse: (sql: string, elapsedMs: number, error?: string) => void;
   onApply: MysqlRunSql;
   onDirty: (dirty: boolean) => void;
   onOpen: (target: DatabaseTarget) => void;
@@ -408,6 +412,7 @@ export function MysqlTableBrowser({
     },
     [runGuarded],
   );
+  const reportBrowse = useEffectEvent(onBrowse);
   useEffect(() => {
     if (!enabled || !visible || dirty.current) return;
     if (loadedData.current === dataKey) return;
@@ -431,6 +436,7 @@ export function MysqlTableBrowser({
       appliedStructure.current = "";
       setCompleteStructure(false);
     }
+    const elapsed = startQueryTimer();
     void mysqlInspect(
       connectionId,
       "data",
@@ -443,6 +449,7 @@ export function MysqlTableBrowser({
       .then((data) => {
         if (!disposed && available.current && id === generation.current) {
           loadedData.current = dataKey;
+          reportBrowse(lastSql, data.elapsedMs);
           setResult(data);
           setAppliedFilter({ where: filter.where, order: filter.order });
         }
@@ -450,8 +457,10 @@ export function MysqlTableBrowser({
       })
       .catch((value) => {
         if (!disposed && id === generation.current) {
+          const message = errorMessage(value);
+          reportBrowse(lastSql, elapsed(), message);
           setResult(null);
-          setError(errorMessage(value));
+          setError(message);
         }
         throw value;
       })
@@ -544,7 +553,7 @@ export function MysqlTableBrowser({
       if (followUpFrame) cancelAnimationFrame(followUpFrame);
       if (followUpTimer) window.clearTimeout(followUpTimer);
     };
-  }, [connectionId, database, table, page, size, filter.where, filter.order, revision, enabled, visible, dataKey, countKey]);
+  }, [connectionId, database, table, page, size, filter.where, filter.order, revision, enabled, visible, dataKey, countKey, lastSql]);
   useEffect(() => {
     if (view === "data") return;
     queueMicrotask(() => {

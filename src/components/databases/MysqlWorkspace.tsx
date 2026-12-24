@@ -37,14 +37,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { MysqlQueryHistory } from "./MysqlQueryHistory";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  createQueryRecord,
+  startQueryTimer,
+  type QueryRecord,
+} from "@/lib/mysql-history";
 import { MysqlResultTable } from "./MysqlResultTable";
 import { MysqlCatalogPanel } from "./MysqlCatalogPanel";
 import { MysqlTableBrowser } from "./MysqlTableBrowser";
@@ -54,10 +52,12 @@ import { MysqlTableEditor } from "./MysqlTableEditor";
 import { MysqlSqlConfirmation } from "./MysqlSqlConfirmation";
 
 type View = MysqlTableView;
+type WorkTarget =
+  DatabaseTarget | { kind: "history"; database: string; name?: never };
 interface WorkTab {
   id: string;
   connectionId: string;
-  target: DatabaseTarget;
+  target: WorkTarget;
   title: string;
   sql: string;
   dirty: boolean;
@@ -66,24 +66,19 @@ interface WorkTab {
   view: View;
   viewRevision: number;
 }
-interface SqlRequest {
+interface PendingSql {
   tabId: string;
+  source: QueryRecord["source"];
   connection: DatabaseConnection;
   database: string;
   sql: string;
   options?: MysqlExecutionOptions;
-}
-interface PendingSql extends SqlRequest {
   inspection: ReturnType<typeof inspectSqlExecution>;
   resolve: (results: MysqlResult[] | null) => void;
   reject: (error: Error) => void;
 }
-interface HistoryItem extends SqlRequest {
-  id: string;
-  success: boolean;
-  time: string;
-}
 const instanceTitles: Record<string, string> = {
+  history: "查询历史",
   overview: "概览",
   sessions: "会话",
   variables: "变量",
@@ -111,8 +106,7 @@ export function MysqlWorkspace({
   } | null>(null);
   const [selected, setSelected] = useState("");
   const [pending, setPending] = useState<PendingSql | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [showHistory, setShowHistory] = useState(false);
+  const [history, setHistory] = useState<QueryRecord[]>([]);
   const latest = useRef(tabs);
   useLayoutEffect(() => {
     latest.current = tabs;
@@ -126,7 +120,17 @@ export function MysqlWorkspace({
   const sequence = useRef(0);
   const active = state.active;
   const current = tabs.find((tab) => tab.id === selected);
+  const currentDatabase =
+    current &&
+    current.connectionId === active?.id &&
+    current.target.kind !== "connection"
+      ? current.target.database
+      : (active?.database ?? "");
   const catalogLoad = state.catalog.load;
+  function record(item: Omit<QueryRecord, "id" | "time">) {
+    const entry = createQueryRecord(item);
+    setHistory((items) => [entry, ...items].slice(0, 50));
+  }
   function patch(id: string, changes: Partial<WorkTab>) {
     setTabs((items) =>
       items.map((tab) =>
@@ -145,22 +149,28 @@ export function MysqlWorkspace({
       (item) => item.id === tab.connectionId,
     );
     if (!connection) return;
+    const target = tab.target;
+    if (target.kind === "history") {
+      if (active?.id !== connection.id)
+        state.selectResource(connection, { kind: "connection", database: "" });
+      return;
+    }
     const selection = state.selection;
     if (
       selection?.connectionId === connection.id &&
-      selection.target.kind === tab.target.kind &&
-      selection.target.database === tab.target.database &&
-      selection.target.name === tab.target.name &&
-      selection.target.category === tab.target.category
+      selection.target.kind === target.kind &&
+      selection.target.database === target.database &&
+      selection.target.name === target.name &&
+      selection.target.category === target.category
     )
       return;
     startTransition(() => {
-      state.selectResource(connection, tab.target);
+      state.selectResource(connection, target);
     });
   }
   function open(
     connection: DatabaseConnection,
-    target: DatabaseTarget,
+    target: WorkTarget,
     draft?: string,
     view?: View,
     newTab = false,
@@ -171,11 +181,18 @@ export function MysqlWorkspace({
             (tab) =>
               tab.connectionId === connection.id &&
               tab.target.kind === target.kind &&
-              tab.target.database === target.database &&
+              (target.kind === "history" ||
+                tab.target.database === target.database) &&
               tab.target.name === target.name,
           )
         : undefined;
     if (existing) {
+      if (target.kind === "history") {
+        if (existing.target.database !== target.database)
+          patch(existing.id, { target, viewRevision: existing.viewRevision + 1 });
+        selectTab(existing);
+        return;
+      }
       patch(existing.id, {
         target,
         view: view ?? "data",
@@ -209,7 +226,7 @@ export function MysqlWorkspace({
     };
     setTabs((items) => [...items, tab]);
     setSelected(tab.id);
-    state.selectResource(connection, target);
+    if (target.kind !== "history") state.selectResource(connection, target);
   }
   const synchronize = useEffectEvent(() => {
     if (!active || !enabled) return;
@@ -313,6 +330,7 @@ export function MysqlWorkspace({
     return new Promise((resolve, reject) => {
       const request: PendingSql = {
         tabId: tab.id,
+        source: tab.target.kind === "query" ? "控制台" : "数据表",
         connection,
         database: tab.target.database,
         sql,
@@ -335,7 +353,14 @@ export function MysqlWorkspace({
     }
     processing.current = true;
     patch(request.tabId, { busy: true });
-    let success = false;
+    const entry = {
+      connectionId: request.connection.id,
+      connectionName: request.connection.name,
+      database: request.database,
+      source: request.source,
+      sql: request.sql,
+    };
+    const elapsed = startQueryTimer();
     try {
       const results = await command<MysqlResult[]>("mysql_execute", {
         id: request.connection.id,
@@ -344,7 +369,10 @@ export function MysqlWorkspace({
         confirmed: true,
         options: request.options,
       });
-      success = true;
+      record({
+        ...entry,
+        elapsedMs: results.reduce((sum, result) => sum + result.elapsedMs, 0),
+      });
       request.resolve(results);
       if (request.inspection.operations.length) {
         void state.catalog.load(request.connection.id, "", true);
@@ -356,23 +384,14 @@ export function MysqlWorkspace({
           );
       }
     } catch (value) {
-      request.reject(new Error(errorMessage(value)));
+      const error = errorMessage(value);
+      record({
+        ...entry,
+        error,
+        elapsedMs: elapsed(),
+      });
+      request.reject(new Error(error));
     } finally {
-      setHistory((items) =>
-        [
-          {
-            tabId: request.tabId,
-            connection: request.connection,
-            database: request.database,
-            sql: request.sql,
-            options: request.options,
-            id: crypto.randomUUID(),
-            success,
-            time: new Date().toLocaleTimeString(),
-          },
-          ...items,
-        ].slice(0, 50),
-      );
       processing.current = false;
       patch(request.tabId, { busy: false });
       if (pendingRef.current === request) {
@@ -461,6 +480,8 @@ export function MysqlWorkspace({
                   <LoaderCircle className="animate-spin" />
                 ) : tab.target.kind === "query" ? (
                   <Code2 />
+                ) : tab.target.kind === "history" ? (
+                  <History />
                 ) : (
                   <Database />
                 )}
@@ -511,7 +532,9 @@ export function MysqlWorkspace({
           title="查询历史"
           aria-label="查询历史"
           disabled={!active}
-          onClick={() => setShowHistory(true)}
+          onClick={() =>
+            active && open(active, { kind: "history", database: currentDatabase })
+          }
         >
           <History />
         </Button>
@@ -521,20 +544,14 @@ export function MysqlWorkspace({
           title="新建查询"
           aria-label="新建查询"
           onClick={() =>
-            active &&
-            open(active, {
-              kind: "query",
-              database:
-                current?.target.kind === "connection"
-                  ? active.database
-                  : (current?.target.database ?? active.database),
-            })
+            active && open(active, { kind: "query", database: currentDatabase })
           }
         >
           <Plus />
         </Button>
       </div>
       {tabs.map((tab) => {
+        const { target } = tab;
         const visible = tab.id === selected;
         const live = enabled && !!active;
         const connection = state.connections.find(
@@ -545,7 +562,7 @@ export function MysqlWorkspace({
           .databaseRows(connection.id)
           .flatMap(([name]) => (name ? [name] : []));
         const objects =
-          state.catalog.entries[catalogKey(connection.id, tab.target.database)]
+          state.catalog.entries[catalogKey(connection.id, target.database)]
             ?.data?.rows ?? [];
         const tables = objects.flatMap(([name, kind]) =>
           name && (kind === "BASE TABLE" || kind === "VIEW") ? [name] : [],
@@ -553,15 +570,37 @@ export function MysqlWorkspace({
         return (
           <div
             key={tab.id}
-            hidden={tab.id !== selected}
-            inert={tab.id !== selected ? true : undefined}
+            hidden={!visible}
+            inert={!visible}
             className="mysql-work-pane"
           >
-            {tab.target.kind === "connection" ||
-            tab.target.kind === "database" ? (
+            {target.kind === "history" ? (
+              <MysqlQueryHistory
+                key={tab.viewRevision}
+                items={history}
+                connectionId={connection.id}
+                database={target.database}
+                databases={databases}
+                onDatabase={(database) =>
+                  patch(tab.id, { target: { ...target, database } })
+                }
+                onClear={() => setHistory([])}
+                onOpen={(item) => {
+                  const original = state.connections.find(
+                    (value) => value.id === item.connectionId,
+                  );
+                  if (original)
+                    open(
+                      original,
+                      { kind: "query", database: item.database },
+                      item.sql,
+                    );
+                }}
+              />
+            ) : target.kind === "connection" || target.kind === "database" ? (
               <MysqlCatalogPanel
                 connection={connection}
-                target={tab.target}
+                target={target}
                 state={state}
                 enabled={live}
                 shown={visible}
@@ -569,15 +608,15 @@ export function MysqlWorkspace({
                   open(connection, target, draft, view)
                 }
               />
-            ) : tab.target.kind === "table" || tab.target.kind === "view" ? (
+            ) : target.kind === "table" || target.kind === "view" ? (
               <MysqlTableBrowser
                 connectionId={connection.id}
                 connectionName={connection.name}
-                database={tab.target.database}
-                table={tab.target.name!}
+                database={target.database}
+                table={target.name!}
                 tables={objects.flatMap(([name, kind]) =>
                   name &&
-                  kind === (tab.target.kind === "view" ? "VIEW" : "BASE TABLE")
+                  kind === (target.kind === "view" ? "VIEW" : "BASE TABLE")
                     ? [name]
                     : [],
                 )}
@@ -585,24 +624,35 @@ export function MysqlWorkspace({
                 viewRevision={tab.viewRevision}
                 enabled={live}
                 visible={visible}
-                readOnly={tab.target.kind === "view"}
+                readOnly={target.kind === "view"}
+                onBrowse={(sql, elapsedMs, error) =>
+                  record({
+                    connectionId: connection.id,
+                    connectionName: connection.name,
+                    database: target.database,
+                    source: "数据表",
+                    sql,
+                    elapsedMs,
+                    error,
+                  })
+                }
                 onApply={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
                 onOpen={(target) => open(connection, target)}
                 onEdit={
-                  tab.target.kind === "view"
+                  target.kind === "view"
                     ? undefined
                     : () =>
                         setEditing({
                           connection,
-                          target: tab.target,
+                          target,
                         })
                 }
               />
-            ) : tab.target.kind === "query" ? (
+            ) : target.kind === "query" ? (
               <MysqlConsole
                 connectionId={connection.id}
-                database={tab.target.database}
+                database={target.database}
                 databases={databases}
                 tables={tables}
                 sql={tab.sql}
@@ -611,19 +661,21 @@ export function MysqlWorkspace({
                 busy={tab.busy}
                 onChange={(sql) => patch(tab.id, { sql, dirty: true })}
                 onDatabase={(database) => {
-                  const target = { ...tab.target, database };
-                  patch(tab.id, { target });
+                  const next = { ...target, database };
+                  patch(tab.id, { target: next });
                   if (tab.id === selected)
-                    state.selectResource(connection, target);
+                    state.selectResource(connection, next);
                 }}
                 onRun={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
-                onHistory={() => setShowHistory(true)}
+                onHistory={() =>
+                  open(connection, { kind: "history", database: target.database })
+                }
               />
             ) : (
               <MysqlObjectPanel
                 connectionId={connection.id}
-                target={tab.target}
+                target={target}
                 enabled={live}
               />
             )}
@@ -654,54 +706,6 @@ export function MysqlWorkspace({
           }}
         />
       )}
-      <Dialog open={enabled && showHistory} onOpenChange={setShowHistory}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>查询历史</DialogTitle>
-            <DialogDescription>本次会话最近 50 次查询</DialogDescription>
-          </DialogHeader>
-          <div className="max-h-96 overflow-auto">
-            {history.length ? (
-              history.map((item) => (
-                <button
-                  key={item.id}
-                  className="block w-full border-b border-border p-3 text-left hover:bg-accent"
-                  onClick={() => {
-                    const connection = state.connections.find(
-                      (value) => value.id === item.connection.id,
-                    );
-                    if (connection) {
-                      open(
-                        connection,
-                        { kind: "query", database: item.database },
-                        item.sql,
-                      );
-                      setShowHistory(false);
-                    }
-                  }}
-                >
-                  <span className="text-xs text-muted-foreground">
-                    {item.time} · {item.connection.name} /{" "}
-                    {item.database || "—"} · {item.success ? "成功" : "失败"}
-                  </span>
-                  <pre className="mt-2 truncate text-xs">{item.sql}</pre>
-                </button>
-              ))
-            ) : (
-              <div className="table-empty">暂无记录</div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={!history.length}
-              onClick={() => setHistory([])}
-            >
-              清空历史
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </section>
   );
 }

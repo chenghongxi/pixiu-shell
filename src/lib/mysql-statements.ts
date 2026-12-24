@@ -1,4 +1,13 @@
 import { MySQL } from "@codemirror/lang-sql";
+import { formatDialect, mysql } from "sql-formatter";
+
+export function formatMysqlSql(sql: string) {
+  return formatDialect(sql, {
+    dialect: mysql,
+    keywordCase: "upper",
+    tabWidth: 2,
+  });
+}
 
 export function mysqlStatements(sql: string) {
   const statements: { sql: string; from: number; to: number; line: number }[] =

@@ -257,7 +257,7 @@ export function formatMysqlCount(value: string | null) {
     : value || "—";
 }
 
-export function mysqlCsv(result: MysqlResult) {
+export function mysqlCsv(result: Pick<MysqlResult, "columns" | "rows">) {
   const cell = (value: string | null) => {
     let text = value ?? "";
     // Spreadsheet formula prefixes must remain literal when opening an export.

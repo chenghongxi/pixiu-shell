@@ -6,7 +6,6 @@ import {
   useState,
 } from "react";
 import { ContextMenu } from "radix-ui";
-import { formatDialect, mysql } from "sql-formatter";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
@@ -20,7 +19,7 @@ import {
   mysqlResultTarget,
   type MysqlEditTarget,
 } from "@/lib/mysql-data";
-import { mysqlExplainSql } from "@/lib/mysql-statements";
+import { formatMysqlSql, mysqlExplainSql } from "@/lib/mysql-statements";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -282,13 +281,7 @@ export function MysqlConsole({
             disabled={busy || !sql.trim()}
             onClick={() => {
               try {
-                onChange(
-                  formatDialect(sql, {
-                    dialect: mysql,
-                    keywordCase: "upper",
-                    tabWidth: 2,
-                  }),
-                );
+                onChange(formatMysqlSql(sql));
               } catch (value) {
                 toast.error(errorMessage(value));
               }
