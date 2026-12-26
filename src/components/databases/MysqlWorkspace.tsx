@@ -5,10 +5,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { WorkspaceTabBar } from "@/components/TerminalWorkspace";
+import { WorkspaceTab } from "@/components/WorkspaceTabs";
 import {
   ArrowLeft,
   Database,
@@ -17,7 +16,6 @@ import {
   History,
   LoaderCircle,
   RefreshCw,
-  X,
 } from "lucide-react";
 import { command, errorMessage } from "@/lib/api";
 import {
@@ -99,14 +97,14 @@ export function MysqlWorkspace({
   enabled,
   onClose,
   tabSlot,
-  terminalTabs,
+  actionSlot,
   onActivate,
 }: {
   state: DatabaseConnectionsState;
   enabled: boolean;
   onClose: () => void;
   tabSlot: HTMLDivElement | null;
-  terminalTabs: ReactNode;
+  actionSlot: HTMLDivElement | null;
   onActivate: () => void;
 }) {
   const [tabs, setTabs] = useState<WorkTab[]>([]);
@@ -167,6 +165,7 @@ export function MysqlWorkspace({
     }
     const selection = state.selection;
     if (
+      active?.id === connection.id &&
       selection?.connectionId === connection.id &&
       selection.target.kind === target.kind &&
       selection.target.database === target.database &&
@@ -419,37 +418,23 @@ export function MysqlWorkspace({
       const next =
         remaining[Math.min(latest.current.indexOf(tab), remaining.length - 1)];
       setSelected(next?.id ?? "");
-      if (next) selectTab(next);
-      else state.showList();
+      if (active) {
+        if (next) selectTab(next);
+        else state.showList();
+      }
     }
   }
   const pendingBusy =
     !!pending && tabs.some((tab) => tab.id === pending.tabId && tab.busy);
-  const tabBar = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!enabled) return;
-    tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
-    });
-  }, [enabled, selected]);
   const workTabs = tabs.map((tab) => {
-    const current = enabled && tab.id === selected;
     return (
-      <div key={tab.id} className={`session-tab shrink-0 ${current ? "active" : ""}`}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={current}
-          tabIndex={current ? 0 : -1}
-          className="session-tab-label"
-          title={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}`}
-          onClick={() => {
-            onActivate();
-            selectTab(tab);
-          }}
-        >
-          {tab.busy ? (
+      <WorkspaceTab
+        key={tab.id}
+        active={enabled && !!active && tab.id === selected}
+        title={`${tab.title}${tab.dirty || tab.dataDirty ? " *" : ""}`}
+        tooltip={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}`}
+        icon={
+          tab.busy ? (
             <LoaderCircle className="animate-spin" />
           ) : tab.target.kind === "query" ? (
             <FileCode2 />
@@ -457,103 +442,96 @@ export function MysqlWorkspace({
             <History />
           ) : (
             <Database />
-          )}
-          <span>
-            {tab.title}
-            {tab.dirty || tab.dataDirty ? " *" : ""}
-          </span>
-        </button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          title={`关闭 ${tab.title}`}
-          aria-label={`关闭 ${tab.title}`}
-          disabled={tab.busy || pending?.tabId === tab.id}
-          onClick={() => close(tab.id)}
-        >
-          <X />
-        </Button>
-      </div>
+          )
+        }
+        onActivate={() => {
+          onActivate();
+          selectTab(tab);
+        }}
+        closeLabel={`关闭 ${tab.title}`}
+        closeDisabled={tab.busy || pending?.tabId === tab.id}
+        onClose={() => close(tab.id)}
+      />
     );
   });
-  const databaseTabs = (
-    <>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        title="连接列表"
-        aria-label="连接列表"
-        onClick={() => {
-          onActivate();
-          onClose();
-        }}
-      >
-        <ArrowLeft />
-      </Button>
-      {workTabs}
-    </>
-  );
   return (
     <section
       hidden={!active}
       aria-label={`MySQL 工作区 ${active?.name ?? ""}`}
       className="mysql-list absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background text-xs"
     >
-      <div className="session-tabrow shrink-0">
-        <WorkspaceTabBar ref={tabBar} className="min-w-0 flex-1 overflow-x-auto">
-          {tabSlot && active ? createPortal(databaseTabs, tabSlot) : databaseTabs}
-          {terminalTabs}
-        </WorkspaceTabBar>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+      {tabSlot && createPortal(workTabs, tabSlot)}
+      {actionSlot &&
+        enabled &&
+        active &&
+        createPortal(
+          <>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title="连接列表"
+              aria-label="连接列表"
+              onClick={onClose}
+            >
+              <ArrowLeft />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="w-7"
+                  title="实例管理"
+                  aria-label="实例管理"
+                  disabled={!active}
+                >
+                  <Gauge className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {(["overview", "sessions", "variables"] as const).map(
+                  (kind) => (
+                    <DropdownMenuItem
+                      key={kind}
+                      onSelect={() =>
+                        active && open(active, { kind, database: "" })
+                      }
+                    >
+                      {instanceTitles[kind]}
+                    </DropdownMenuItem>
+                  ),
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon-sm"
               className="w-7"
-              title="实例管理"
-              aria-label="实例管理"
+              title="查询历史"
+              aria-label="查询历史"
               disabled={!active}
+              onClick={() =>
+                active &&
+                open(active, { kind: "history", database: currentDatabase })
+              }
             >
-              <Gauge className="size-3.5" />
+              <History className="size-3.5" />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {(["overview", "sessions", "variables"] as const).map((kind) => (
-              <DropdownMenuItem
-                key={kind}
-                onSelect={() => active && open(active, { kind, database: "" })}
-              >
-                {instanceTitles[kind]}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="w-7"
-          title="查询历史"
-          aria-label="查询历史"
-          disabled={!active}
-          onClick={() =>
-            active && open(active, { kind: "history", database: currentDatabase })
-          }
-        >
-          <History className="size-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="mr-1.5 w-7"
-          title="SQL 控制台"
-          aria-label="SQL 控制台"
-          onClick={() =>
-            active && open(active, { kind: "query", database: currentDatabase })
-          }
-        >
-          <FileCode2 className="size-3.5" />
-        </Button>
-      </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title="SQL 控制台"
+              aria-label="SQL 控制台"
+              onClick={() =>
+                active &&
+                open(active, { kind: "query", database: currentDatabase })
+              }
+            >
+              <FileCode2 className="size-3.5" />
+            </Button>
+          </>,
+          actionSlot,
+        )}
       {tabs.map((tab) => {
         const { target } = tab;
         const visible = tab.id === selected;
@@ -673,7 +651,10 @@ export function MysqlWorkspace({
                 onRun={(sql, options) => prepare(tab, sql, options)}
                 onDirty={(dataDirty) => patch(tab.id, { dataDirty })}
                 onHistory={() =>
-                  open(connection, { kind: "history", database: target.database })
+                  open(connection, {
+                    kind: "history",
+                    database: target.database,
+                  })
                 }
               />
             ) : (

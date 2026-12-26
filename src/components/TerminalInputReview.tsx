@@ -19,6 +19,40 @@ import {
 export type ReviewKind =
   "粘贴" | "快捷发送" | "命令建议" | "补全命令" | "批量执行";
 
+export function InputReviewCode({
+  label,
+  lines,
+  value,
+  onChange,
+}: {
+  label: string;
+  lines: number;
+  value: string;
+  onChange?: (value: string) => void;
+}) {
+  const gutter = useRef<HTMLDivElement>(null);
+  return (
+    <div className="input-review__code">
+      <div ref={gutter} aria-hidden="true">
+        {Array.from({ length: lines }, (_, i) => i + 1).join("\n")}
+      </div>
+      <textarea
+        rows={Math.min(12, Math.max(3, lines))}
+        aria-label={label}
+        spellCheck={false}
+        wrap="off"
+        value={value}
+        readOnly={!onChange}
+        onScroll={(event) => {
+          if (gutter.current)
+            gutter.current.scrollTop = event.currentTarget.scrollTop;
+        }}
+        onChange={(event) => onChange?.(event.target.value)}
+      />
+    </div>
+  );
+}
+
 export function TerminalInputReview({
   kind,
   initial,
@@ -37,7 +71,6 @@ export function TerminalInputReview({
   onConfirm: (text: string, fillOnly: boolean) => void;
 }) {
   const [value, setValue] = useState(() => normalizeInput(initial));
-  const gutter = useRef<HTMLDivElement>(null);
   const { lines, trailing, long, controls, canFill } = inspectInput(value);
   const single =
     kind === "批量执行" || kind === "命令建议" || kind === "补全命令";
@@ -99,23 +132,12 @@ export function TerminalInputReview({
               {lines} 行 · {value.length} 字符
             </span>
           </div>
-          <div className="input-review__code">
-            <div ref={gutter} aria-hidden="true">
-              {Array.from({ length: lines }, (_, i) => i + 1).join("\n")}
-            </div>
-            <textarea
-              rows={Math.min(12, Math.max(3, lines))}
-              aria-label="发送内容"
-              spellCheck={false}
-              wrap="off"
-              value={value}
-              onScroll={(event) => {
-                if (gutter.current)
-                  gutter.current.scrollTop = event.currentTarget.scrollTop;
-              }}
-              onChange={(event) => setValue(event.target.value)}
-            />
-          </div>
+          <InputReviewCode
+            label="发送内容"
+            lines={lines}
+            value={value}
+            onChange={setValue}
+          />
         </div>
         <DialogFooter>
           {hint && (

@@ -89,6 +89,10 @@
     "host_address",
     "command"
   ],
+  "command_library_load": [],
+  "command_library_save": ["items"],
+  "command_library_import": [],
+  "command_library_export": ["format"],
   "delete_host": [
     "id"
   ],

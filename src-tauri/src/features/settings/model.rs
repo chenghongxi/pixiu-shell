@@ -128,6 +128,7 @@ impl Preferences {
             ensure!(
                 [
                     "search",
+                    "commandLibrary",
                     "newShell",
                     "splitRight",
                     "splitDown",

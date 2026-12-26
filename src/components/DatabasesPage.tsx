@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -52,13 +52,13 @@ export function DatabasesPage({
   enabled = true,
   state,
   tabSlot,
-  terminalTabs,
+  actionSlot,
   onActivate,
 }: {
   enabled?: boolean;
   state: DatabaseConnectionsState;
   tabSlot: HTMLDivElement | null;
-  terminalTabs: ReactNode;
+  actionSlot: HTMLDivElement | null;
   onActivate: () => void;
 }) {
   const { connections, active, editor, remove, loading, error, refresh } =
@@ -171,7 +171,7 @@ export function DatabasesPage({
             state={state}
             enabled={enabled}
             tabSlot={tabSlot}
-            terminalTabs={terminalTabs}
+            actionSlot={actionSlot}
             onActivate={onActivate}
             onClose={() => state.setActive(null)}
           />

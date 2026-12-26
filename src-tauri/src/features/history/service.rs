@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
+use super::library::LibraryCommand;
 use super::{model::*, repository::*};
 pub(crate) struct HistoryService {
     database: PathBuf,
@@ -14,6 +15,16 @@ pub(crate) struct HistoryService {
 impl HistoryService {
     pub(crate) fn new(database: PathBuf) -> Self {
         Self { database }
+    }
+
+    pub(crate) async fn library(&self) -> Result<Vec<LibraryCommand>> {
+        let path = self.database.clone();
+        tokio::task::spawn_blocking(move || load_library(&storage::open(&path)?)).await?
+    }
+
+    pub(crate) async fn save_library(&self, items: Vec<LibraryCommand>) -> Result<()> {
+        let path = self.database.clone();
+        tokio::task::spawn_blocking(move || save_library(&storage::open(&path)?, &items)).await?
     }
 }
 

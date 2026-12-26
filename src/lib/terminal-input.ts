@@ -1,6 +1,41 @@
 import type { Host } from "./api";
+import type { TerminalHandle } from "./terminal-ai";
 
 export type InputTarget = ReturnType<typeof inputTarget>;
+export type TerminalWindow = InputTarget & { id: string };
+export type TerminalLookup = (id: string) => TerminalHandle | undefined;
+export type TerminalSnapshot = TerminalWindow & { session: string | null };
+
+export function snapshotTargets(
+  targets: TerminalWindow[],
+  lookup: TerminalLookup,
+) {
+  return targets.map((item) => ({
+    ...item,
+    session: lookup(item.id)?.sessionId() ?? null,
+  }));
+}
+
+export function resolveTargets(
+  snapshot: TerminalSnapshot[],
+  targets: TerminalWindow[],
+  lookup: TerminalLookup,
+) {
+  if (!snapshot.length || targets.length !== snapshot.length)
+    throw new Error("目标列表已变化，请重新确认");
+  return snapshot.map(({ id, name, endpoint, session }, index) => {
+    const terminal = lookup(id);
+    if (
+      targets[index].id !== id ||
+      targets[index].endpoint !== endpoint ||
+      !session ||
+      !terminal ||
+      terminal.sessionId() !== session
+    )
+      throw new Error(`${name} 未连接或会话已变化，未发送任何命令`);
+    return { terminal, id, name };
+  });
+}
 
 export function inputTarget(host: Host, name: string, localUser?: string) {
   const address = host.port ? `${host.address}:${host.port}` : "本机";

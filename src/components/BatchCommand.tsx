@@ -5,11 +5,14 @@ import { Input } from "./ui/input";
 import { errorMessage } from "@/lib/api";
 import { listCommandHistory } from "@/lib/command-history";
 import { toast } from "sonner";
-import type { TerminalHandle } from "@/lib/terminal-ai";
-import type { InputTarget } from "@/lib/terminal-input";
+import {
+  resolveTargets,
+  snapshotTargets,
+  type TerminalLookup,
+  type TerminalSnapshot,
+  type TerminalWindow,
+} from "@/lib/terminal-input";
 import { TerminalInputReview } from "./TerminalInputReview";
-
-type BatchWindow = InputTarget & { id: string };
 
 export function BatchCommand({
   windows,
@@ -17,9 +20,9 @@ export function BatchCommand({
   getTerminal,
   onClose,
 }: {
-  windows: BatchWindow[];
+  windows: TerminalWindow[];
   scope: string;
-  getTerminal: (id: string) => TerminalHandle | undefined;
+  getTerminal: TerminalLookup;
   onClose: () => void;
 }) {
   const [all, setAll] = useState(true);
@@ -29,7 +32,7 @@ export function BatchCommand({
   const [review, setReview] = useState<{
     scope: string;
     initial: string;
-    snapshot: (BatchWindow & { session: string | null })[];
+    snapshot: TerminalSnapshot[];
   } | null>(null);
   if (review && review.scope !== scope) setReview(null);
   const sending = useRef(false);
@@ -57,35 +60,19 @@ export function BatchCommand({
     setReview({
       scope,
       initial,
-      snapshot: targets.map((item) => ({
-        ...item,
-        session: getTerminal(item.id)?.sessionId() ?? null,
-      })),
+      snapshot: snapshotTargets(targets, getTerminal),
     });
   }
   async function execute(value: string) {
     if (sending.current || !review) return;
     setReview(null);
     const { snapshot } = review;
-    const ready: { terminal: TerminalHandle; id: string; name: string }[] = [];
-    for (const [index, item] of snapshot.entries()) {
-      const terminal = getTerminal(item.id);
-      if (
-        targets[index]?.id !== item.id ||
-        targets[index].endpoint !== item.endpoint ||
-        !item.session ||
-        !terminal ||
-        terminal.sessionId() !== item.session
-      )
-        break;
-      ready.push({ terminal, id: item.id, name: item.name });
-    }
-    if (
-      review.scope !== scope ||
-      targets.length !== snapshot.length ||
-      ready.length !== snapshot.length
-    ) {
-      toast.error("批量目标未连接或会话已变化，未发送任何命令");
+    if (review.scope !== scope) return;
+    let ready;
+    try {
+      ready = resolveTargets(snapshot, targets, getTerminal);
+    } catch (error) {
+      toast.error(errorMessage(error));
       return;
     }
     sending.current = true;

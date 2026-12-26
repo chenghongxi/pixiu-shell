@@ -1,4 +1,5 @@
 import { ShortcutSettings } from "./ShortcutSettings";
+import { CommandLibrary } from "./CommandLibrary";
 import { TerminalHighlightSettings } from "./TerminalHighlightSettings";
 import { LockSettings } from "./ScreenLock";
 import { effectiveShortcuts, shortcutConflict } from "@/lib/shortcuts";
@@ -16,6 +17,7 @@ import {
   Check,
   Bot,
   Keyboard,
+  Library,
   ShieldCheck,
   Monitor,
   Palette,
@@ -78,6 +80,7 @@ export function SettingsPage({
   tab,
   onTab,
   onContinueAi,
+  visible,
 }: {
   preferences: Preferences;
   lockStatus: LockStatus;
@@ -87,6 +90,7 @@ export function SettingsPage({
   tab: string;
   onTab: (value: string) => void;
   onContinueAi: (item: AiConversation) => void;
+  visible: boolean;
 }) {
   const [draft, setDraft] = useState(preferences);
   const [saving, setSaving] = useState(false);
@@ -176,6 +180,10 @@ export function SettingsPage({
             <Bot />
             AI 管理
           </TabsTrigger>
+          <TabsTrigger value="commands">
+            <Library />
+            命令库
+          </TabsTrigger>
           <TabsTrigger value="shortcuts">
             <Keyboard />
             快捷键
@@ -190,6 +198,9 @@ export function SettingsPage({
           </TabsTrigger>
         </TabsList>
         <div className="settings-main">
+          <TabsContent value="commands">
+            {visible && !lockStatus.locked && <CommandLibrary />}
+          </TabsContent>
           <TabsContent value="shortcuts">
             <ShortcutSettings
               values={draft.shortcuts ?? {}}

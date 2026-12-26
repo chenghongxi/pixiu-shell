@@ -58,6 +58,7 @@ function modifierDown(event: KeyboardEvent, name: "Meta" | "Control" | "Alt" | "
 
 export const shortcutActions = [
   { id: "search", label: "搜索主机与终端", default: "Mod+K" },
+  { id: "commandLibrary", label: "打开命令库", default: "Mod+Shift+P" },
   { id: "newShell", label: "新建本机终端", default: "Mod+T" },
   { id: "closeTab", label: "关闭当前标签", default: "Mod+W" },
   { id: "nextTab", label: "下一个标签", default: "Ctrl+Tab" },

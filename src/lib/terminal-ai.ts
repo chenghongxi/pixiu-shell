@@ -43,6 +43,7 @@ export function recentDialogue(
 }
 export interface TerminalHandle {
   sessionId: () => string | null;
+  prepareLibraryInput: (text: string, execute: boolean) => () => Promise<void>;
   focus: () => void;
   context: () => TerminalContext;
   insert: (command: string) => Promise<void>;

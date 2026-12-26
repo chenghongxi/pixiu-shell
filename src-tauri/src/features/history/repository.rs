@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::library::{self, LibraryCommand};
 use super::model::*;
 use std::collections::HashMap;
 const MAX_HISTORY_ENTRIES: usize = 1000;
@@ -11,6 +12,26 @@ const MAX_HISTORY_ENTRIES: usize = 1000;
 const DEFAULT_LIST_LIMIT: usize = 200;
 
 const MAX_LIST_LIMIT: usize = 500;
+
+pub(super) fn load_library(db: &Connection) -> Result<Vec<LibraryCommand>> {
+    let json: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='command_library'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(serde_json::from_str(json.as_deref().unwrap_or("[]"))?)
+}
+
+pub(super) fn save_library(db: &Connection, items: &[LibraryCommand]) -> Result<()> {
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('command_library',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [library::encode(items)?],
+    )?;
+    Ok(())
+}
 
 fn validate_record(
     scope: &str,

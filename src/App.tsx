@@ -50,7 +50,6 @@ import {
   Tag,
   TerminalSquare,
   Trash2,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -164,13 +163,16 @@ import {
   terminalGroups,
   type TerminalLayout,
 } from "@/lib/terminal-layout";
-import { TerminalTab, TerminalWorkspace } from "@/components/TerminalWorkspace";
+import { TerminalWorkspace } from "@/components/TerminalWorkspace";
+import { type TabNavigation, WorkspaceTab, WorkspaceTabBar } from "@/components/WorkspaceTabs";
 import { PanelDock } from "@/components/PanelDock";
 import { HostProfile, type HostProfileTab } from "@/components/HostProfile";
 import { HostMonitor } from "@/components/HostMonitor";
 import { MysqlMonitor } from "@/components/databases/MysqlMonitor";
 import { PacketCapture } from "@/components/PacketCapture";
 import { BatchCommand } from "@/components/BatchCommand";
+import { CommandPicker } from "@/components/CommandPicker";
+import { commandAction, type LibraryCommand } from "@/lib/command-library";
 import { inputTarget } from "@/lib/terminal-input";
 interface Session {
   fontSize?: number;
@@ -220,6 +222,7 @@ export default function App() {
   const [view, setView] = useState<AppView>("home");
   const databases = useDatabaseConnections(ready && !lockStatus.locked);
   const [settingsTab, setSettingsTab] = useState("appearance");
+  const [settingsOrigin, setSettingsOrigin] = useState<AppView | null>(null);
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
   const [hostCreateOpen, setHostCreateOpen] = useState(false);
@@ -277,6 +280,9 @@ export default function App() {
   const [searchMode, setSearchMode] = useState<"all" | "terminal" | null>(null);
   const [databaseTabSlot, setDatabaseTabSlot] =
     useState<HTMLDivElement | null>(null);
+  const [databaseActions, setDatabaseActions] = useState<HTMLDivElement | null>(null);
+  const [terminalTabSlot, setTerminalTabSlot] = useState<HTMLDivElement | null>(null);
+  const navigateTabs = useRef<TabNavigation>(null);
   const homeSearch = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -288,6 +294,10 @@ export default function App() {
   const shellNumber = useRef(1);
   const [active, setActive] = useState("home");
   const [batchOpen, setBatchOpen] = useState(false);
+  const [picker, setPicker] = useState<{ id: string; item?: LibraryCommand } | null>(null);
+  if (picker && (view !== "workspace" || picker.id !== active || lockStatus.locked)) {
+    setPicker(null);
+  }
   const [aiOpen, setAiOpen] = useState(false);
   const [aiResume, setAiResume] = useState<{
     destination: string;
@@ -647,8 +657,9 @@ export default function App() {
     const dialogOpen = document.querySelector('[role="dialog"]');
     const workspaceAction =
       view === "workspace" ||
+      action === "nextTab" || action === "previousTab" || action === "closeTab" ||
       ((view === "home" || mysqlConnection) &&
-        (action === "newShell" || action === "fullscreen"));
+        (action === "newShell" || action === "fullscreen" || action === "commandLibrary"));
     const blocked = !workspaceAction || editing || dialogOpen;
     if (!action) {
       const custom = (preferences.userShortcuts ?? []).find(
@@ -670,6 +681,11 @@ export default function App() {
     if (!["search", "lock", "settings"].includes(action) && blocked) return;
     event.preventDefault();
     event.stopPropagation();
+    if (action === "commandLibrary") {
+      if (activeSession && view === "workspace") setPicker({ id: active });
+      else settings("commands");
+      return;
+    }
     if (action === "search") {
       if (homeSearch.current) {
         if (dialogOpen) return;
@@ -696,24 +712,8 @@ export default function App() {
       newSystemShell();
       return;
     }
-    if (action === "closeTab") {
-      if (active !== "home") closeSession(active);
-      return;
-    }
-    if (action === "nextTab" || action === "previousTab") {
-      const tabs =
-        terminalGroup(terminalLayout, active)?.tabs ??
-        sessions.map((session) => session.id);
-      const index = tabs.indexOf(active);
-      const position =
-        index < 0
-          ? action === "nextTab"
-            ? 0
-            : tabs.length - 1
-          : (index + (action === "nextTab" ? 1 : -1) + tabs.length) %
-            tabs.length;
-      const next = sessions.find((session) => session.id === tabs[position]);
-      if (next) activateSession(next);
+    if (action === "closeTab" || action === "nextTab" || action === "previousTab") {
+      navigateTabs.current?.(action);
       return;
     }
     if (action === "zoomReset") {
@@ -793,9 +793,31 @@ export default function App() {
       ),
     });
   }
-  function settings(tab = "appearance") {
-    setSettingsTab(tab === "hosts" ? "appearance" : tab);
+  function settings(tab?: string) {
+    if (view !== "settings") setSettingsOrigin(view);
+    if (tab) setSettingsTab(tab === "hosts" ? "appearance" : tab);
     setView("settings");
+  }
+  function closeSettings() {
+    if (view === "settings") setView(settingsOrigin ?? "home");
+    else if (view === "workspace") terminalHandles.current.get(active)?.focus();
+    setSettingsOrigin(null);
+    setSettingsTab("appearance");
+  }
+  async function openCommand(id: string, item?: LibraryCommand) {
+    if (id !== active || lockStatus.locked || view !== "workspace") return;
+    if (!item || commandAction(item) !== "填入") {
+      setPicker({ id, item });
+      return;
+    }
+    const terminal = terminalHandles.current.get(id);
+    if (!terminal) return;
+    try {
+      const write = terminal.prepareLibraryInput(item.command, false);
+      await write();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   }
   async function testWorkspaceHost(host: LocalHost) {
     if (!host.id) {
@@ -954,11 +976,17 @@ export default function App() {
     });
   }
   function reviewTarget(session: Session) {
-    return inputTarget(
-      session.host,
-      sessionTitle(session),
-      session.target.mode === "shell" ? systemUser : undefined,
-    );
+    return {
+      id: session.id,
+      ...inputTarget(
+        session.host,
+        sessionTitle(session),
+        session.target.mode === "shell" ? systemUser : undefined,
+      ),
+    };
+  }
+  function getTerminal(id: string) {
+    return terminalHandles.current.get(id);
   }
   function systemSession(id = crypto.randomUUID()): Session {
     return {
@@ -1304,52 +1332,6 @@ export default function App() {
       </Button>
     );
   }
-  const profileActive = view === "workspace" && active === "home";
-  function renderTerminalTabs() {
-    const byId = new Map(sessions.map((session) => [session.id, session]));
-    return terminalGroups(terminalLayout).flatMap(({ tabs }) =>
-      tabs.map((id) => {
-        const session = byId.get(id);
-        if (!session) return null;
-        return (
-          <TerminalTab
-            key={id}
-            id={id}
-            title={sessionTitle(session)}
-            tooltip={session.terminalTitle || sessionTitle(session)}
-            onActivate={() => activateSession(session)}
-            onClose={() => closeSession(id)}
-          />
-        );
-      }),
-    );
-  }
-  const profileTab = selected && (
-    <div
-      className={cn("session-tab", profileActive && "active")}
-      data-tauri-drag-region="false"
-    >
-      <button
-        className="session-tab-label"
-        role="tab"
-        aria-selected={profileActive}
-        tabIndex={profileActive ? 0 : -1}
-        title="主机详情"
-        onClick={() => openHostProfile(selected)}
-      >
-        <Server />
-        <span>详情</span>
-      </button>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label="关闭主机详情"
-        onClick={closeHostProfile}
-      >
-        <X />
-      </Button>
-    </div>
-  );
   return (
     <>
       <div
@@ -1370,9 +1352,9 @@ export default function App() {
       >
         <header
           className="window-toolbar"
-          data-tauri-drag-region={desktop ? "deep" : undefined}
+          data-tauri-drag-region
         >
-          <div className="window-leading">
+          <div className="window-leading" data-tauri-drag-region>
             <div className="traffic-light-space" aria-hidden="true" />
             <div className="traffic-lights" aria-label="窗口控制">
               <button
@@ -1419,8 +1401,33 @@ export default function App() {
               <span className="window-brand__name">Pixiu Shell</span>
             </button>
           </div>
-          <div className="window-drag-space" />
+          <WorkspaceTabBar ref={navigateTabs}>
+            <div className="contents" ref={setTerminalTabSlot} />
+            {selected && (
+              <WorkspaceTab
+                icon={<Server />}
+                title="详情"
+                tooltip="主机详情"
+                closeLabel="关闭主机详情"
+                active={view === "workspace" && active === "home"}
+                onActivate={() => openHostProfile(selected)}
+                onClose={closeHostProfile}
+              />
+            )}
+            <div className="session-tab-group" ref={setDatabaseTabSlot} />
+            {settingsOrigin && (
+              <WorkspaceTab
+                icon={<Settings />}
+                title="设置"
+                closeLabel="关闭设置"
+                active={view === "settings"}
+                onActivate={() => settings()}
+                onClose={closeSettings}
+              />
+            )}
+          </WorkspaceTabBar>
           <div className="window-actions">
+            <div className="contents" ref={setDatabaseActions} />
             {view === "workspace" && activeSession ? (
               <>
                 <Button
@@ -1861,6 +1868,7 @@ export default function App() {
                 hidden={view !== "settings"}
               >
                 <SettingsPage
+                  visible={view === "settings"}
                   lockStatus={lockStatus}
                   onLockStatus={setLockStatus}
                   onLock={() => void lockWorkspace()}
@@ -1875,16 +1883,9 @@ export default function App() {
                 <section className="connection-page" aria-label="数据库管理">
                   <DatabasesPage
                     state={databases}
-                    tabSlot={view === "workspace" ? databaseTabSlot : null}
+                    tabSlot={databaseTabSlot}
                     onActivate={() => setView("databases")}
-                    terminalTabs={
-                      mysqlConnection && (
-                        <>
-                          {profileTab}
-                          {renderTerminalTabs()}
-                        </>
-                      )
-                    }
+                    actionSlot={databaseActions}
                     enabled={
                       view === "databases" && ready && !lockStatus.locked
                     }
@@ -1899,14 +1900,9 @@ export default function App() {
                 onLayoutChange={setTerminalLayout}
                 onActivate={activateSession}
                 onClose={closeSession}
-                title={sessionTitle}
-                tooltip={(session) =>
-                  session.terminalTitle || sessionTitle(session)
-                }
-                databaseTabSlot={
-                  databases.active ? setDatabaseTabSlot : undefined
-                }
-                homeTab={profileTab}
+                title={(session) => session.host.name}
+                tooltip={(session) => session.terminalTitle || session.host.name}
+                tabSlot={terminalTabSlot}
                 renderSession={(session, visible) => (
                   <Suspense fallback={<TerminalLoading />}>
                     <TerminalPane
@@ -1915,9 +1911,10 @@ export default function App() {
                           terminalHandles.current.set(session.id, handle);
                         else terminalHandles.current.delete(session.id);
                       }}
-                      baseTitle={session.label || session.host.name}
+                      baseTitle={sessionTitle(session)}
                       hostName={session.host.name}
                       reviewTarget={reviewTarget(session)}
+                      onCommands={(item) => void openCommand(session.id, item)}
                       onTitleUpdate={(title) =>
                         updateTerminalTitle(session.id, title)
                       }
@@ -2527,15 +2524,22 @@ export default function App() {
               </PanelDock>
             </div>
           </div>
+          {picker && (
+            <CommandPicker
+              initial={picker.item}
+              windows={sessions.map(reviewTarget)}
+              active={active}
+              getTerminal={getTerminal}
+              onClose={() => setPicker(null)}
+              onManage={() => settings("commands")}
+            />
+          )}
           <div hidden={view !== "workspace"} className="batch-command-dock">
             {batchOpen ? (
               <BatchCommand
                 scope={JSON.stringify([active, view, lockStatus.locked])}
-                windows={sessions.map((session) => ({
-                  id: session.id,
-                  ...reviewTarget(session),
-                }))}
-                getTerminal={(id) => terminalHandles.current.get(id)}
+                windows={sessions.map(reviewTarget)}
+                getTerminal={getTerminal}
                 onClose={() => setBatchOpen(false)}
               />
             ) : null}

@@ -1,7 +1,15 @@
-export const TERMINAL_TAB_HEIGHT = 34;
 export const TERMINAL_MIN_WIDTH = 220;
 export const TERMINAL_MIN_HEIGHT = 160;
+export const TERMINAL_TAB_HEIGHT = 34;
 export const TERMINAL_SPLIT_GAP = 4;
+
+export function tabScroller(bar: HTMLElement, target: EventTarget | null) {
+  const column =
+    target instanceof Element
+      ? target.closest<HTMLElement>(".terminal-tab-column")
+      : null;
+  return column && column.scrollWidth > column.clientWidth ? column : bar;
+}
 
 export interface TerminalGroup {
   kind: "group";
@@ -172,14 +180,20 @@ export function resizeTerminalSplit(
     : { ...layout, first, second };
 }
 
-function minimumSize(layout: TerminalLayout): {
+function minimumSize(
+  layout: TerminalLayout,
+  below: boolean,
+): {
   width: number;
   height: number;
 } {
   if (layout.kind === "group")
-    return { width: TERMINAL_MIN_WIDTH, height: TERMINAL_MIN_HEIGHT };
-  const first = minimumSize(layout.first);
-  const second = minimumSize(layout.second);
+    return {
+      width: TERMINAL_MIN_WIDTH,
+      height: TERMINAL_MIN_HEIGHT + (below ? TERMINAL_TAB_HEIGHT : 0),
+    };
+  const first = minimumSize(layout.first, below);
+  const second = minimumSize(layout.second, below || layout.axis === "column");
   return layout.axis === "row"
     ? {
         width: first.width + second.width + TERMINAL_SPLIT_GAP,
@@ -196,7 +210,11 @@ export function layoutTerminals(
   width: number,
   height: number,
 ) {
-  const groups: { group: TerminalGroup; rect: TerminalRect }[] = [];
+  const groups: {
+    group: TerminalGroup;
+    rect: TerminalRect;
+    tabRect: TerminalRect | null;
+  }[] = [];
   const splits: {
     id: string;
     axis: "row" | "column";
@@ -208,7 +226,14 @@ export function layoutTerminals(
   }[] = [];
   function visit(node: TerminalLayout, rect: TerminalRect) {
     if (node.kind === "group") {
-      groups.push({ group: node, rect });
+      // Only the top row shares the window toolbar.
+      const header =
+        rect.top > 0 ? Math.min(TERMINAL_TAB_HEIGHT, rect.height) : 0;
+      groups.push({
+        group: node,
+        rect: { ...rect, top: rect.top + header, height: rect.height - header },
+        tabRect: header ? { ...rect, height: header } : null,
+      });
       return;
     }
     const horizontal = node.axis === "row";
@@ -218,8 +243,10 @@ export function layoutTerminals(
     );
     const size = Math.max(0, (horizontal ? rect.width : rect.height) - gap);
     const dimension = horizontal ? "width" : "height";
-    const firstMin = minimumSize(node.first)[dimension];
-    const secondMin = minimumSize(node.second)[dimension];
+    const firstMin = minimumSize(node.first, rect.top > 0)[dimension];
+    const secondMin = minimumSize(node.second, rect.top > 0 || !horizontal)[
+      dimension
+    ];
     const scale = Math.min(1, size / (firstMin + secondMin));
     const min = size ? (firstMin * scale) / size : 0;
     const max = size ? 1 - (secondMin * scale) / size : 1;

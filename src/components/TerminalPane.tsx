@@ -7,7 +7,9 @@ import {
 } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { TerminalInputReview, type ReviewKind } from "./TerminalInputReview";
-import { inspectInput, type InputTarget } from "@/lib/terminal-input";
+import { TerminalCommandMenu } from "./TerminalCommandMenu";
+import type { LibraryCommand } from "@/lib/command-library";
+import { inspectInput, normalizeInput, type InputTarget } from "@/lib/terminal-input";
 import { recordVisit } from "@/lib/recent-connections";
 import {
   isAutomaticReadOnly,
@@ -210,6 +212,7 @@ export function TerminalPane({
   baseTitle,
   hostName,
   reviewTarget,
+  onCommands,
   onTitleUpdate,
 }: {
   target: Target;
@@ -222,6 +225,7 @@ export function TerminalPane({
   baseTitle: string;
   hostName?: string;
   reviewTarget: InputTarget;
+  onCommands: (item?: LibraryCommand) => void;
   onTitleUpdate?: (title: string | null) => void;
 }) {
   const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
@@ -325,6 +329,8 @@ export function TerminalPane({
   );
 
   const inputBuffer = useRef("");
+  // A filled template may contain private values. Do not snapshot it on Enter.
+  const libraryPending = useRef(false);
   const inputNeedsSnapshot = useRef(false);
   const lastCommand = useRef("");
   const [status, setStatus] = useState<
@@ -437,6 +443,7 @@ export function TerminalPane({
       document.hidden ||
       statusRef.current !== "connected" ||
       searchOpenRef.current ||
+      libraryPending.current ||
       commandCapture.current
     ) {
       clearSuggestions();
@@ -670,6 +677,59 @@ export function TerminalPane({
   }, [status, loadHistoryCache]);
   useImperativeHandle(ref, () => ({
     sessionId: () => (statusRef.current === "connected" ? id.current : null),
+    prepareLibraryInput(value, execute) {
+      const instance = terminal.current;
+      const session = id.current;
+      if (!session || !instance || statusRef.current !== "connected")
+        throw new Error("终端未连接");
+      if (commandCapture.current || instance.buffer.active.type !== "normal")
+        throw new Error("终端正在自动排查或运行交互式程序");
+      const buffer = instance.buffer.active;
+      const line = buffer
+        .getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
+      if (isSensitiveTerminalPrompt(line))
+        throw new Error("终端正在等待敏感输入");
+      if (
+        libraryPending.current ||
+        inputBuffer.current.trim() ||
+        visibleShellCommand(instance).trim()
+      )
+        throw new Error("终端存在未提交的输入，请先清空");
+      const text = normalizeInput(value).replace(/\n+$/, "");
+      const { controls, canFill } = inspectInput(text);
+      if (
+        !text.trim() ||
+        controls ||
+        new TextEncoder().encode(text).length > 60 * 1024
+      )
+        throw new Error("命令为空、包含控制符或超过 60 KiB");
+      const bracketed = supportsBracketedPaste(instance);
+      if (!bracketed && !canFill && (!execute || text.includes("\t")))
+        throw new Error("终端未开启括号粘贴，无法安全填入多行或制表符");
+      // Fill plain lines like typed input to avoid Readline's inverse paste highlight.
+      const body = text.replace(/\n/g, "\r");
+      const paste =
+        bracketed && (execute || !canFill) ? `\x1b[200~${body}\x1b[201~` : body;
+      return async () => {
+        if (
+          id.current !== session ||
+          bracketed !== supportsBracketedPaste(instance)
+        )
+          throw new Error("终端会话或粘贴模式已变化");
+        clearSuggestions();
+        libraryPending.current = !execute;
+        inputNeedsSnapshot.current = false;
+        try {
+          await command("terminal_input", {
+            id: session,
+            input: { type: "input", data: paste + (execute ? "\r" : "") },
+          });
+        } catch (error) {
+          if (session === id.current) libraryPending.current = false;
+          throw error;
+        }
+      };
+    },
     focus() {
       terminal.current?.focus();
     },
@@ -700,7 +760,7 @@ export function TerminalPane({
       };
     },
     async execute(commandText) {
-      if (!id.current || status !== "connected" || commandCapture.current)
+      if (!id.current || status !== "connected" || commandCapture.current || libraryPending.current)
         throw new Error("终端未连接或正在自动排查");
       if (
         !commandText.trim() ||
@@ -760,7 +820,7 @@ export function TerminalPane({
         throw new Error("自动排查需要已连接的 SSH 终端");
       if (!isAutomaticReadOnly(commandText))
         throw new Error("该命令不符合自动排查的只读规则");
-      if (inputBuffer.current.trim() || commandCapture.current)
+      if (inputBuffer.current.trim() || commandCapture.current || libraryPending.current)
         throw new Error("终端存在未完成的输入或排查命令，请等待完成");
       if (terminal.current?.buffer.active.type !== "normal")
         throw new Error("请退出交互式程序后再自动排查");
@@ -843,7 +903,7 @@ export function TerminalPane({
       const visibleCommand = terminal.current
         ? visibleShellCommand(terminal.current)
         : "";
-      if (inputBuffer.current.trim() || visibleCommand.trim())
+      if (libraryPending.current || inputBuffer.current.trim() || visibleCommand.trim())
         throw new Error("请先清空终端中正在输入的命令");
       await command("terminal_input", {
         id: id.current,
@@ -1017,11 +1077,6 @@ export function TerminalPane({
       return true;
     });
 
-    // oxlint-disable-next-line react/set-state-in-effect
-    setStatus("connecting");
-    instance.writeln(
-      `\x1b[32mPixiu Shell\x1b[0m · ${target.mode === "shell" ? "正在启动本机终端…" : "正在建立连接…"}`,
-    );
     // Serialize writes so separate IPC tasks cannot reorder keystrokes or resize events.
     let writes: Promise<unknown> = Promise.resolve();
     function send(input: Record<string, unknown>) {
@@ -1060,6 +1115,15 @@ export function TerminalPane({
         toast.info("自动排查采集中，请等待或在 AI 面板中停止", {
           id: "diagnosis-input",
         });
+        return;
+      }
+      if (libraryPending.current) {
+        if (["\r", "\n", "\u0003", "\u0015"].includes(data)) {
+          libraryPending.current = false;
+          inputBuffer.current = "";
+          inputNeedsSnapshot.current = false;
+        }
+        sendText(data);
         return;
       }
       if (
@@ -1163,7 +1227,14 @@ export function TerminalPane({
       if (container.current?.clientWidth && container.current.clientHeight)
         addon.fit();
     });
-    observer.observe(container.current);
+    // xterm pauses its renderer while hidden. Fit only after it has resumed,
+    // otherwise the viewport can keep the previous pane's scroll dimensions.
+    const visibility = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (entry?.isIntersecting) observer.observe(entry.target);
+      else observer.disconnect();
+    });
+    visibility.observe(container.current);
 
     let connecting = false;
     let disconnectReason: string | null = null;
@@ -1196,33 +1267,23 @@ export function TerminalPane({
           setStatus("closed");
           instance.writeln("\r\n\x1b[90m── 会话已结束 ──\x1b[0m");
         }
-      } else if (
-        event.type === "status" &&
-        !event.data.includes("connected")
-      ) {
+      } else if (event.type === "status") {
         // Keep intermediate connection progress out of the terminal buffer.
-      } else {
-        if (commandCapture.current && event.type === "error")
-          commandCapture.current.failure = event.data;
-        // Connection lifecycle messages are already line-oriented. Do not
-        // prepend another CRLF: xterm would render an empty row between each
-        // handshake state and the remote login banner.
-        instance.writeln(
-          `${event.type === "error" ? "\x1b[31m" : "\x1b[90m"}${event.data}\x1b[0m`,
-        );
-        if (event.type === "error") {
-          // The session thread reports transport/protocol failures before it
-          // tears the connection down. Drop the id first so no keystroke can
-          // reach the dying session, and keep the reason for the status bar.
-          disconnectReason = event.data;
-          id.current = null;
-          setFailure(event.data);
-          setStatus("error");
-        } else if (
+        if (!event.data.includes("connected")) return;
+        instance.writeln(`\x1b[90m${event.data}\x1b[0m`);
+        if (
           event.data.includes("ssh session connected") ||
           event.data.includes("local shell connected")
         )
           setStatus("connected");
+      } else {
+        if (commandCapture.current) commandCapture.current.failure = event.data;
+        instance.writeln(`\x1b[31m${event.data}\x1b[0m`);
+        // Stop input immediately, before the session thread reports closure.
+        disconnectReason = event.data;
+        id.current = null;
+        setFailure(event.data);
+        setStatus("error");
       }
     }
 
@@ -1234,6 +1295,7 @@ export function TerminalPane({
       if (disposed || connecting) return;
       const attempt = ++generation;
       connecting = true;
+      libraryPending.current = false;
       closed = false;
       disconnectReason = null;
       setFailure(null);
@@ -1254,6 +1316,14 @@ export function TerminalPane({
         instance.writeln(
           `\r\n\x1b[90m── 重新连接 ${baseTitle} ──\x1b[0m`,
         );
+      } else {
+        const hint =
+          target.mode === "shell"
+            ? "Starting local shell..."
+            : "Connecting to SSH host...";
+        instance.writeln("Welcome to Pixiu Shell!");
+        instance.writeln(`\x1b[36m${hint}\x1b[0m`);
+        instance.writeln("");
       }
       void openTerminal(target, instance.cols, instance.rows, (event) => {
         if (generation === attempt) handleEvent(event);
@@ -1300,6 +1370,7 @@ export function TerminalPane({
     return () => {
       disposed = true;
       reconnectRef.current = () => {};
+      visibility.disconnect();
       observer.disconnect();
       onData.dispose();
       onResize.dispose();
@@ -1360,14 +1431,15 @@ export function TerminalPane({
   }
 
   useLayoutEffect(() => {
+    const alreadyVisible = visible && visibleRef.current;
     visibleRef.current = visible;
     terminalThemeRef.current = terminalTheme;
-    if (terminal.current) {
-      terminal.current.options.theme = terminalTheme;
-      terminal.current.options.fontSize = preferences.fontSize;
-      terminal.current.options.scrollback = preferences.scrollback;
-      if (visible) fit.current?.fit();
-    }
+    const instance = terminal.current;
+    if (!instance) return;
+    instance.options.theme = terminalTheme;
+    instance.options.fontSize = preferences.fontSize;
+    instance.options.scrollback = preferences.scrollback;
+    if (alreadyVisible) fit.current?.fit();
   }, [terminalTheme, preferences.fontSize, preferences.scrollback, visible]);
 
   useEffect(() => {
@@ -1636,20 +1708,34 @@ export function TerminalPane({
           requestAnimationFrame(() => terminal.current?.focus());
         }}
       >
-        <div
-          ref={container}
-          className="terminal-host"
-          onPasteCapture={(event) => {
-            const text = event.clipboardData.getData("text/plain");
-            if (!inspectInput(text).preview && active && !review) return;
-            // Stop both xterm's textarea and root listeners before they send.
-            event.preventDefault();
-            event.stopPropagation();
+        <TerminalCommandMenu
+          terminal={terminal}
+          session={id}
+          active={active}
+          onCommands={onCommands}
+          onPaste={(text) => {
             const instance = terminal.current;
-            if (!active || review || !instance) return;
-            preview("粘贴", text, (value) => instance.paste(value));
+            if (!activeRef.current || review || !instance) return;
+            if (inspectInput(text).preview)
+              preview("粘贴", text, (value) => instance.paste(value));
+            else instance.paste(text);
           }}
-        />
+        >
+          <div
+            ref={container}
+            className="terminal-host"
+            onPasteCapture={(event) => {
+              const text = event.clipboardData.getData("text/plain");
+              if (!inspectInput(text).preview && active && !review) return;
+              // Stop both xterm's textarea and root listeners before they send.
+              event.preventDefault();
+              event.stopPropagation();
+              const instance = terminal.current;
+              if (!active || review || !instance) return;
+              preview("粘贴", text, (value) => instance.paste(value));
+            }}
+          />
+        </TerminalCommandMenu>
         {notice ? (
           <div className="terminal-notice" data-tone={notice.tone} role="status">
             {notice.text}
