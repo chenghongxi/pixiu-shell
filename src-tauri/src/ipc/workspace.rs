@@ -13,5 +13,6 @@ pub(crate) async fn workspace_restore(state: State<'_, AppState>) -> CommandResu
 #[tauri::command]
 pub(crate) fn system_shell_info() -> Value {
     let (_, name) = crate::features::terminal::system_shell();
-    json!({"name":name})
+    let username = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok();
+    json!({"name": name, "username": username})
 }

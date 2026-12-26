@@ -171,6 +171,7 @@ import { HostMonitor } from "@/components/HostMonitor";
 import { MysqlMonitor } from "@/components/databases/MysqlMonitor";
 import { PacketCapture } from "@/components/PacketCapture";
 import { BatchCommand } from "@/components/BatchCommand";
+import { inputTarget } from "@/lib/terminal-input";
 interface Session {
   fontSize?: number;
   label?: string;
@@ -207,6 +208,7 @@ export default function App() {
     configured: false,
     locked: false,
   });
+  const [systemUser, setSystemUser] = useState("当前系统用户");
   const [systemShell, setSystemShell] = useState(
     /Win/.test(navigator.platform)
       ? "cmd"
@@ -364,9 +366,10 @@ export default function App() {
     // Wait out React development replay before restoring native session state.
     queueMicrotask(() => {
       if (cancelled) return;
-      void command<{ name: string }>("system_shell_info")
+      void command<{ name: string; username?: string }>("system_shell_info")
         .then((shell) => {
           if (!cancelled && shell?.name) setSystemShell(shell.name);
+          if (!cancelled && shell?.username) setSystemUser(shell.username);
         })
         .catch((error) => console.error("读取本机终端信息失败", error));
       void Promise.all([
@@ -949,6 +952,13 @@ export default function App() {
         item.id === id ? { ...item, terminalTitle } : item,
       );
     });
+  }
+  function reviewTarget(session: Session) {
+    return inputTarget(
+      session.host,
+      sessionTitle(session),
+      session.target.mode === "shell" ? systemUser : undefined,
+    );
   }
   function systemSession(id = crypto.randomUUID()): Session {
     return {
@@ -1907,6 +1917,7 @@ export default function App() {
                       }}
                       baseTitle={session.label || session.host.name}
                       hostName={session.host.name}
+                      reviewTarget={reviewTarget(session)}
                       onTitleUpdate={(title) =>
                         updateTerminalTitle(session.id, title)
                       }
@@ -2519,16 +2530,13 @@ export default function App() {
           <div hidden={view !== "workspace"} className="batch-command-dock">
             {batchOpen ? (
               <BatchCommand
+                scope={JSON.stringify([active, view, lockStatus.locked])}
                 windows={sessions.map((session) => ({
                   id: session.id,
-                  name: sessionTitle(session),
+                  ...reviewTarget(session),
                 }))}
+                getTerminal={(id) => terminalHandles.current.get(id)}
                 onClose={() => setBatchOpen(false)}
-                onExecute={async (id, text) => {
-                  const terminal = terminalHandles.current.get(id);
-                  if (!terminal) throw new Error("终端尚未就绪");
-                  await terminal.execute(text);
-                }}
               />
             ) : null}
           </div>

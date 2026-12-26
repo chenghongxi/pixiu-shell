@@ -6,6 +6,8 @@ import {
   DialogDescription,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { TerminalInputReview, type ReviewKind } from "./TerminalInputReview";
+import { inspectInput, type InputTarget } from "@/lib/terminal-input";
 import { recordVisit } from "@/lib/recent-connections";
 import {
   isAutomaticReadOnly,
@@ -190,6 +192,13 @@ const terminalSearchDecorations = {
   },
 } as const;
 
+function supportsBracketedPaste(instance: Terminal | null) {
+  return (
+    !!instance?.modes.bracketedPasteMode &&
+    !instance.options.ignoreBracketedPasteMode
+  );
+}
+
 export function TerminalPane({
   target,
   address,
@@ -200,6 +209,7 @@ export function TerminalPane({
   ref,
   baseTitle,
   hostName,
+  reviewTarget,
   onTitleUpdate,
 }: {
   target: Target;
@@ -211,6 +221,7 @@ export function TerminalPane({
   ref?: Ref<TerminalHandle>;
   baseTitle: string;
   hostName?: string;
+  reviewTarget: InputTarget;
   onTitleUpdate?: (title: string | null) => void;
 }) {
   const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
@@ -330,6 +341,46 @@ export function TerminalPane({
   /** 由建连 effect 注入，让状态条上的按钮复用同一条连接流程。 */
   const reconnectRef = useRef<() => void>(() => {});
   const statusRef = useRef(status);
+  const [review, setReview] = useState<{
+    session: string;
+    kind: ReviewKind;
+    initial: string;
+    bracketed: boolean;
+    submit: (value: string, fillOnly: boolean) => void;
+  } | null>(null);
+  if (review && (!active || status !== "connected")) setReview(null);
+  const preview = useCallback(
+    (
+      kind: ReviewKind,
+      initial: string,
+      submit: (value: string, fillOnly: boolean) => void,
+    ) => {
+      const session = id.current;
+      if (!session || !activeRef.current || statusRef.current !== "connected")
+        return;
+      setReview({
+        session,
+        kind,
+        initial,
+        submit,
+        bracketed: kind === "粘贴" && supportsBracketedPaste(terminal.current),
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    const instance = terminal.current;
+    if (!instance || review?.kind !== "粘贴") return;
+    const subscription = instance.onWriteParsed(() => {
+      const bracketed = supportsBracketedPaste(instance);
+      setReview((current) =>
+        current?.kind === "粘贴" && current.bracketed !== bracketed
+          ? { ...current, bracketed }
+          : current,
+      );
+    });
+    return () => subscription.dispose();
+  }, [review?.kind]);
   const readyWaiters = useRef<Array<() => void>>([]);
   useEffect(() => {
     statusRef.current = status;
@@ -537,41 +588,51 @@ export function TerminalPane({
       const instance = terminal.current;
       if (!currentId || !instance || statusRef.current !== "connected") return;
       const { query, fullCommand, atEnd } = suggestionInputRef.current;
-      const isExactPrefix =
-        atEnd &&
-        query.length > 0 &&
-        suggestion.command.startsWith(query) &&
-        fullCommand === query;
-      const clearPrefix = isWindowsShell ? "\x1b" : "\x05\u0015";
-      const payload = isExactPrefix
-        ? `${suggestion.command.slice(query.length)}${execute ? "\r" : ""}`
-        : `${clearPrefix}${suggestion.command}${execute ? "\r" : ""}`;
+      const apply = (value: string, run: boolean) => {
+        const isExactPrefix =
+          atEnd &&
+          query.length > 0 &&
+          value.startsWith(query) &&
+          fullCommand === query;
+        const clearPrefix = isWindowsShell ? "\x1b" : "\x05\u0015";
+        const payload = isExactPrefix
+          ? `${value.slice(query.length)}${run ? "\r" : ""}`
+          : `${clearPrefix}${value}${run ? "\r" : ""}`;
 
-      dismissedInputRef.current = execute ? "" : suggestion.command;
-      clearSuggestions();
-      inputBuffer.current = execute ? "" : suggestion.command;
-      inputNeedsSnapshot.current = false;
+        dismissedInputRef.current = run ? "" : value;
+        clearSuggestions();
+        inputBuffer.current = run ? "" : value;
+        inputNeedsSnapshot.current = false;
 
-      if (execute) {
-        lastCommand.current = suggestion.command;
-        commandTitleActive.current = true;
-        commandTitleRevision.current = shellTitleRevision.current;
-        titleUpdateRef.current?.(cleanTerminalTitle(suggestion.command));
-        recordCommand(suggestion.command);
-      }
+        if (run) {
+          lastCommand.current = value;
+          commandTitleActive.current = true;
+          commandTitleRevision.current = shellTitleRevision.current;
+          titleUpdateRef.current?.(cleanTerminalTitle(value));
+          recordCommand(value);
+        }
 
-      void command("terminal_input", {
-        id: currentId,
-        input: {
-          type: "input",
-          data: payload,
-        },
-      }).catch((error) => {
-        toast.error(errorMessage(error), { id: "terminal-input" });
-      });
-      instance.focus();
+        void command("terminal_input", {
+          id: currentId,
+          input: {
+            type: "input",
+            data: payload,
+          },
+        }).catch((error) => {
+          toast.error(errorMessage(error), { id: "terminal-input" });
+        });
+        instance.focus();
+      };
+      const check = inspectInput(suggestion.command);
+      if (check.preview || !check.canFill) {
+        preview(
+          execute ? "命令建议" : "补全命令",
+          suggestion.command,
+          (value, fillOnly) => apply(value, execute && !fillOnly),
+        );
+      } else apply(suggestion.command, execute);
     },
-    [clearSuggestions, isWindowsShell, recordCommand],
+    [clearSuggestions, isWindowsShell, recordCommand, preview],
   );
   const acceptSuggestionRef = useRef(acceptSuggestion);
   useEffect(() => {
@@ -608,6 +669,7 @@ export function TerminalPane({
     };
   }, [status, loadHistoryCache]);
   useImperativeHandle(ref, () => ({
+    sessionId: () => (statusRef.current === "connected" ? id.current : null),
     focus() {
       terminal.current?.focus();
     },
@@ -638,7 +700,8 @@ export function TerminalPane({
       };
     },
     async execute(commandText) {
-      if (!id.current || status !== "connected") throw new Error("终端未连接");
+      if (!id.current || status !== "connected" || commandCapture.current)
+        throw new Error("终端未连接或正在自动排查");
       if (
         !commandText.trim() ||
         commandText.length > 4000 ||
@@ -791,38 +854,15 @@ export function TerminalPane({
       terminal.current?.focus();
     },
     async send(text) {
-      if (!id.current || status !== "connected") throw new Error("终端未连接");
-      if (!text || text.length > 4000) throw new Error("发送内容为空或过长");
-      if (
-        Array.from(text).some((char) => {
-          const code = char.charCodeAt(0);
-          return (
-            code !== 9 &&
-            code !== 10 &&
-            code !== 13 &&
-            (code < 32 || code === 127)
-          );
-        })
-      )
-        throw new Error("字符串包含不支持的控制符");
-      await command("terminal_input", {
-        id: id.current,
-        input: { type: "input", data: text },
-      });
-      if (
-        (text.endsWith("\r") || text.endsWith("\n")) &&
-        terminal.current?.buffer.active.type === "normal"
-      ) {
-        const submitted = text.replace(/[\r\n]+$/, "");
-        if (submitted.trim() && !hasControlCharacters(submitted)) {
-          recordCommand(submitted);
-        }
-      }
-      inputBuffer.current =
-        text.includes("\r") || text.includes("\n")
-          ? ""
-          : inputBuffer.current + text;
-      terminal.current?.focus();
+      const instance = terminal.current;
+      if (!id.current || status !== "connected" || !instance)
+        throw new Error("终端未连接");
+      if (!text) throw new Error("发送内容为空");
+      // Shortcuts send keystrokes, not a bracketed paste.
+      const send = (value: string) =>
+        instance.input(value.replace(/\r?\n/g, "\r"), true);
+      if (inspectInput(text).preview) preview("快捷发送", text, send);
+      else send(text);
     },
   }));
   useEffect(() => {
@@ -988,13 +1028,29 @@ export function TerminalPane({
       const current = id.current;
       if (!current || disposed) return;
       writes = writes
-        .then(() => command("terminal_input", { id: current, input }))
+        .then(() => {
+          if (!disposed && id.current === current)
+            return command("terminal_input", { id: current, input });
+        })
         .catch((error) => {
-          if (!disposed) {
+          if (!disposed && id.current === current) {
             setStatus("error");
             toast.error(errorMessage(error), { id: "terminal-input" });
           }
         });
+    }
+    function sendText(data: string, snapshot?: string) {
+      // Stay below the native 64 KiB limit even for four-byte code points.
+      const chunks = data.match(/.{1,8192}/gsu) ?? [];
+      chunks.forEach((chunk, index) =>
+        send({
+          type: "input",
+          data: chunk,
+          ...(snapshot && index === chunks.length - 1
+            ? { command: snapshot }
+            : {}),
+        }),
+      );
     }
     const onData = instance.onData((data) => {
       // No live session (connecting, reconnecting or disconnected): swallow
@@ -1087,11 +1143,7 @@ export function TerminalPane({
             }
             inputBuffer.current = "";
             inputNeedsSnapshot.current = false;
-            send({
-              type: "input",
-              data: pending,
-              ...(snapshot ? { command: snapshot } : {}),
-            });
+            sendText(pending, snapshot);
             pending = "";
           } else if (char === "\u007f" || char === "\b")
             inputBuffer.current = inputBuffer.current.slice(0, -1);
@@ -1102,8 +1154,7 @@ export function TerminalPane({
       } else {
         pending = data;
       }
-      for (const chunk of pending.match(/.{1,8192}/gsu) ?? [])
-        send({ type: "input", data: chunk });
+      if (pending) sendText(pending);
     });
     const onResize = instance.onResize(({ cols, rows }) =>
       send({ type: "resize", cols, rows }),
@@ -1196,6 +1247,8 @@ export function TerminalPane({
         void command("terminal_close", { id: stale }).catch(() => {});
       if (reconnect) {
         setReconnecting(true);
+        // The new shell must opt into bracketed paste for itself.
+        instance.write("\x1b[?2004l");
         // 只留一行分隔标记，说明"这之后是新会话"；具体说明走浮层提示，
         // 不要用彩色长句污染终端回滚缓冲。
         instance.writeln(
@@ -1400,6 +1453,49 @@ export function TerminalPane({
         } as CSSProperties
       }
     >
+      {review && (
+        <TerminalInputReview
+          kind={review.kind}
+          initial={review.initial}
+          targets={[reviewTarget]}
+          bracketed={review.bracketed}
+          onRestoreFocus={() => {
+            if (
+              activeRef.current &&
+              visibleRef.current &&
+              id.current === review.session &&
+              statusRef.current === "connected" &&
+              document.activeElement === document.body
+            )
+              terminal.current?.focus();
+          }}
+          onCancel={() => setReview(null)}
+          onConfirm={(value, fillOnly) => {
+            if (
+              !active ||
+              review.session !== id.current ||
+              statusRef.current !== "connected" ||
+              commandCapture.current
+            ) {
+              setReview(null);
+              toast.error("终端会话已变化或正在自动排查，未发送内容");
+              return;
+            }
+            // The foreground program can change modes while the dialog is open.
+            if (
+              fillOnly &&
+              /[\r\n\t]/.test(value) &&
+              (review.kind !== "粘贴" ||
+                !supportsBracketedPaste(terminal.current))
+            ) {
+              setReview({ ...review, bracketed: false });
+              return;
+            }
+            setReview(null);
+            review.submit(value, fillOnly);
+          }}
+        />
+      )}
       {searchOpen ? (
         <div
           className="terminal-search-bar"
@@ -1540,7 +1636,20 @@ export function TerminalPane({
           requestAnimationFrame(() => terminal.current?.focus());
         }}
       >
-        <div ref={container} className="terminal-host" />
+        <div
+          ref={container}
+          className="terminal-host"
+          onPasteCapture={(event) => {
+            const text = event.clipboardData.getData("text/plain");
+            if (!inspectInput(text).preview && active && !review) return;
+            // Stop both xterm's textarea and root listeners before they send.
+            event.preventDefault();
+            event.stopPropagation();
+            const instance = terminal.current;
+            if (!active || review || !instance) return;
+            preview("粘贴", text, (value) => instance.paste(value));
+          }}
+        />
         {notice ? (
           <div className="terminal-notice" data-tone={notice.tone} role="status">
             {notice.text}

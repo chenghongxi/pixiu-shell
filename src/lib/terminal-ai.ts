@@ -42,6 +42,7 @@ export function recentDialogue(
     .slice(-4000);
 }
 export interface TerminalHandle {
+  sessionId: () => string | null;
   focus: () => void;
   context: () => TerminalContext;
   insert: (command: string) => Promise<void>;

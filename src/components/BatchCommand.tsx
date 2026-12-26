@@ -4,19 +4,34 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { errorMessage } from "@/lib/api";
 import { listCommandHistory } from "@/lib/command-history";
+import { toast } from "sonner";
+import type { TerminalHandle } from "@/lib/terminal-ai";
+import type { InputTarget } from "@/lib/terminal-input";
+import { TerminalInputReview } from "./TerminalInputReview";
+
+type BatchWindow = InputTarget & { id: string };
+
 export function BatchCommand({
   windows,
-  onExecute,
+  scope,
+  getTerminal,
   onClose,
 }: {
-  windows: { id: string; name: string }[];
-  onExecute: (id: string, text: string) => Promise<void>;
+  windows: BatchWindow[];
+  scope: string;
+  getTerminal: (id: string) => TerminalHandle | undefined;
   onClose: () => void;
 }) {
   const [all, setAll] = useState(true);
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{
+    scope: string;
+    initial: string;
+    snapshot: (BatchWindow & { session: string | null })[];
+  } | null>(null);
+  if (review && review.scope !== scope) setReview(null);
   const sending = useRef(false);
   const historyRef = useRef<string[]>([]);
   const historyIndexRef = useRef(-1);
@@ -37,21 +52,53 @@ export function BatchCommand({
   const targets = windows.filter(
     (window) => all || selected.includes(window.id),
   );
-  async function execute() {
-    if (sending.current || !text.trim() || !targets.length) return;
+  function preview(initial: string) {
+    if (sending.current || !initial.trim() || !targets.length) return;
+    setReview({
+      scope,
+      initial,
+      snapshot: targets.map((item) => ({
+        ...item,
+        session: getTerminal(item.id)?.sessionId() ?? null,
+      })),
+    });
+  }
+  async function execute(value: string) {
+    if (sending.current || !review) return;
+    setReview(null);
+    const { snapshot } = review;
+    const ready: { terminal: TerminalHandle; id: string; name: string }[] = [];
+    for (const [index, item] of snapshot.entries()) {
+      const terminal = getTerminal(item.id);
+      if (
+        targets[index]?.id !== item.id ||
+        targets[index].endpoint !== item.endpoint ||
+        !item.session ||
+        !terminal ||
+        terminal.sessionId() !== item.session
+      )
+        break;
+      ready.push({ terminal, id: item.id, name: item.name });
+    }
+    if (
+      review.scope !== scope ||
+      targets.length !== snapshot.length ||
+      ready.length !== snapshot.length
+    ) {
+      toast.error("批量目标未连接或会话已变化，未发送任何命令");
+      return;
+    }
     sending.current = true;
     setBusy(true);
     setResults([]);
-    const value = text,
-      snapshot = [...targets];
     try {
       const results = await Promise.all(
-        snapshot.map(async (window) => {
+        ready.map(async ({ terminal, id, name }) => {
           try {
-            await onExecute(window.id, value);
-            return { ...window };
+            await terminal.execute(value);
+            return { id, name };
           } catch (error) {
-            return { ...window, error: errorMessage(error) };
+            return { id, name, error: errorMessage(error) };
           }
         }),
       );
@@ -68,6 +115,15 @@ export function BatchCommand({
   const failed = results.filter((result) => result.error);
   return (
     <section className="batch-command-bar" aria-label="批量命令栏">
+      {review && (
+        <TerminalInputReview
+          kind="批量执行"
+          initial={review.initial}
+          targets={review.snapshot}
+          onCancel={() => setReview(null)}
+          onConfirm={(value) => void execute(value)}
+        />
+      )}
       <div className="batch-command-scope">
         <details className="batch-targets">
           <summary>
@@ -132,7 +188,7 @@ export function BatchCommand({
         className="batch-command-input"
         onSubmit={(event) => {
           event.preventDefault();
-          void execute();
+          preview(text);
         }}
       >
         <span aria-hidden="true">$</span>
@@ -144,6 +200,18 @@ export function BatchCommand({
           }
           value={text}
           disabled={busy || !targets.length}
+          onPaste={(event) => {
+            const pasted = event.clipboardData.getData("text/plain");
+            const { selectionStart, selectionEnd } = event.currentTarget;
+            const next =
+              text.slice(0, selectionStart ?? text.length) +
+              pasted +
+              text.slice(selectionEnd ?? text.length);
+            if (/[\r\n]/.test(pasted) || next.length > 4000) {
+              event.preventDefault();
+              preview(next);
+            }
+          }}
           onChange={(event) => {
             historyIndexRef.current = -1;
             draftRef.current = event.target.value;
