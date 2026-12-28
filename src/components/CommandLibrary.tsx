@@ -12,9 +12,11 @@ import {
   mergeCommands,
   nameKey,
   parameterNames,
+  secretParameters,
   useCommandLibrary,
   type LibraryCommand,
 } from "@/lib/command-library";
+import { hasSensitiveLiteral, unsafeTemplate } from "@/lib/credentials";
 import { Button } from "./ui/button";
 import { Input, SearchInput } from "./ui/input";
 import { Textarea } from "./ui/textarea";
@@ -215,7 +217,7 @@ export function CommandLibrary() {
             </Button>
           </div>
         </div>
-        <div className="identity-list__row">
+        <div className="flex min-h-14 items-center gap-3 px-2">
           <SearchInput
             value={query}
             aria-label="搜索命令"
@@ -387,7 +389,7 @@ export function CommandLibrary() {
               <Editor
                 initial={panel.draft}
                 groups={groups}
-                busy={busy}
+                busy={disabled}
                 onCancel={() => show(null)}
                 onSave={(entry) => {
                   if (
@@ -437,12 +439,26 @@ function Editor({
   const [item, setItem] = useState(initial);
   const [tags, setTags] = useState(initial.tags.join(", "));
   const names = parameterNames(item.command);
+  const secrets = secretParameters(item.command);
+  const defaults = Object.fromEntries(
+    names.flatMap((name) => {
+      const value = item.defaults?.[name];
+      return !secrets.has(name) && typeof value === "string" && value.trim()
+        ? [[name, value]]
+        : [];
+    }),
+  );
+  const unsafe =
+    unsafeTemplate(item.command) ||
+    [item.name, item.group, tags, ...Object.values(defaults)].some(hasSensitiveLiteral);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (unsafe || busy) return;
         onSave({
           ...item,
+          defaults,
           name: item.name.trim(),
           group: item.group.trim(),
           tags: [
@@ -505,7 +521,9 @@ function Editor({
             value={item.command}
             spellCheck={false}
             placeholder={"kubectl logs ${pod} -n ${namespace}"}
-            onChange={(e) => setItem({ ...item, command: e.target.value })}
+            onChange={(e) =>
+              setItem({ ...item, defaults, command: e.target.value })
+            }
           />
         </label>
         <label>
@@ -518,11 +536,38 @@ function Editor({
             />
           </span>
         </label>
-        <p className="input-review__hint">
-          {names.length
-            ? `必填参数：${names.join("、")}`
-            : "命令原文会保存并导出，敏感值请用 ${token} 等参数代替。"}
-        </p>
+        {names.map((name) => (
+          <label key={name}>
+            <span className="identity-dialog__label" title={name}>
+              {name}
+            </span>
+            <Input
+              aria-label={`${name} 默认值`}
+              disabled={secrets.has(name)}
+              autoComplete="off"
+              maxLength={500}
+              placeholder={
+                secrets.has(name) ? "敏感参数，仅使用时填写" : "默认值（可选）"
+              }
+              value={Object.hasOwn(defaults, name) ? defaults[name] : ""}
+              onChange={(e) =>
+                setItem({
+                  ...item,
+                  defaults: { ...defaults, [name]: e.target.value },
+                })
+              }
+            />
+          </label>
+        ))}
+        {unsafe ? (
+          <p role="alert" className="text-xs text-destructive">
+            {"请将凭据或脱敏标记替换为 ${token} 等参数"}
+          </p>
+        ) : (
+          <p className="input-review__hint">
+            {"原文和默认值将保存并导出，敏感值请用 ${token} 等参数代替。"}
+          </p>
+        )}
       </div>
       <DialogFooter>
         <Button
@@ -533,7 +578,9 @@ function Editor({
         >
           取消
         </Button>
-        <Button disabled={busy || !item.name.trim() || !item.command.trim()}>
+        <Button
+          disabled={busy || unsafe || !item.name.trim() || !item.command.trim()}
+        >
           保存
         </Button>
       </DialogFooter>
@@ -586,6 +633,11 @@ function ImportReview({
                 (overwrite ? "（将覆盖）" : "（将跳过）")}
             </summary>
             <Textarea readOnly value={i.command} aria-label={i.name} />
+            {Object.entries(i.defaults ?? {}).map(([name, value]) => (
+              <p key={name} className="text-xs break-all">
+                {name}：{value}
+              </p>
+            ))}
           </details>
         ))}
       </div>
