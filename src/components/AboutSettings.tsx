@@ -26,6 +26,7 @@ import {
   type UpdateProgress,
 } from "@/lib/update";
 import { Button } from "./ui/button";
+import { ProgressBar } from "./ui/progress-bar";
 import { Alert, AlertDescription } from "./ui/alert";
 
 const markdownPlugins = [remarkGfm];
@@ -374,20 +375,7 @@ function InstallProgress({
         : `正在下载 ${formatSize(progress.downloaded) || "0 KB"}`;
   return (
     <div className="about-progress" data-phase={phase}>
-      <div
-        className="about-progress__track"
-        role="progressbar"
-        aria-label="更新进度"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent === INDETERMINATE ? undefined : percent}
-        data-indeterminate={percent === INDETERMINATE ? "true" : undefined}
-      >
-        <span
-          className="about-progress__fill"
-          style={percent === INDETERMINATE ? undefined : { width: `${percent}%` }}
-        />
-      </div>
+      <ProgressBar label="更新进度" percent={percent === INDETERMINATE ? undefined : percent} />
       <p className="about-progress__meta">
         {details}
         {percent === INDETERMINATE ? "" : `（${percent}%）`}

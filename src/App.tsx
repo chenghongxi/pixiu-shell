@@ -155,7 +155,7 @@ function TerminalLoading() {
     </div>
   );
 }
-import type { TerminalHandle } from "@/lib/terminal-ai";
+import type { CommandTask, TerminalHandle } from "@/lib/terminal-ai";
 import {
   activateTerminal,
   addTerminal,
@@ -295,15 +295,34 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const shellNumber = useRef(1);
   const [active, setActive] = useState("home");
   const [batchOpen, setBatchOpen] = useState(false);
-  const [picker, setPicker] = useState<{ id: string; item?: LibraryCommand } | null>(null);
+  const [picker, setPicker] = useState<{ id: string; item?: LibraryCommand; sourceSession?: string } | null>(null);
   if (picker && (view !== "workspace" || picker.id !== active || lockStatus.locked)) {
     setPicker(null);
   }
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiCommand, setAiCommand] = useState<{ destination: string; task: CommandTask } | null>(null);
+  const [libraryDraft, setLibraryDraft] = useState("");
+  const consumeAiCommand = useCallback(() => setAiCommand(null), []);
+  const consumeLibraryDraft = useCallback(() => setLibraryDraft(""), []);
+  if (lockStatus.locked && aiCommand) setAiCommand(null);
+  if (lockStatus.locked && libraryDraft) setLibraryDraft("");
+  function askCommand(destination: string, task: CommandTask) {
+    setAiCommand({ destination, task });
+    setAiOpen(true);
+  }
+  function saveCandidate(text: string) {
+    setLibraryDraft(text);
+    settings("commands");
+  }
+  const [aiDatabases, setAiDatabases] = useState<string[]>([]);
   const [aiResume, setAiResume] = useState<{
     destination: string;
     item: AiConversation;
   } | null>(null);
+  const consumeAiResume = useCallback((item: AiConversation) => {
+    setAiResume((current) => current?.item === item ? null : current);
+  }, []);
+  if (lockStatus.locked && aiResume) setAiResume(null);
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [mysqlMonitorId, setMysqlMonitorId] = useState<string | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
@@ -326,7 +345,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   useEffect(() => {
     if (!desktop || !ready || lockStatus.locked) return;
     const clean = () => {
-      void listAiHistory().catch((value) =>
+      void listAiHistory(1).catch((value) =>
         toast.error(`清理 AI 会话失败：${errorMessage(value)}`),
       );
     };
@@ -920,30 +939,47 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   function aiHistoryScope(session: Session) {
     return JSON.stringify(["local", session.host.local?.username ?? ""]);
   }
+  function databaseAiScope(db: (typeof databases.connections)[number]) {
+    return JSON.stringify([db.address, db.port, db.username, db.database]);
+  }
   function continueAiConversation(item: AiConversation) {
     if (!item.target) {
       setSelectedId(null);
       setActive("home");
       setView("workspace");
-      setAiResume({ destination: "chat", item: { ...item } });
+      setAiResume({ destination: "chat", item });
       setAiOpen(true);
-      return;
+      return true;
     }
     const target = item.target;
-    const match = sessions.find(
+    if (target.mode === "mysql") {
+      const db = databases.connections.find((db) => db.engine === "mysql" && db.id === target.id && databaseAiScope(db) === target.historyScope);
+      if (!db) {
+        toast.error("原数据库连接已变更，无法恢复此会话");
+        return false;
+      }
+      databases.openResource(db, { kind: "connection", database: "" });
+      setView("databases");
+      setAiResume({ destination: `database:${db.id}`, item });
+      setAiOpen(true);
+      return true;
+    }
+    const matches = sessions.filter(
       (session) =>
         session.target.mode === target.mode &&
         session.target.id === target.id &&
         session.host.address === target.hostAddress &&
         aiHistoryScope(session) === target.historyScope,
     );
+    const match = matches.find((session) => session.id === active) ?? matches[0];
     if (!match) {
       toast.error(`请先使用原账号连接主机 ${item.hostName}，再继续此会话`);
-      return;
+      return false;
     }
     activateSession(match);
-    setAiResume({ destination: match.id, item: { ...item } });
+    setAiResume({ destination: match.id, item });
     setAiOpen(true);
+    return true;
   }
   function closeSession(id: string) {
     const group = terminalGroup(terminalLayout, id);
@@ -1087,8 +1123,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const activeSession = sessions.find((session) => session.id === active);
   const hostAiActive =
     view === "workspace" &&
-    !!activeSession &&
-    activeSession.target.mode !== "shell";
+    !!activeSession;
   const filesUnavailable =
     !activeSession || activeSession.target.mode === "shell";
   const hostProfileOpen =
@@ -1110,6 +1145,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     ready && !lockStatus.locked && view === "databases" && databases.active?.engine === "mysql"
       ? databases.active
       : null;
+  const aiDatabaseId = aiOpen ? mysqlConnection?.id : undefined;
+  if (lockStatus.locked && aiDatabases.length) setAiDatabases([]);
+  else if (aiDatabaseId && !aiDatabases.includes(aiDatabaseId)) setAiDatabases([...aiDatabases, aiDatabaseId]);
   const monitoredMysql =
     mysqlMonitorId === mysqlConnection?.id ? mysqlConnection : null;
   if (mysqlMonitorId !== null && !monitoredMysql) setMysqlMonitorId(null);
@@ -1869,6 +1907,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                 hidden={view !== "settings"}
               >
                 <SettingsPage
+                  hosts={localHosts}
                   visible={view === "settings"}
                   lockStatus={lockStatus}
                   onLockStatus={setLockStatus}
@@ -1878,6 +1917,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   tab={settingsTab}
                   onTab={setSettingsTab}
                   onContinueAi={continueAiConversation}
+                  onAiCommand={(task) => askCommand("chat", task)}
+                  libraryDraft={libraryDraft}
+                  onDraftHandled={consumeLibraryDraft}
                 />
               </div>
               <div className="session-content" hidden={view !== "databases"}>
@@ -1916,6 +1958,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       hostName={session.host.name}
                       reviewTarget={reviewTarget(session)}
                       onCommands={(item) => void openCommand(session.id, item)}
+                      onAiCommand={(task) => askCommand(session.id, task)}
                       onTitleUpdate={(title) =>
                         updateTerminalTitle(session.id, title)
                       }
@@ -2431,29 +2474,63 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                 }
               >
                 <div className="ai-panels" hidden={!aiOpen}>
-                  <Suspense
+                  {!lockStatus.locked && <Suspense
                     fallback={
                       <div className="table-empty">正在加载 AI…</div>
                     }
                   >
                     <AiAssistant
                       key="chat"
+                      commandTask={aiCommand?.destination === "chat" ? aiCommand.task : undefined}
+                      onTaskHandled={consumeAiCommand}
+                      onSaveCommand={saveCandidate}
+                      onResumeHandled={consumeAiResume}
                       preferences={preferences}
                       onSelectModel={selectAiModel}
                       resume={
                         aiResume?.destination === "chat" ? aiResume.item : null
                       }
                       historyScope=""
-                      scope={view === "databases" ? "database" : "host"}
-                      visible={aiOpen && !hostAiActive}
+                      visible={aiOpen && !hostAiActive && view !== "databases"}
+                      onContinue={continueAiConversation}
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}
                     />
-                    {sessions
-                      .filter((session) => session.target.mode !== "shell")
-                      .map((session) => (
+                    {databases.connections.filter((db) => db.engine === "mysql" && aiDatabases.includes(db.id)).map((db) => (
+                    <AiAssistant
+                      key={`database:${db.id}:${databaseAiScope(db)}`}
+                      onResumeHandled={consumeAiResume}
+                      preferences={preferences}
+                      onSelectModel={selectAiModel}
+                      historyScope={databaseAiScope(db)}
+                      resume={aiResume?.destination === `database:${db.id}` && aiResume.item.target?.historyScope === databaseAiScope(db) ? aiResume.item : null}
+                      scope="database"
+                      database={db}
+                      visible={aiDatabaseId === db.id}
+                      onContinue={continueAiConversation}
+                      getTerminal={() => undefined}
+                      onClose={() => setAiOpen(false)}
+                    />
+                    ))}
+                    {sessions.map((session) => (
                         <AiAssistant
                           key={session.id}
+                          commandTask={aiCommand?.destination === session.id ? aiCommand.task : undefined}
+                          onTaskHandled={consumeAiCommand}
+                          onSaveCommand={saveCandidate}
+                          onFillCommand={(text, sourceSession) => {
+                            if (active !== session.id || view !== "workspace" ||
+                                getTerminal(session.id)?.sessionId() !== sourceSession) {
+                              toast.error("来源会话已变化，请重新生成命令");
+                              return;
+                            }
+                            setPicker({
+                              id: session.id,
+                              sourceSession,
+                              item: { name: "AI 命令预览", command: text, group: "", tags: [], favorite: false },
+                            });
+                          }}
+                          onResumeHandled={consumeAiResume}
                           preferences={preferences}
                           onSelectModel={selectAiModel}
                           resume={
@@ -2462,6 +2539,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                               : null
                           }
                           historyScope={aiHistoryScope(session)}
+                          onContinue={continueAiConversation}
                           host={session.host}
                           target={session.target}
                           visible={
@@ -2475,13 +2553,14 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                           onClose={() => setAiOpen(false)}
                         />
                       ))}
-                  </Suspense>
+                  </Suspense>}
                 </div>
                 <div className="ai-panels" hidden={!monitorPanelOpen}>
                   {activeSession && activeSession.target.mode !== "shell" ? (
                     <HostMonitor
                       key={activeSession.id}
                       host={activeSession.host}
+                      terminalId={terminalHandles.current.get(activeSession.id)?.sessionId() ?? undefined}
                       visible={monitorPanelOpen}
                       onClose={() => setMonitorOpen(false)}
                     />
@@ -2528,6 +2607,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
           {picker && (
             <CommandPicker
               initial={picker.item}
+              sourceSession={picker.sourceSession}
               windows={sessions.map(reviewTarget)}
               active={active}
               getTerminal={getTerminal}

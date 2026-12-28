@@ -39,13 +39,21 @@
     "request",
     "channel"
   ],
+  "ai_mcp_discover": ["server", "token"],
+  "ai_mcp_key": ["server", "token"],
+  "ai_respond": [
+    "request_id",
+    "ticket",
+    "value"
+  ],
   "ai_history_create": [
     "item"
   ],
   "ai_history_delete": [
     "id"
   ],
-  "ai_history_list": [],
+  "ai_history_list": ["page"],
+  "ai_history_messages": ["id"],
   "ai_history_retention": [
     "days"
   ],
@@ -218,7 +226,8 @@
   ],
   "host_metrics_probe": [
     "host_id",
-    "monitor_id"
+    "monitor_id",
+    "terminal_id"
   ],
   "host_metrics_stop": [
     "host_id",

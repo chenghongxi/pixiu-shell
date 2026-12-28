@@ -1,0 +1,274 @@
+//! Native binding of the built-in MCP catalog to the current task's SSH connection.
+//! The model selects a tool, never an endpoint, credential, query or command.
+use super::{Query, ServiceTool, Source, api, cluster, diagnostics, wire};
+use crate::features::ai::{environment::Environment, service::Output};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+
+pub(in crate::features::ai) fn programs() -> impl Iterator<Item = &'static str> {
+    ServiceTool::all().flat_map(|t| {
+        t.host()
+            .program
+            .iter()
+            .chain(&t.host().requires)
+            .map(String::as_str)
+    })
+}
+
+pub(in crate::features::ai) fn files() -> std::collections::BTreeSet<&'static str> {
+    ServiceTool::all()
+        .filter_map(|t| t.host().file.as_deref())
+        .collect()
+}
+
+pub(in crate::features::ai) fn ports() -> std::collections::BTreeSet<u16> {
+    ServiceTool::all().filter_map(|t| t.host().port).collect()
+}
+
+pub(in crate::features::ai) fn monitoring_hint(env: &Environment) -> &'static str {
+    if !env.found("curl") {
+        "Prometheus 本机查询缺少 curl，未验证告警接口"
+    } else if !env.may_listen(9090) {
+        "未观察到本机 9090 监听，未验证 Prometheus 接口；不代表集群中没有部署"
+    } else {
+        "可尝试本机 Prometheus 只读查询，接口身份与可用性尚未验证"
+    }
+}
+
+pub(in crate::features::ai) fn tools(env: &Environment) -> impl Iterator<Item = ServiceTool> + '_ {
+    ServiceTool::all().filter(|tool| {
+        let host = tool.host();
+        host.program
+            .as_deref()
+            .is_none_or(|program| env.found(program))
+            && host.requires.iter().all(|program| env.found(program))
+            && host.file.as_deref().is_none_or(|file| env.readable(file))
+            && host.port.is_none_or(|port| env.may_listen(port))
+    })
+}
+
+pub(in crate::features::ai) fn label(tool: ServiceTool, action: &str) -> String {
+    let p = tool.provider;
+    let target = tool
+        .host()
+        .port
+        .map(|port| format!("127.0.0.1:{port}"))
+        .or_else(|| tool.host().local.clone())
+        .expect("missing host binding");
+    format!("SSH · {}（{target}）：{action}", p.name)
+}
+
+fn command(query: Query) -> Result<String> {
+    let name = query.tool.name;
+    let port = || query.tool.host().port.context("missing port");
+    Ok(match name {
+        "postgresql_activity" | "postgresql_database" | "postgresql_replication" => diagnostics::psql(name)?,
+        "mongodb_status" => format!(
+            r#"MONGOSH_DISABLE_TELEMETRY=1 mongosh --quiet --norc 'mongodb://127.0.0.1:{}/admin?directConnection=true&serverSelectionTimeoutMS=5000' --eval 'const s=db.serverStatus(); print(JSON.stringify({{connections:Number(s.connections.current),availableConnections:Number(s.connections.available),residentMiB:Number(s.mem.resident)}}))'"#,port()?
+        ),
+        "nginx_config" => r#"test -f PATH_TO_CONFIG && awk '
+            $1=="include" {i++} $1=="listen" {l++} $1=="proxy_pass" {p++}
+            $1=="stub_status;" || $1=="stub_status" {s++}
+            END {printf "{\"includes\":%d,\"listeners\":%d,\"proxies\":%d,\"statusPages\":%d}\n",i,l,p,s}
+        ' PATH_TO_CONFIG"#.replace("PATH_TO_CONFIG",query.tool.host().file.as_deref().context("missing config")?),
+        "nginx_access" | "nginx_upstream" => nginx_logs(name, query.tool.host().file.as_deref().context("missing log")?),
+        "redis_memory" | "redis_stats" => format!(
+            "redis-cli -h 127.0.0.1 -p {} --raw INFO {}",
+            port()?,
+            wire::redis_section(name)?.0
+        ),
+        "mysql_status" | "mysql_innodb" => format!(
+            "mysql --protocol=SOCKET --connect-timeout=5 --batch --skip-column-names --skip-reconnect --init-command='' --execute=\"{}\"",
+            wire::mysql_sql(name)?
+        ),
+        _ if query.tool.host().program.as_deref() == Some("curl") => {
+            let port = port()?;
+            format!(
+                "curl -q --noproxy '*' --fail --silent --max-time 8 --max-filesize 4194304 'http://127.0.0.1:{port}{}'",
+                api::path(query)?
+            )
+        }
+        "k8s_services" => cluster::LIST.into(),
+        "k8s_nodes" | "k8s_pods" | "k8s_warnings" => {
+            // Project status on the host: never transport pod specs, annotations or event messages.
+            let (resource, fields) = match name {
+                "k8s_nodes" => ("nodes", r#"{.status.conditions}"#),
+                "k8s_pods" => ("pods -A", r#"{.status}"#),
+                _ => (
+                    "events -A --field-selector=type=Warning",
+                    r#"{.involvedObject.name}{"\t"}{.reason}{"\t"}{.series.lastObservedTime}{"\t"}{.lastTimestamp}{"\t"}{.eventTime}{"\t"}{.metadata.creationTimestamp}"#,
+                ),
+            };
+            format!(
+                r#"ctx=$(kubectl config current-context) && test -n "$ctx" && kubectl --context="$ctx" --request-timeout=8s get {resource} -o jsonpath='{{range .items[*]}}{{.metadata.name}}{{"\t"}}{{.metadata.namespace}}{{"\t"}}{fields}{{"\n"}}{{end}}{{"PIXIU_END\n"}}'"#
+            )
+        }
+        _ => bail!("unknown SSH service query"),
+    })
+}
+
+fn nginx_logs(name: &str, file: &str) -> String {
+    let program = if name == "nginx_access" {
+        r#"
+        match($0, /\] "[^"]*" [0-9][0-9][0-9] /) {
+            status=substr($0,RSTART+RLENGTH-4,3)+0
+            parsed++; if(status>=500 && status<600) errors++
+            if(status==502) bad++; if(status==504) timeout++
+        }
+        END { if(!ok) exit 1; printf "{\"sampleLines\":%d,\"parsedLines\":%d,\"http5xx\":%d,\"http502\":%d,\"http504\":%d}\n",n,parsed,errors,bad,timeout }
+        "#
+    } else {
+        r#"
+        /upstream timed out/ {timeout++}
+        /Connection refused/ && /upstream/ {refused++}
+        /upstream prematurely closed/ {closed++}
+        END { if(!ok) exit 1; printf "{\"sampleLines\":%d,\"upstreamTimeouts\":%d,\"upstreamRefused\":%d,\"upstreamClosed\":%d}\n",n,timeout,refused,closed }
+        "#
+    };
+    format!(
+        r#"test -f {file} && (tail -n 1000 {file} && echo PIXIU_END) | LC_ALL=C awk '
+        {{ok=($0=="PIXIU_END"); if(ok) next; n++}}
+        {program}'"#
+    )
+}
+
+fn resources(name: &str, text: &str) -> Result<Value> {
+    let mut lines = text.lines();
+    ensure!(lines.next_back() == Some("PIXIU_END"), "incomplete list");
+    let mut items = Vec::new();
+    for line in lines {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let obj = match fields.as_slice() {
+            [id, _, conditions] if name == "k8s_nodes" => json!({
+                "metadata":{"name":id},"status":{"conditions":serde_json::from_str::<Value>(conditions)?}
+            }),
+            [id, ns, status] if name == "k8s_pods" => json!({
+                "metadata":{"name":id,"namespace":ns},"status":serde_json::from_str::<Value>(status)?
+            }),
+            [id, ns, object, reason, series, last, event, created] if name == "k8s_warnings" => {
+                let timestamp = [series, last, event, created]
+                    .into_iter()
+                    .find(|s| !s.is_empty());
+                json!({
+                    "metadata":{"name":id,"namespace":ns},"type":"Warning",
+                    "involvedObject":{"name":object},"reason":reason,
+                    "lastTimestamp":timestamp
+                })
+            }
+            _ => bail!("invalid resource"),
+        };
+        items.push(obj);
+    }
+    api::report(name, &json!({"items":items}))
+}
+
+fn parse(query: Query, text: &str) -> Result<Value> {
+    let name = query.tool.name;
+    match name {
+        "postgresql_activity"
+        | "postgresql_database"
+        | "postgresql_replication"
+        | "nginx_config"
+        | "nginx_access"
+        | "nginx_upstream"
+        | "mongodb_status" => diagnostics::report(name, &serde_json::from_str(text)?),
+        "redis_memory" | "redis_stats" => wire::redis_report(name, text),
+        "mysql_status" | "mysql_innodb" => {
+            let rows = text
+                .lines()
+                .map(|line| line.split_once('\t').context("invalid row"))
+                .collect::<Result<Vec<_>>>()?;
+            wire::mysql_report(wire::mysql_sql(name)?, rows.into_iter())
+        }
+        "k8s_nodes" | "k8s_pods" | "k8s_warnings" => resources(name, text),
+        _ if query.tool.host().program.as_deref() == Some("curl") => {
+            api::parse_http(query, text.as_bytes())
+        }
+        _ => bail!("unknown SSH service result"),
+    }
+}
+
+// Only return fixed stage diagnostics. Proxy responses may contain credentials
+// or arbitrary error pages, even if kubectl exited successfully.
+fn proxy_output(query: Query, bytes: &[u8]) -> Output {
+    let Ok(data) = serde_json::from_slice::<Value>(bytes) else {
+        return Output::Failed("集群代理未返回有效 JSON，请核对服务路径或认证。".into());
+    };
+    if data["status"] == "error" {
+        return Output::Failed("Prometheus 返回查询错误，未取得指标。".into());
+    }
+    match api::project(query, &data) {
+        Ok(report) => Output::Data(report.to_string()),
+        Err(_) => Output::Failed("Prometheus 响应未通过向量、分组或计数校验，未回传原文。".into()),
+    }
+}
+
+pub(in crate::features::ai) fn query(
+    session: &ssh2::Session,
+    step: &Value,
+    route: Option<&cluster::Route>,
+) -> Result<Output> {
+    let (query, source) = Query::bound(step).context("invalid service tool")?;
+    let name = query.tool.name;
+    ensure!(
+        match source {
+            Source::Host => route.is_none(),
+            Source::Cluster(target) => route.is_some_and(|r| r.matches(query.tool, target)),
+            Source::Mcp(_) => false,
+        },
+        "missing service route"
+    );
+    if name == "kafka_metadata" {
+        let mut stream = session.channel_direct_tcpip(
+            "127.0.0.1",
+            query.tool.provider.ssh.port.context("missing port")?,
+            None,
+        )?;
+        let req = wire::METADATA_REQUEST;
+        stream.write_all(&(req.len() as u32).to_be_bytes())?;
+        stream.write_all(req)?;
+        let mut header = [0; 4];
+        stream.read_exact(&mut header)?;
+        let n = u32::from_be_bytes(header) as usize;
+        ensure!(n <= 8 * 1024 * 1024, "oversized metadata");
+        let mut payload = vec![0; n];
+        stream.read_exact(&mut payload)?;
+        return Ok(Output::Data(wire::metadata(&payload)?.to_string()));
+    }
+    let mut channel = session.channel_session()?;
+    channel.handle_extended_data(ssh2::ExtendedData::Ignore)?;
+    let line = match route {
+        Some(route) => route.command(query)?,
+        None => command(query)?,
+    };
+    channel.exec(&line)?;
+    channel.send_eof()?;
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    Read::by_ref(&mut channel)
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Ok(Output::Failed("服务响应超过 4 MiB，已停止读取。".into()));
+    }
+    channel.wait_close()?;
+    let code = channel.exit_status()?;
+    if route.is_some() && code != 0 {
+        return Ok(Output::Failed(match code {
+            41 => "集群上下文或 Service 已变化，已停止查询，请重新发现目标。",
+            42 => "无法复核 Service，请检查当前用户的 services 读取权限及服务是否仍存在。",
+            _ => "集群代理查询失败，请核对 services/proxy 的 get 权限、服务端点及认证。未取得监控数据。",
+        }.into()));
+    }
+    ensure!(code == 0, "query failed");
+    if route.is_some() {
+        return Ok(proxy_output(query, &bytes));
+    }
+    let text = std::str::from_utf8(&bytes)?;
+    if name == "k8s_services" {
+        let (services, report) = cluster::Services::parse(text)?;
+        return Ok(Output::Services(services, report.to_string()));
+    }
+    Ok(Output::Data(parse(query, text)?.to_string()))
+}

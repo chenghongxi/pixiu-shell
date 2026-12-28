@@ -125,7 +125,7 @@ impl SshSession {
 }
 
 struct SessionEntry {
-    is_system_shell: bool,
+    host: Option<LocalHost>,
     transport: Session,
 }
 
@@ -167,10 +167,18 @@ impl Sessions {
             .lock()
             .map_err(|_| anyhow!("终端状态锁不可用"))?;
         let entry = entries.get(&id).context("终端已关闭")?;
-        Ok(
-            !entry.is_system_shell
-                && matches!(entry.transport, Session::Local(_) | Session::Ssh(_)),
-        )
+        Ok(entry.host.is_some())
+    }
+
+    pub(crate) fn ssh_host(&self, id: Uuid) -> Result<LocalHost> {
+        self.entries
+            .lock()
+            .map_err(|_| anyhow!("终端状态锁不可用"))?
+            .get(&id)
+            .context("终端已关闭")?
+            .host
+            .clone()
+            .context("请先连接 SSH 终端")
     }
     pub fn close(&self, id: Uuid) -> Result<()> {
         let entry = self
@@ -181,7 +189,7 @@ impl Sessions {
         if let Some(entry) = entry {
             let result = match &entry.transport {
                 Session::Local(session) => session.terminate().with_context(|| {
-                    if entry.is_system_shell {
+                    if entry.host.is_none() {
                         "无法关闭本机 Shell 进程"
                     } else {
                         "无法关闭 SSH 进程"
@@ -307,7 +315,7 @@ impl Sessions {
             .insert(
                 id,
                 SessionEntry {
-                    is_system_shell: false,
+                    host: Some(host),
                     transport: Session::Ssh(SshSession {
                         commands,
                         closed: Arc::clone(&closed),
@@ -347,9 +355,7 @@ impl Sessions {
                     // Reached when the transport refuses writes, which after a
                     // peer disappears is the same event as a read failure —
                     // report it as a disconnect, not as an input rejection.
-                    break Err(anyhow!(
-                        "SSH 连接已断开：主机长时间无响应，或网络已中断"
-                    ));
+                    break Err(anyhow!("SSH 连接已断开：主机长时间无响应，或网络已中断"));
                 }
                 match remote.read(&mut buffer) {
                     Ok(0) => break Ok(()),
@@ -375,19 +381,14 @@ impl Sessions {
                                 Instant::now() + Duration::from_secs(u64::from(seconds.max(1)));
                         }
                         Err(error) => {
-                            break Err(anyhow!(
-                                "{}（保活探测失败）",
-                                disconnect_reason(&error)
-                            ));
+                            break Err(anyhow!("{}（保活探测失败）", disconnect_reason(&error)));
                         }
                     }
                 }
                 if Instant::now() >= progress_at {
                     progress_at = Instant::now() + ssh::SEND_PROGRESS_PROBE;
                     if session.send_stalled() {
-                        break Err(anyhow!(
-                            "SSH 连接已断开：主机长时间无响应，或网络已中断"
-                        ));
+                        break Err(anyhow!("SSH 连接已断开：主机长时间无响应，或网络已中断"));
                     }
                 }
                 // Only idle sessions sleep. Sleeping after every chunk would
@@ -420,7 +421,14 @@ impl Sessions {
         rows: u16,
     ) -> Result<()> {
         let (command, resources) = crate::infra::system_ssh::command(&host, known_hosts)?;
-        self.spawn_process(id, command, channel, (cols, rows), false, Some(resources))
+        self.spawn_process(
+            id,
+            command,
+            channel,
+            (cols, rows),
+            Some(host),
+            Some(resources),
+        )
     }
     pub fn open_system(
         self: &Arc<Self>,
@@ -443,7 +451,7 @@ impl Sessions {
         {
             command.cwd(directory);
         }
-        self.spawn_process(id, command, channel, (cols, rows), true, None)
+        self.spawn_process(id, command, channel, (cols, rows), None, None)
     }
 
     fn spawn_process(
@@ -452,7 +460,7 @@ impl Sessions {
         command: CommandBuilder,
         channel: EventSink<Event>,
         dimensions: (u16, u16),
-        is_system_shell: bool,
+        host: Option<LocalHost>,
         resources: Option<crate::infra::system_ssh::Resources>,
     ) -> Result<()> {
         let pair = portable_pty::native_pty_system().openpty(size(dimensions.0, dimensions.1))?;
@@ -474,10 +482,11 @@ impl Sessions {
             child: Arc::clone(&child),
             _ssh: resources,
         };
+        let is_system_shell = host.is_none();
         entries.insert(
             id,
             SessionEntry {
-                is_system_shell,
+                host,
                 transport: Session::Local(local),
             },
         );
@@ -717,7 +726,7 @@ mod tests {
         } else {
             vec!["-c", "printf 'exited\\n'"]
         });
-        sessions.spawn_process(id, command, events, (80, 24), true, None)?;
+        sessions.spawn_process(id, command, events, (80, 24), None, None)?;
         loop {
             let event = receiver.recv_timeout(Duration::from_secs(8))?;
             assert_ne!(event["type"], "error", "{event}");
@@ -741,7 +750,11 @@ mod tests {
         } else {
             vec!["-c", "exit 7"]
         });
-        sessions.spawn_process(id, command, events, (80, 24), false, None)?;
+        let host = serde_json::from_value(serde_json::json!({
+            "name":"test", "address":"localhost", "port":22, "username":"dev",
+            "group":"", "identityFile":"", "note":""
+        }))?;
+        sessions.spawn_process(id, command, events, (80, 24), Some(host), None)?;
         let mut saw_error = false;
         let mut output = Vec::new();
         loop {

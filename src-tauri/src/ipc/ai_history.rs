@@ -1,13 +1,24 @@
 use crate::app::AppState;
-use crate::features::ai::history::Conversation;
+use crate::features::ai::history::{Conversation, HistoryPage};
 use crate::ipc::{CommandResult, error};
 use tauri::State;
 use uuid::Uuid;
 #[tauri::command]
 pub(crate) async fn ai_history_list(
     state: State<'_, AppState>,
-) -> CommandResult<(u32, Vec<Conversation>)> {
-    crate::features::ai::history::ai_history_list(&state.ai_history)
+    page: Option<usize>,
+) -> CommandResult<HistoryPage> {
+    crate::features::ai::history::ai_history_list(&state.ai_history, page)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_history_messages(
+    state: State<'_, AppState>,
+    id: Uuid,
+) -> CommandResult<serde_json::Value> {
+    crate::features::ai::history::ai_history_messages(&state.ai_history, id)
         .await
         .map_err(error)
 }

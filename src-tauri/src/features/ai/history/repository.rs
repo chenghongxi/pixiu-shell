@@ -1,38 +1,65 @@
 use super::model::*;
 #[cfg(test)]
 use crate::storage;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 const RETENTION_KEY: &str = "ai_history_retention_days";
 
-pub(super) fn list(db: &Connection) -> Result<(u32, Vec<Conversation>)> {
-    cleanup(db)?;
-    let days = retention(db)?;
-    let mut statement = db.prepare("SELECT id,target,host_name,title,messages,updated_at FROM ai_conversations ORDER BY updated_at DESC,id")?;
-    let rows = statement.query_map([], |row| {
+pub(super) fn list(db: &mut Connection, page: Option<usize>) -> Result<HistoryPage> {
+    const PAGE_SIZE: usize = 10;
+    let tx = db.transaction()?;
+    let days = cleanup(&tx)?;
+    let total: usize = tx.query_row("SELECT COUNT(*) FROM ai_conversations", [], |row| {
+        row.get(0)
+    })?;
+    let limit = if page.is_some() {
+        PAGE_SIZE
+    } else {
+        total.max(1)
+    };
+    let page = page.unwrap_or(1).clamp(1, total.div_ceil(limit).max(1));
+    let mut statement = tx.prepare(
+        "SELECT id,target,host_name,title,updated_at FROM ai_conversations
+         ORDER BY updated_at DESC,id LIMIT ?1 OFFSET ?2",
+    )?;
+    let rows = statement.query_map(params![limit, (page - 1) * limit], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(4)?,
         ))
     })?;
     let mut items = Vec::new();
     for row in rows {
-        let (id, target, host_name, title, messages, updated_at) = row?;
-        items.push(Conversation {
+        let (id, target, host_name, title, updated_at) = row?;
+        items.push(ConversationSummary {
             id: Uuid::parse_str(&id)?,
             target: target.map(|v| serde_json::from_str(&v)).transpose()?,
             host_name,
             title,
-            messages: serde_json::from_str(&messages)?,
             updated_at,
         });
     }
-    Ok((days, items))
+    drop(statement);
+    tx.commit()?;
+    Ok(HistoryPage {
+        days,
+        items,
+        total,
+        page,
+    })
+}
+
+pub(super) fn messages(db: &Connection, id: Uuid) -> Result<serde_json::Value> {
+    let text: String = db.query_row(
+        "SELECT messages FROM ai_conversations WHERE id=?1 AND updated_at >= unixepoch() - ?2 * 86400",
+        params![id.to_string(), retention(db)?],
+        |row| row.get(0),
+    ).optional()?.context("会话已删除或过期")?;
+    Ok(serde_json::from_str(&text)?)
 }
 
 pub(super) fn create(db: &Connection, item: Conversation) -> Result<()> {
@@ -77,13 +104,13 @@ fn retention(db: &Connection) -> Result<u32> {
         .unwrap_or(30))
 }
 
-fn cleanup(db: &Connection) -> Result<()> {
+fn cleanup(db: &Connection) -> Result<u32> {
     let days = retention(db)?;
     db.execute(
         "DELETE FROM ai_conversations WHERE updated_at < unixepoch() - ?1 * 86400",
         [days],
     )?;
-    Ok(())
+    Ok(days)
 }
 
 #[cfg(test)]

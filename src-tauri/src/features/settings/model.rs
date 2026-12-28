@@ -27,6 +27,89 @@ pub(crate) struct AiGateway {
     pub model: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct McpServer {
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    pub name: String,
+    pub transport: String,
+    pub target: String,
+    pub args: Vec<String>,
+    pub enabled: bool,
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub bearer: bool,
+}
+
+impl McpServer {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.name.trim().is_empty()
+                && self.name.len() <= 100
+                && !self.name.chars().any(char::is_control),
+            "MCP 服务名称无效"
+        );
+        ensure!(
+            !self.target.trim().is_empty()
+                && self.target.len() <= 2048
+                && !self.target.chars().any(char::is_control),
+            "MCP 目标无效"
+        );
+        ensure!(
+            self.tools.len() <= 64
+                && self.tools.iter().all(|name| !name.is_empty()
+                    && name.len() <= 128
+                    && !name.chars().any(char::is_control)),
+            "MCP 工具列表无效"
+        );
+        ensure!(
+            self.builtin.is_some() == (self.transport == "builtin"),
+            "MCP 服务类型不匹配"
+        );
+        match self.transport.as_str() {
+            "builtin" => crate::features::ai::validate_builtin(self)?,
+            "stdio" => {
+                ensure!(
+                    std::path::Path::new(&self.target).is_absolute() && !self.bearer,
+                    "请选择本机程序的绝对路径"
+                );
+                ensure!(
+                    self.args.len() <= 64
+                        && self
+                            .args
+                            .iter()
+                            .all(|a| a.len() <= 2048 && !a.chars().any(char::is_control)),
+                    "MCP 程序参数无效"
+                );
+            }
+            "http" | "sse" => {
+                let url = url::Url::parse(&self.target)?;
+                ensure!(
+                    self.args.is_empty()
+                        && url.host().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                        && url.query().is_none(),
+                    "MCP 地址不能包含凭据、查询参数或片段"
+                );
+                ensure!(
+                    url.scheme() == "https"
+                        || (url.scheme() == "http"
+                            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))),
+                    "远程 MCP 服务需要 HTTPS"
+                );
+            }
+            _ => anyhow::bail!("未知 MCP 传输方式"),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UserShortcut {
@@ -74,6 +157,15 @@ pub(crate) struct Preferences {
     pub ai_model: String,
     pub ai_gateways: Vec<AiGateway>,
     pub active_ai_gateway_id: Option<Uuid>,
+    pub ai_agent_enabled: bool,
+    pub ai_agent_auto_run: bool,
+    pub ai_agent_commands: bool,
+    pub ai_agent_auto_commands: bool,
+    pub ai_agent_compatibility: bool,
+    pub ai_agent_text: bool,
+    pub ai_agent_limit: u8,
+    pub ai_mcp_servers: Vec<McpServer>,
+    pub ai_mysql_explain: bool,
     pub user_shortcuts: Vec<UserShortcut>,
     pub capture_interface: String,
     pub capture_packet_limit: u32,
@@ -106,6 +198,15 @@ impl Default for Preferences {
             ai_model: String::new(),
             ai_gateways: Vec::new(),
             active_ai_gateway_id: None,
+            ai_agent_enabled: true,
+            ai_agent_auto_run: false,
+            ai_agent_commands: false,
+            ai_agent_auto_commands: false,
+            ai_agent_compatibility: false,
+            ai_agent_text: false,
+            ai_agent_limit: 12,
+            ai_mcp_servers: Vec::new(),
+            ai_mysql_explain: true,
             user_shortcuts: Vec::new(),
             capture_interface: "any".into(),
             capture_packet_limit: 200,
@@ -243,6 +344,16 @@ impl Preferences {
                 matches!(url.scheme(), "https" | "http") && url.host().is_some(),
                 "AI 网关地址无效"
             );
+        }
+        ensure!(
+            (1..=24).contains(&self.ai_agent_limit),
+            "工具调用上限应为 1 至 24"
+        );
+        ensure!(self.ai_mcp_servers.len() <= 16, "最多配置 16 个 MCP 服务");
+        let mut servers = std::collections::HashSet::new();
+        for server in &self.ai_mcp_servers {
+            server.validate()?;
+            ensure!(servers.insert(server.id), "MCP 服务重复");
         }
         ensure!(self.ai_gateways.len() <= 100, "AI 网关数量过多");
         let mut ids = std::collections::HashSet::new();

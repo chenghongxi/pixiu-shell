@@ -1,8 +1,22 @@
-export type AiAction =
-  | "custom"
-  | "chat"
-  | "diagnose";
+import type { AiAttachment } from "./ai-attachments";
+import { redactContext } from "./credentials";
+export { redactContext, unsafeTemplate } from "./credentials";
+
+export type AiAction = "custom" | "chat" | "diagnose" | "explain";
 export type ContextScope = "selection" | "recent" | "none";
+export const commandIntent = {
+  解释命令: "explain",
+  按目标生成: "generate",
+  转为模板: "template",
+} as const;
+export type CommandTask = {
+  intent: keyof typeof commandIntent;
+  text: string;
+  terminalId?: string;
+};
+export const commandIntents = Object.keys(
+  commandIntent,
+) as CommandTask["intent"][];
 export interface TerminalContext {
   terminalId: string;
   recentOutput: string;
@@ -14,23 +28,97 @@ export function scopeTerminalContext(
   context: TerminalContext,
   scope: ContextScope,
 ): TerminalContext {
-  if (scope === "none") {
-    return {
-      ...context,
-      recentOutput: "",
-      selectedText: "",
-      currentCommand: "",
-      cwd: "",
-    };
-  }
-  if (scope === "recent") return { ...context, selectedText: "" };
-  return context;
+  if (scope === "selection" && !context.selectedText.trim())
+    throw new Error("请先在终端选中要发送的内容，或切换上下文范围");
+  return {
+    terminalId: context.terminalId,
+    recentOutput: scope === "recent" ? redactContext(context.recentOutput) : "",
+    selectedText:
+      scope === "selection" ? redactContext(context.selectedText) : "",
+    currentCommand: "",
+    cwd: "",
+  };
+}
+
+export interface AiSnapshot extends TerminalContext {
+  commandIntent?: (typeof commandIntent)[CommandTask["intent"]];
+  attachments?: AiAttachment[];
+  mcpOnly?: boolean;
+  hostShortcut?: boolean;
+  environmentId?: string;
+  action: AiAction;
+  scope: ContextScope;
+  gatewayId: string;
+  gatewayUrl: string;
+  model: string;
+  prompt: string;
+  hostName: string;
+  hostIp: string;
+  history: string;
+  evidence: string;
+  include: {
+    host: boolean;
+    cwd: boolean;
+    currentCommand: boolean;
+    history: boolean;
+    evidence: boolean;
+    attachments?: boolean;
+  };
+}
+
+export function approvedSnapshot(draft: AiSnapshot): AiSnapshot {
+  if (
+    draft.scope === "selection" &&
+    (draft.action !== "custom" ||
+      draft.attachments?.length ||
+      draft.environmentId ||
+      draft.hostShortcut ||
+      draft.mcpOnly)
+  )
+    throw new Error("仅选区只能使用 Ask，不能附加文件");
+  const recent = draft.action !== "chat" && draft.scope === "recent";
+  const include = {
+    host: recent && draft.include.host,
+    cwd: recent && draft.include.cwd,
+    currentCommand: recent && draft.include.currentCommand,
+    history:
+      draft.action !== "explain" &&
+      draft.scope !== "selection" &&
+      draft.include.history,
+    evidence:
+      (draft.action === "diagnose" || draft.action === "explain") &&
+      draft.include.evidence,
+    attachments: draft.action !== "explain" && !!draft.include.attachments,
+  };
+  return {
+    ...draft,
+    ...scopeTerminalContext(draft, draft.scope),
+    attachments: include.attachments
+      ? draft.attachments?.map((file) =>
+          "text" in file ? { text: redactContext(file.text) } : file,
+        )
+      : undefined,
+    include,
+    prompt: redactContext(draft.prompt),
+    hostName: include.host ? redactContext(draft.hostName) : "",
+    hostIp: include.host ? redactContext(draft.hostIp) : "",
+    cwd: include.cwd ? redactContext(draft.cwd) : "",
+    currentCommand: include.currentCommand
+      ? redactContext(draft.currentCommand)
+      : "",
+    history: include.history ? redactContext(draft.history) : "",
+    evidence: include.evidence ? redactContext(draft.evidence) : "",
+  };
 }
 export function recentDialogue(
-  messages: { role: "user" | "assistant"; content: string; action?: AiAction }[],
+  messages: {
+    role: "user" | "assistant";
+    content: string;
+    action?: AiAction;
+  }[],
   action: AiAction,
 ): string {
-  if (action === "diagnose") return "";
+  if (action === "explain") return "";
   return messages
     .filter((message) => message.action === action && message.content.trim())
     .slice(-6)
@@ -41,56 +129,38 @@ export function recentDialogue(
     .join("\n\n")
     .slice(-4000);
 }
+
 export interface TerminalHandle {
   sessionId: () => string | null;
   prepareLibraryInput: (text: string, execute: boolean) => () => Promise<void>;
   focus: () => void;
-  context: () => TerminalContext;
-  insert: (command: string) => Promise<void>;
+  context: (scope: ContextScope) => TerminalContext;
   execute: (command: string) => Promise<void>;
-  executeAndCapture: (command: string, signal?: AbortSignal) => Promise<string>;
+  executeSuggestion: (command: string, signal: AbortSignal) => Promise<void>;
   send: (text: string) => Promise<void>;
-}
-export interface AgentEvent {
-  eventType: string;
-  sequence?: number;
-  payload?: {
-    content?: string;
-    message?: string;
-    status?: string;
-    errorMessage?: string;
-  };
-}
-export function redactContext(value: string): string {
-  return value
-    .replace(
-      /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
-      "[私钥已隐藏]",
-    )
-    .replace(
-      /\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|accesskeysecret)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "$1=***",
-    )
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer ***")
-    .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "***")
-    .replace(/\b(?:LTAI|AKID)[A-Za-z0-9]{12,}\b/g, "***");
 }
 export function hasControlCharacters(value: string): boolean {
   return Array.from(value).some(
     (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
   );
 }
-export function suggestedCommand(content: string): string {
-  const fenced = content.match(
-    /```(?:bash|sh|shell|zsh|console)\s*\n([\s\S]*?)```/i,
-  )?.[1];
-  if (!fenced) return "";
-  return (
-    fenced
-      .split(/\r?\n/)
-      .map((line) => line.replace(/^\s*\$\s*/, "").trim())
-      .find(
-        (line) => line && !line.startsWith("#") && !hasControlCharacters(line),
-      ) ?? ""
-  );
+// Markdown also renders unterminated fences. Only offer actions for a whole block.
+export function commandBlock(raw: string) {
+  const match =
+    /^```(bash|sh|shell|zsh|powershell|pwsh)[ \t]*\n([\s\S]+)\n```[ \t]*$/i.exec(
+      raw.replace(/\r\n/g, "\n"),
+    );
+  if (!match) return null;
+  const [, shell, text] = match;
+  if (
+    !text.trim() ||
+    /^(?:[ \t]*[$>]\s|PS .*?>|[ \t]*```)/m.test(text) ||
+    hasControlCharacters(text.replace(/[\n\t]/g, "")) ||
+    /[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/.test(text) ||
+    !text
+      .split("\n")
+      .some((line) => line.trim() && !line.trimStart().startsWith("#"))
+  )
+    return null;
+  return { shell, text };
 }

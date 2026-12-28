@@ -18,7 +18,7 @@ function createHarness() {
       if (name !== "@/lib/api") throw new Error(`Unexpected import: ${name}`);
       return { command: async (name, args) => {
         calls.push({ name, args });
-        if (name === "ai_history_list") return [30, []];
+        if (name === "ai_history_list") return { days: 30, items: [], total: 0, page: 1 };
         if (name === "ai_history_update") return true;
       } };
     },

@@ -1,12 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, Minimize2 } from "lucide-react";
+import { ProgressBar } from "./ui/progress-bar";
 
-export function Metric({ label, value }: { label: string; value: string }) {
+export function Metric({ label, value, percent }: { label: string; value: string; percent?: number }) {
   return (
     <div className="monitor-metric">
       <span>{label}</span>
       <strong>{value}</strong>
+      {percent !== undefined && <ProgressBar label={label} percent={percent} />}
     </div>
   );
 }

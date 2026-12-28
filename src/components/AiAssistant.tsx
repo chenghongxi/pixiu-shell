@@ -1,31 +1,61 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import Markdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
-  Sparkles,
+  ArrowLeft,
   ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  FileText,
+  Maximize2,
+  Minimize2,
   Square,
   TerminalSquare,
   X,
   LoaderCircle,
   Pencil,
   CircleAlert,
-  Plus,
+  Paperclip,
+  TextSelect,
+  MessageSquarePlus,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { DropdownMenu as Menu } from "radix-ui";
+import {
+  acceptedFiles,
+  readAttachment,
+  validateFiles,
+  type AiAttachment,
+} from "@/lib/ai-attachments";
+import type { DatabaseConnection, MysqlResult } from "@/lib/databases";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { CopyButton } from "@/components/ui/copy-button";
-import { AssistantIcon } from "@/components/MonitorIcon";
+import { AiContextReview } from "./AiContextReview";
+import { AiHistoryView } from "./AiHistoryManager";
+import { Metric } from "./MetricChart";
+import { AssistantIcon } from "./MonitorIcon";
+import {
+  AiCommandApproval,
+  AiToolCalls,
+  type CommandApproval,
+} from "./AiToolCalls";
 import { Choice } from "@/components/Choice";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Empty,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-  EmptyDescription,
-} from "@/components/ui/empty";
 import {
   Message,
   MessageContent,
@@ -42,52 +72,99 @@ import {
   MessageScrollerButton,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
-import { isAutomaticReadOnly, parseDecision, readOnlyCommandPolicy } from "@/lib/diagnosis";
-import { command, errorMessage, type Host, type Preferences, type Target } from "@/lib/api";
-import { scheduleAiHistory, type AiConversation, type AiHistoryMessage } from "@/lib/ai-history";
+import { isAutomaticReadOnly } from "@/lib/diagnosis";
+import {
+  runAgent,
+  type AgentResult,
+  type ChatEvent,
+  type TraceEvent,
+} from "@/lib/ai-agent";
+import { AiMarkdown } from "./AiMarkdown";
+import {
+  command,
+  errorMessage,
+  type Host,
+  type Preferences,
+  type Target,
+} from "@/lib/api";
+import {
+  scheduleAiHistory,
+  type AiConversation,
+  type AiHistoryMessage,
+} from "@/lib/ai-history";
+import { AgentMemory } from "@/lib/ai-memory";
+import hostShortcuts from "@/lib/ai-host-shortcuts.json";
+import { AiSampleTables, AiServiceResults } from "./AiSampleTables";
 import {
   redactContext,
-  suggestedCommand,
+  commandIntent,
+  type CommandTask,
   recentDialogue,
-  scopeTerminalContext,
+  approvedSnapshot,
   type AiAction,
-  type AgentEvent,
-  type ContextScope,
+  type AiSnapshot,
   type TerminalContext,
   type TerminalHandle,
 } from "@/lib/terminal-ai";
-// Stable component identities preserve table scroll position while tokens stream in.
-const markdownPlugins = [remarkGfm];
-const markdownComponents: Components = {
-  a: ({ children }) => <span>{children}</span>,
-  img: ({ alt }) => <span>{alt}</span>,
-  table: ({ children }) => (
-    <div
-      className="ai-markdown-table"
-      role="region"
-      aria-label="Markdown 表格"
-      tabIndex={0}
-    >
-      <table>{children}</table>
-    </div>
-  ),
-};
 
 type ChatMessage = AiHistoryMessage;
-const actions: { value: AiAction; label: string }[] = [
-  { value: "chat", label: "独立问答" },
-  { value: "custom", label: "终端问答" },
-  { value: "diagnose", label: "自动排查" },
-];
-const contextScopes: { value: ContextScope; label: string }[] = [
-  { value: "selection", label: "选区" },
-  { value: "recent", label: "最近输出" },
-  { value: "none", label: "不带终端" },
-];
-function diagnosisContext(context: TerminalContext): TerminalContext {
-  return { ...context, selectedText: "", currentCommand: "" };
+type Attachment = TerminalContext & { scope: "selection" | "recent" };
+const welcome = {
+  host: {
+    description: "这台主机运行得怎么样？",
+    questions: hostShortcuts.map((item) => item.question),
+  },
+  database: {
+    description: "从一条 SQL 开始，看看查询为什么慢，索引是否合适。",
+    questions: [
+      "如何用 EXPLAIN 分析 MySQL 慢查询？",
+      "帮我写一条查看当前锁等待的 SQL",
+      "联合索引的字段顺序怎么选？",
+      "怎么排查 MySQL 连接数过高？",
+    ],
+  },
+  chat: {
+    description: "今天想解决什么问题？从 Shell 命令、日志或 SSH 连接聊起。",
+    questions: [
+      "怎么查看 Linux 主机的 CPU 和内存占用？",
+      "帮我写一条查找大文件的命令",
+      "如何从日志中筛选最近的报错？",
+      "SSH 连接超时应该怎么排查？",
+    ],
+  },
+};
+function AgentProgress({ status }: { status: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(
+      () => setSeconds(Math.floor((performance.now() - start) / 1000)),
+      1000,
+    );
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
+      role="status"
+    >
+      <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
+      <span className="min-w-0 wrap-anywhere">{status}</span>
+      {seconds >= 3 && (
+        <span aria-hidden="true" className="shrink-0 tabular-nums">
+          {seconds} 秒
+        </span>
+      )}
+    </div>
+  );
 }
-function FollowNewQuestion({ questionId, error }: { questionId?: string; error: string }) {
+function FollowNewQuestion({
+  questionId,
+  error,
+}: {
+  questionId?: string;
+  error: string;
+}) {
   const { scrollToEnd } = useMessageScroller();
   useEffect(() => {
     if (questionId) scrollToEnd({ behavior: "auto" });
@@ -97,142 +174,241 @@ function FollowNewQuestion({ questionId, error }: { questionId?: string; error: 
   }, [error, scrollToEnd]);
   return null;
 }
-function SuggestedCommands({
-  content,
-  disabled,
-  onInsert,
-  onRun,
-}: {
-  content: string;
-  disabled: boolean;
-  onInsert: (command: string) => void;
-  onRun: (command: string) => void;
-}) {
-  const commandText = suggestedCommand(content);
-  if (!commandText) return null;
-  return (
-    <>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        disabled={disabled}
-        title="填入第一条命令"
-        onClick={() => onInsert(commandText)}
-      >
-        <TerminalSquare data-icon="inline-start" />
-        填入
-      </Button>
-      {isAutomaticReadOnly(commandText) ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          disabled={disabled}
-          title="审批后执行第一条只读命令"
-          onClick={() => onRun(commandText)}
-        >
-          审批执行
-        </Button>
-      ) : null}
-    </>
-  );
-}
 export function AiAssistant({
+  commandTask,
+  onTaskHandled,
+  onSaveCommand,
+  onFillCommand,
   host,
   target,
   visible,
   getTerminal,
   onClose,
+  onContinue,
+  database,
   preferences,
   onSelectModel,
   resume,
+  onResumeHandled,
   historyScope,
   scope = "host",
 }: {
+  commandTask?: CommandTask;
+  onTaskHandled?: () => void;
+  onSaveCommand?: (text: string) => void;
+  onFillCommand?: (text: string, session: string) => void;
   host?: Host;
   target?: Target;
   visible: boolean;
   getTerminal: () => TerminalHandle | undefined;
   onClose: () => void;
+  onContinue: (item: AiConversation) => boolean;
+  database?: DatabaseConnection;
   preferences: Preferences;
   onSelectModel: (gatewayId: string, model: string) => Promise<void>;
   resume?: AiConversation | null;
+  onResumeHandled: (item: AiConversation) => void;
   historyScope: string;
   scope?: "host" | "database";
 }) {
   const assistantTitle = scope === "database" ? "数据库 AI" : "主机 AI";
-  const [mode, setMode] = useState<AiAction>(host ? "custom" : "chat");
-  const [contextScope, setContextScope] = useState<ContextScope>("selection");
-  const chatId = useRef<string>(crypto.randomUUID());
+  const [preferAgent, setPreferAgent] = useState(true);
+  const localShell = target?.mode === "shell";
+  const hostAgent = !!host && !localShell && preferences.aiAgentEnabled;
+  const mcpAgent =
+    !host &&
+    scope !== "database" &&
+    preferences.aiAgentEnabled &&
+    preferences.aiMcpServers.some(
+      (server) => !server.hostId && server.enabled && server.tools.length,
+    );
+  const databaseName = database?.name;
+  const mysqlAgent = database?.engine === "mysql" && preferences.aiMysqlExplain;
+  const source = host
+    ? `${localShell ? "本机终端" : "SSH"} · ${host.name}`
+    : database
+      ? `MySQL · ${database.name}${database.database ? ` / ${database.database}` : ""}`
+      : "独立问答";
+  const agentAction = mysqlAgent
+    ? "explain"
+    : hostAgent || mcpAgent
+      ? "diagnose"
+      : null;
+  const [task, setTask] = useState<CommandTask>();
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const askOnly = !!task || attachment?.scope === "selection";
+  const agentSelected = !askOnly && preferAgent && !!agentAction;
+  const mode: AiAction = agentSelected ? agentAction : host ? "custom" : "chat";
+  const [maximized, setMaximized] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<{ file: File; content: AiAttachment }[]>(
+    [],
+  );
+  const [reading, setReading] = useState(false);
+  const fileBatch = useRef(0);
+  const [showHistory, setShowHistory] = useState(false);
+  if (!visible && showHistory) setShowHistory(false);
+  const [fromHistory, setFromHistory] = useState(false);
+  const [reviewResumedChat, setReviewResumedChat] = useState(false);
+  const [memory] = useState(() => new AgentMemory());
+  const [initialChatId] = useState(() => crypto.randomUUID());
+  const chatId = useRef<string>(initialChatId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [commandSources, setCommandSources] = useState<Record<string, string>>(
+    {},
+  );
+  // Never include reviewed terminal output in persisted history or follow-up prompts.
+  const [approvedResults, setApprovedResults] = useState<
+    Record<string, AgentResult>
+  >({});
   const savedMessages = useRef("[]");
   const applyingResume = useRef(false);
-  const handledResume = useRef<AiConversation | null>(null);
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
-  const approvalRun = useRef<HTMLButtonElement>(null);
-  const [composerHeight, setComposerHeight] = useState(150);
+  const [composerHeight, setComposerHeight] = useState(80);
   const panelRef = useRef<HTMLElement>(null);
   const composerDrag = useRef<{ y: number; height: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelList, setModelList] = useState<{
+    key: string;
+    items: string[];
+  }>();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState<TerminalContext | null>(null);
-  const [previewError, setPreviewError] = useState("");
-  const previewDetails = useRef<HTMLDetailsElement>(null);
-  const [approval, setApproval] = useState<{
-    command: string;
-    detail: string;
-    finish: (approved: boolean) => void;
+  const [review, setReview] = useState<{
+    initial: AiSnapshot;
+    finish: (result: AiSnapshot | null) => void;
   } | null>(null);
+  const cancelReview = useRef<(() => void) | null>(null);
+  const [approval, setApproval] = useState<CommandApproval | null>(null);
   const diagnosis = useRef<AbortController | null>(null);
   const suggestion = useRef<AbortController | null>(null);
   const activeRequest = useRef<string | null>(null);
   const mounted = useRef(false);
   useEffect(() => {
-    if (!resume || handledResume.current === resume) return;
-    handledResume.current = resume;
-    if (busy || activeRequest.current || diagnosis.current) {
+    if (!resume) return;
+    onResumeHandled(resume);
+    if (
+      busy ||
+      activeRequest.current ||
+      diagnosis.current ||
+      suggestion.current ||
+      cancelReview.current
+    ) {
       toast.error("当前 AI 任务正在运行，请先停止后再切换会话");
       return;
     }
+    memory.clear();
     chatId.current = resume.id;
     savedMessages.current = JSON.stringify(resume.messages);
     applyingResume.current = true;
     setMessages(resume.messages);
-    setMode(host ? resume.messages.at(-1)?.action ?? "custom" : "chat");
+    setCommandSources({});
+    setApprovedResults({});
+    setPreferAgent(
+      !!agentAction && resume.messages.at(-1)?.action === agentAction,
+    );
+    clearAttachments();
+    setShowHistory(false);
+    setFromHistory(true);
+    setReviewResumedChat(true);
+    setPrompt("");
     setError("");
     setStatus("");
-  }, [resume, busy, host]);
+  }, [resume, busy, agentAction, memory, onResumeHandled]);
   useEffect(() => {
     if (applyingResume.current) {
       applyingResume.current = false;
       return;
     }
+    if (busy || !messages.length) return;
     const serialized = JSON.stringify(messages);
-    if (!messages.length || serialized === savedMessages.current) return;
+    if (serialized === savedMessages.current) return;
     savedMessages.current = serialized;
     const conversationId = chatId.current;
-    const title = messages.find((message) => message.role === "user")?.content.trim().slice(0, 120) || "AI 对话";
-    scheduleAiHistory({
-      id: conversationId,
-      target: target ? { ...target, historyScope, hostAddress: host?.address } : null,
-      hostName: host?.name ?? "",
-      title,
-      messages,
-      updatedAt: 0,
-    }, (error) => {
-      if (chatId.current === conversationId) savedMessages.current = "";
-      toast.error(`保存 AI 会话失败：${errorMessage(error)}`);
-    });
-  }, [messages, host, target, historyScope]);
+    const title =
+      messages
+        .find((message) => message.role === "user")
+        ?.content.trim()
+        .slice(0, 120) || "AI 对话";
+    scheduleAiHistory(
+      {
+        id: conversationId,
+        target: target
+          ? { ...target, historyScope, hostAddress: host?.address }
+          : database
+            ? { mode: "mysql", id: database.id, historyScope }
+            : null,
+        hostName: host?.name ?? databaseName ?? "",
+        title,
+        messages,
+        updatedAt: 0,
+      },
+      (error) => {
+        if (chatId.current === conversationId) savedMessages.current = "";
+        toast.error(`保存 AI 会话失败：${errorMessage(error)}`);
+      },
+    );
+  }, [messages, host, target, historyScope, busy, database, databaseName]);
+  const resetConversation = useCallback(() => {
+    memory.clear();
+    chatId.current = crypto.randomUUID();
+    savedMessages.current = "[]";
+    setFromHistory(false);
+    setMessages([]);
+    setCommandSources({});
+    setApprovedResults({});
+    clearAttachments();
+    setPreferAgent(true);
+    setPrompt("");
+    setError("");
+    setStatus("");
+  }, [memory]);
+  const openCommandTask = useEffectEvent((incoming: CommandTask) => {
+    onTaskHandled?.();
+    if (
+      !visible ||
+      busy ||
+      activeRequest.current ||
+      suggestion.current ||
+      cancelReview.current
+    ) {
+      toast.error("请先结束当前任务，再打开命令助手");
+      return;
+    }
+    const { terminalId, text, intent } = incoming;
+    if (terminalId && getTerminal()?.sessionId() !== terminalId) {
+      toast.error("来源会话已变化，请重新选择");
+      return;
+    }
+    clearAttachments();
+    setTask(incoming);
+    setShowHistory(false);
+    setPreferAgent(false);
+    setError("");
+    setPrompt(intent === "按目标生成" ? "" : intent);
+    if (terminalId && text) {
+      setAttachment({
+        scope: "selection",
+        terminalId,
+        selectedText: text,
+        recentOutput: "",
+        currentCommand: "",
+        cwd: "",
+      });
+    }
+    promptInput.current?.focus();
+  });
+  useEffect(() => {
+    if (!commandTask) return;
+    const frame = requestAnimationFrame(() => openCommandTask(commandTask));
+    return () => cancelAnimationFrame(frame);
+  }, [commandTask]);
   useEffect(() => {
     const onDeleted = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== chatId.current) return;
+      cancelReview.current?.();
       diagnosis.current?.abort();
       diagnosis.current = null;
       suggestion.current?.abort();
@@ -240,26 +416,79 @@ export function AiAssistant({
       activeRequest.current = null;
       if (requestId) void command("ai_cancel", { requestId }).catch(() => {});
       setBusy(false);
-      chatId.current = crypto.randomUUID();
-      savedMessages.current = "[]";
-      setMessages([]);
-      setError("");
+      resetConversation();
     };
     window.addEventListener("ai-history-deleted", onDeleted);
     return () => window.removeEventListener("ai-history-deleted", onDeleted);
-  }, []);
+  }, [resetConversation]);
+  function clearAttachments() {
+    setTask(undefined);
+    setReviewResumedChat(false);
+    fileBatch.current++;
+    setReading(false);
+    setFiles([]);
+    setAttachment(null);
+  }
+  async function addFiles(selected: File[]) {
+    if (!selected.length || busy || reading || askOnly) return;
+    const batch = ++fileBatch.current;
+    try {
+      validateFiles([...files.map(({ file }) => file), ...selected]);
+      setReading(true);
+      const added = await Promise.all(
+        selected.map(async (file) => ({
+          file,
+          content: await readAttachment(file),
+        })),
+      );
+      if (batch !== fileBatch.current) return;
+      setFiles((current) => [...current, ...added]);
+      setError("");
+    } catch (error) {
+      if (batch === fileBatch.current) toast.error(errorMessage(error));
+    } finally {
+      if (batch === fileBatch.current) {
+        setReading(false);
+        promptInput.current?.focus();
+      }
+    }
+  }
+  function attach(scope: Attachment["scope"]) {
+    setAttachment(null);
+    if (scope === "selection") {
+      setPreferAgent(false);
+      clearAttachments();
+    }
+    try {
+      const context = getTerminal()?.context(scope);
+      if (!context) throw new Error("请先连接终端");
+      setAttachment({ ...context, scope });
+      if (scope === "selection" && !context.selectedText.trim())
+        throw new Error("请先在终端选中要添加的内容");
+      if (scope === "recent" && !context.recentOutput.trim())
+        throw new Error("当前终端暂无输出");
+      setError("");
+    } catch (error) {
+      setError(errorMessage(error));
+    }
+  }
   function newConversation() {
-    if (busy || activeRequest.current || diagnosis.current) return;
-    chatId.current = crypto.randomUUID();
-    savedMessages.current = "[]";
-    setMessages([]);
-    setPrompt("");
-    setError("");
-    setStatus("");
+    if (
+      busy ||
+      activeRequest.current ||
+      diagnosis.current ||
+      suggestion.current ||
+      cancelReview.current
+    )
+      return;
+    resetConversation();
   }
   function resizeComposer(height: number) {
-    const limit = Math.max(150, Math.floor((panelRef.current?.clientHeight ?? 600) * 0.6));
-    setComposerHeight(Math.max(150, Math.min(limit, height)));
+    const limit = Math.max(
+      60,
+      Math.floor((panelRef.current?.clientHeight ?? 600) * 0.6),
+    );
+    setComposerHeight(Math.max(60, Math.min(limit, height)));
   }
   const gateway = preferences.aiGateways.find(
     (item) => item.id === preferences.activeAiGatewayId,
@@ -267,28 +496,55 @@ export function AiAssistant({
   const gatewayId = gateway?.id;
   const gatewayUrl = gateway?.baseUrl;
   useEffect(() => {
+    memory.clear();
+  }, [
+    memory,
+    gatewayId,
+    gatewayUrl,
+    gateway?.model,
+    historyScope,
+    host?.id,
+    hostAgent,
+  ]);
+  function memorySource(terminalId: string) {
+    return JSON.stringify([
+      chatId.current,
+      terminalId,
+      host?.id,
+      historyScope,
+      gatewayId,
+      gatewayUrl,
+      gateway?.model,
+    ]);
+  }
+  const modelKey = `${gatewayId}:${gatewayUrl}`;
+  const availableModels = modelList?.key === modelKey ? modelList.items : [];
+  const loadingModels =
+    visible && gatewayId && gatewayUrl && modelList?.key !== modelKey;
+  useEffect(() => {
     let cancelled = false;
-    setAvailableModels([]);
-    if (!visible || !gatewayId || !gatewayUrl) {
-      setLoadingModels(false);
-      return;
-    }
-    setLoadingModels(true);
+    if (!visible || !gatewayId || !gatewayUrl) return;
     void command<string[]>("ai_models", {
       baseUrl: gatewayUrl,
       apiKey: "",
       gatewayId,
-    }).then((models) => {
-      if (!cancelled) setAvailableModels(models);
-    }).catch((error) => {
-      if (!cancelled) setError(errorMessage(error));
-    }).finally(() => {
-      if (!cancelled) setLoadingModels(false);
-    });
-    return () => { cancelled = true; };
-  }, [visible, gatewayId, gatewayUrl]);
+    })
+      .then((models) => {
+        if (!cancelled) setModelList({ key: modelKey, items: models });
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setModelList({ key: modelKey, items: [] });
+          setError(errorMessage(error));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, gatewayId, gatewayUrl, modelKey]);
   async function selectModel(model: string) {
-    if (!gateway || !model.trim() || model === gateway.model || switchingModel) return;
+    if (!gateway || !model.trim() || model === gateway.model || switchingModel)
+      return;
     setSwitchingModel(true);
     try {
       await onSelectModel(gateway.id, model);
@@ -298,50 +554,78 @@ export function AiAssistant({
       if (mounted.current) setSwitchingModel(false);
     }
   }
-  function capture() {
-    const context = getTerminal()?.context();
-    if (!context) throw new Error("终端正在加载，请连接后重试");
-    return context;
+  useEffect(() => {
+    return () => {
+      cancelReview.current?.();
+      diagnosis.current?.abort();
+    };
+  }, [
+    gatewayId,
+    gatewayUrl,
+    gateway?.model,
+    host?.id,
+    mcpAgent,
+    preferences.aiAgentText,
+    preferences.aiAgentLimit,
+    hostAgent,
+    preferences.aiAgentAutoRun,
+    preferences.aiAgentCommands,
+    preferences.aiAgentAutoCommands,
+    preferences.aiAgentCompatibility,
+    mysqlAgent,
+    database?.id,
+    database?.database,
+    database?.address,
+    database?.port,
+    database?.username,
+  ]);
+
+  function reviewSnapshot(initial: AiSnapshot): Promise<AiSnapshot | null> {
+    return new Promise((resolve) => {
+      const finish = (value: AiSnapshot | null) => {
+        if (cancelReview.current !== cancel) return;
+        cancelReview.current = null;
+        if (mounted.current) setReview(null);
+        resolve(value);
+      };
+      const cancel = () => finish(null);
+      cancelReview.current = cancel;
+      setReview({ initial, finish });
+    });
   }
-  function refreshPreview(scope = contextScope) {
-    try {
-      const context = capture();
-      setPreview(
-        mode === "custom"
-          ? scopeTerminalContext(context, scope)
-          : diagnosisContext(context),
-      );
-      setPreviewError("");
-    } catch (error) {
-      setPreview(null);
-      setPreviewError(errorMessage(error));
-    }
+
+  function checkSource(snapshot: AiSnapshot) {
+    const session =
+      snapshot.action === "chat" ||
+      snapshot.action === "explain" ||
+      snapshot.mcpOnly
+        ? chatId.current
+        : getTerminal()?.sessionId();
+    if (session !== snapshot.terminalId)
+      throw new Error("来源会话已变化，请重新预览并确认");
   }
-  function confirmCommand(
-    line: string,
+  function confirmCommands(
+    steps: CommandApproval["steps"],
     signal: AbortSignal,
-    detail = "确认后会立即在该会话运行。拒绝则停止本轮排查，不会写入终端。",
-  ): Promise<boolean> {
+    reason = "",
+  ): Promise<string[]> {
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (approved: boolean) => {
+      const finish = (approved: string[]) => {
         if (settled) return;
         settled = true;
         signal.removeEventListener("abort", cancel);
         if (mounted.current) setApproval(null);
         resolve(approved);
       };
-      const cancel = () => finish(false);
+      const cancel = () => finish([]);
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) cancel();
-      else setApproval({ command: line, detail, finish });
+      else setApproval({ steps, reason, finish });
     });
   }
-  function chooseScope(scope: ContextScope) {
-    setContextScope(scope);
-    if (previewDetails.current?.open && mode === "custom") refreshPreview(scope);
-  }
   async function stop() {
+    cancelReview.current?.();
     diagnosis.current?.abort();
     suggestion.current?.abort();
     const requestId = activeRequest.current;
@@ -365,58 +649,171 @@ export function AiAssistant({
   }, []);
   useEffect(() => {
     if (!visible) {
-      diagnosis.current?.abort();
+      cancelReview.current?.();
       suggestion.current?.abort();
-      const requestId = activeRequest.current;
-      if (requestId) void command("ai_cancel", { requestId }).catch(() => {});
     }
   }, [visible]);
-  useEffect(() => {
-    if (approval) approvalRun.current?.focus();
-  }, [approval]);
-  async function send(action: AiAction, event?: FormEvent) {
-    event?.preventDefault();
-    if (switchingModel) return;
-    if (action === "diagnose") {
-      await diagnose();
+  function returnToChat(selected = false) {
+    setFromHistory(selected);
+    setShowHistory(false);
+    requestAnimationFrame(() => promptInput.current?.focus());
+  }
+  const history = askOnly ? "" : recentDialogue(messages, mode);
+  const withHistory =
+    !!history && (!host || (reviewResumedChat && !attachment && !files.length));
+  const questionText = prompt.trim();
+  const needsReview =
+    !!task ||
+    !!files.length ||
+    !!attachment ||
+    withHistory ||
+    redactContext(questionText) !== questionText;
+  const greeting =
+    welcome[hostAgent ? "host" : scope === "database" ? "database" : "chat"];
+  async function explainMysql(draft: AiSnapshot): Promise<AiSnapshot | null> {
+    if (!mysqlAgent || !database) throw new Error("MySQL 执行计划不可用");
+    const sql = prompt.trim().replace(/;$/, "").trimEnd();
+    if (!/^select\s/i.test(sql) || sql.includes(";"))
+      throw new Error("请输入一条 SELECT 语句");
+    const controller = new AbortController();
+    diagnosis.current = controller;
+    setBusy(true);
+    setStatus("等待确认执行计划");
+    try {
+      const step = {
+        name: "mysql_explain",
+        label: "MySQL 执行计划",
+        command: `EXPLAIN ${sql}`,
+      };
+      const selected = await confirmCommands([step], controller.signal);
+      if (!selected.length || controller.signal.aborted) return null;
+      setStatus("正在读取执行计划…");
+      const result = await command<MysqlResult>("mysql_inspect", {
+        id: database.id,
+        request: { kind: "explain", sql },
+      });
+      if (controller.signal.aborted) return null;
+      const evidence = [result.columns, ...result.rows]
+        .map((row) => row.join("\t"))
+        .join("\n");
+      return await reviewSnapshot({
+        ...draft,
+        evidence: redactContext(evidence).slice(0, 10000),
+        include: { ...draft.include, evidence: true },
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return null;
+    } finally {
+      if (diagnosis.current === controller) {
+        diagnosis.current = null;
+        if (mounted.current) setBusy(false);
+      }
+    }
+  }
+  async function send(quickQuestion?: string) {
+    const started = performance.now();
+    const action = mode;
+    if (
+      switchingModel ||
+      busy ||
+      reading ||
+      suggestion.current ||
+      activeRequest.current ||
+      cancelReview.current ||
+      !visible
+    )
+      return;
+    if (action === "explain" && files.length) {
+      setError("执行计划仅支持 SQL，请先移除附件");
       return;
     }
-    if (busy || activeRequest.current || !visible)
-      return;
-    if (
-      !prompt.trim()
-    ) {
+    if (!quickQuestion && !prompt.trim()) {
       setError("请先输入问题或希望生成的命令目标");
       return;
     }
-    let context: TerminalContext;
+    if (!gateway?.model.trim() || !gateway.baseUrl) {
+      setError("请先在设置 > AI 中选择网关和模型");
+      return;
+    }
+    let snapshot: AiSnapshot;
     try {
-      context =
-        action === "chat"
-          ? {
-              terminalId: chatId.current,
-              recentOutput: "",
-              selectedText: "",
-              currentCommand: "",
-              cwd: "",
-            }
-          : scopeTerminalContext(capture(), contextScope);
+      const range = attachment?.scope ?? "none";
+      const terminalId = host ? getTerminal()?.sessionId() : chatId.current;
+      if (!terminalId) throw new Error("请先建立 SSH 连接");
+      if (
+        (attachment && attachment.terminalId !== terminalId) ||
+        (task?.terminalId && task.terminalId !== terminalId)
+      ) {
+        throw new Error("来源会话已变化，请重新添加终端内容");
+      }
+      if (range === "selection" && !attachment?.selectedText.trim())
+        throw new Error("请重新选择终端内容，或切换上下文范围");
+      const attachments =
+        task && !task.terminalId && task.text
+          ? [{ text: task.text }]
+          : files.map(({ content }) => content);
+      setError("");
+      const linkHistory =
+        action === "diagnose" && hostAgent && !needsReview && !files.length;
+      const automaticHistory = linkHistory
+        ? memory.read(memorySource(terminalId), quickQuestion ?? questionText)
+        : "";
+      const draft: AiSnapshot = {
+        terminalId,
+        hostShortcut: action === "diagnose" && hostAgent && !!quickQuestion,
+        mcpOnly: action === "diagnose" && mcpAgent,
+        environmentId: linkHistory ? memory.environmentId : undefined,
+        selectedText: attachment?.selectedText ?? "",
+        recentOutput: attachment?.recentOutput ?? "",
+        cwd: attachment?.cwd ?? "",
+        currentCommand: attachment?.currentCommand ?? "",
+        action,
+        scope: range,
+        gatewayId: gateway.id,
+        gatewayUrl: gateway.baseUrl,
+        model: gateway.model,
+        commandIntent: task ? commandIntent[task.intent] : undefined,
+        prompt: redactContext(quickQuestion ?? questionText),
+        hostName: range === "recent" ? redactContext(host?.name ?? "") : "",
+        hostIp: range === "recent" ? redactContext(host?.address ?? "") : "",
+        history: automaticHistory || history,
+        attachments: attachments.length ? attachments : undefined,
+        evidence: "",
+        include: {
+          host: false,
+          cwd: false,
+          currentCommand: false,
+          history: !!automaticHistory || withHistory,
+          evidence: false,
+          attachments: !!attachments.length,
+        },
+      };
+      const approved =
+        action === "explain"
+          ? await explainMysql(draft)
+          : needsReview
+            ? await reviewSnapshot(draft)
+            : approvedSnapshot(draft);
+      if (!approved || !mounted.current) return;
+      checkSource(approved);
+      clearAttachments();
+      snapshot = approved;
     } catch (error) {
       setError(errorMessage(error));
       return;
     }
-    const history = recentDialogue(messages, action);
+    if (action === "diagnose") {
+      await diagnose(snapshot, started);
+      return;
+    }
     const requestId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     activeRequest.current = requestId;
     setBusy(true);
     setError("");
-    setStatus("正在准备主机上下文…");
-    if (previewDetails.current?.open) {
-      setPreview(context);
-      setPreviewError("");
-    }
-    const question = redactContext(prompt.trim());
+    setStatus("正在发送…");
+    const question = snapshot.prompt;
     const createdAt = new Date().toISOString();
     setPrompt("");
     setMessages((current) => [
@@ -426,16 +823,15 @@ export function AiAssistant({
         role: "user",
         action,
         createdAt,
-        content:
-          question ||
-          actions.find((item) => item.value === action)?.label ||
-          "分析终端",
+        content: question,
       },
       { id: assistantId, role: "assistant", content: "", action },
     ]);
-    const channel = new Channel<AgentEvent>();
+    const channel = new Channel<ChatEvent>();
     let received = false;
     let completed = false;
+    let failed = false;
+    let length = 0;
     channel.onmessage = (event) => {
       if (!mounted.current || activeRequest.current !== requestId) return;
       if (
@@ -443,6 +839,10 @@ export function AiAssistant({
         event.eventType === "assistant_message"
       ) {
         const text = event.payload?.content ?? "";
+        length =
+          event.eventType === "assistant_delta"
+            ? length + text.length
+            : text.length;
         received = received || !!text;
         setMessages((current) =>
           current.map((message) =>
@@ -460,32 +860,33 @@ export function AiAssistant({
       } else if (event.eventType === "status") {
         setStatus(event.payload?.message || "正在分析…");
       } else if (event.eventType === "run_finished") {
-        completed = true;
+        completed = event.payload?.status === "completed";
         if (["failed", "cancelled"].includes(event.payload?.status || ""))
           setError(event.payload?.errorMessage || "AI 任务已停止或失败");
         setStatus("分析完成");
       } else if (event.eventType === "error") {
+        failed = true;
         setError(event.payload?.message || "AI 请求失败");
       }
     };
     try {
       await command("ai_chat", {
-        request: {
-          requestId,
-          terminalId: context.terminalId,
-          action,
-          hostName: action === "chat" ? "Chat" : (host?.name ?? ""),
-          hostIp: action === "chat" ? "" : (host?.address ?? ""),
-          prompt: question,
-          history,
-          recentOutput: context.recentOutput,
-          selectedText: context.selectedText,
-          currentCommand: context.currentCommand,
-          cwd: context.cwd,
-        },
+        request: { ...snapshot, requestId },
         channel,
       });
       if (mounted.current && activeRequest.current === requestId) {
+        if (
+          completed &&
+          received &&
+          !failed &&
+          length <= 120000 &&
+          (action === "custom" || action === "chat")
+        ) {
+          setCommandSources((sources) => ({
+            ...sources,
+            [assistantId]: snapshot.terminalId,
+          }));
+        }
         setStatus(completed ? "分析完成" : "已停止");
         if (!received)
           setMessages((current) =>
@@ -517,139 +918,135 @@ export function AiAssistant({
       }
     }
   }
-  async function diagnose() {
-    if (busy || !visible || !host || !target || !prompt.trim()) return;
-    let context: TerminalContext;
-    try {
-      context = diagnosisContext(capture());
-    } catch (error) {
-      setError(errorMessage(error));
-      return;
-    }
-    if (previewDetails.current?.open) {
-      setPreview(context);
-      setPreviewError("");
-    }
+  async function diagnose(snapshot: AiSnapshot, started: number) {
+    if (busy || !visible || (!mcpAgent && (!hostAgent || !target))) return;
     const controller = new AbortController();
     diagnosis.current = controller;
     const conversationId = chatId.current;
-    const goal = redactContext(prompt.trim()),
+    const goal = snapshot.prompt,
       assistantId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
     setPrompt("");
     setBusy(true);
+    setPreferAgent(true);
     setError("");
     setMessages((current) => [
       ...current,
-      { id: crypto.randomUUID(), role: "user", content: goal, action: "diagnose", createdAt },
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        content: goal,
+        action: "diagnose",
+        createdAt,
+      },
       { id: assistantId, role: "assistant", content: "", action: "diagnose" },
     ]);
-    const append = (text: string) => {
+    const updateReply = (update: Partial<ChatMessage>) => {
       if (mounted.current && chatId.current === conversationId)
         setMessages((current) =>
           current.map((message) =>
-            message.id === assistantId
-              ? { ...message, content: message.content + text }
-              : message,
+            message.id === assistantId ? { ...message, ...update } : message,
           ),
         );
     };
-    const history: { command: string; output: string }[] = [],
-      seen = new Set<string>();
+    const trace: TraceEvent[] = [];
+    const source = memorySource(snapshot.terminalId);
+    let safeSummary: string | null = "";
+    let references: AgentResult["references"];
+    let selectedService: string | undefined;
+    const canRemember =
+      hostAgent &&
+      !snapshot.mcpOnly &&
+      !needsReview &&
+      snapshot.scope === "none" &&
+      !snapshot.attachments?.length;
     try {
-      for (let step = 0; step < 12; step++) {
-        controller.signal.throwIfAborted();
-        setStatus(`自动排查 · 第 ${step + 1} 步`);
-        const requestId = crypto.randomUUID();
-        activeRequest.current = requestId;
-        let raw = "";
-        const channel = new Channel<AgentEvent>();
-        channel.onmessage = (event) => {
-          if (event.eventType === "assistant_delta")
-            raw += event.payload?.content ?? "";
-          if (event.eventType === "assistant_message")
-            raw = event.payload?.content ?? "";
-        };
-        await command("ai_chat", {
-          request: {
-            requestId,
-            terminalId: context.terminalId,
-            action: "diagnose",
-            hostName: host.name,
-            hostIp: host.address,
-            prompt: `${goal}\n只读策略：${readOnlyCommandPolicy}\n已执行步骤：${JSON.stringify(history).slice(-10000)}`,
-            recentOutput: context.recentOutput,
-            selectedText: context.selectedText,
-            currentCommand: context.currentCommand,
-            cwd: context.cwd,
+      const content = await runAgent(
+        snapshot,
+        {
+          signal: controller.signal,
+          checkSource,
+          onText: (content) => updateReply({ content }),
+          onStatus: setStatus,
+          confirm: confirmCommands,
+          review: reviewSnapshot,
+          onEvent(event, result) {
+            if (!mounted.current || chatId.current !== conversationId) return;
+            trace.push(event);
+            updateReply({ trace: [...trace] });
+            if (result) {
+              if (safeSummary !== null) safeSummary = result.memory ?? null;
+              references = result.references;
+              selectedService = result.selectedService;
+              setApprovedResults((current) => ({
+                ...current,
+                [assistantId]: result,
+              }));
+            }
+            setStatus(event.message);
           },
-          channel,
-        });
-        if (chatId.current !== conversationId) return;
-        activeRequest.current = null;
-        controller.signal.throwIfAborted();
-        const decision = parseDecision(raw);
-        append(`\n\n**第 ${step + 1} 步** ${decision.reason ?? ""}\n`);
-        if (decision.done) {
-          append(`\n${decision.conclusion}`);
-          setStatus("排查完成");
-          return;
-        }
-        if (!decision.commands.length)
-          throw new Error("AI 未返回下一步命令，排查结束");
-        for (const line of decision.commands) {
-          if (seen.has(line)) throw new Error("检测到重复采集，已停止排查");
-          seen.add(line);
-          if (!isAutomaticReadOnly(line))
-            throw new Error(`排查命令不符合安全规则，请人工检查：${line}`);
-          setStatus("等待确认排查命令");
-          if (!await confirmCommand(line, controller.signal)) {
-            controller.abort();
-            controller.signal.throwIfAborted();
-          }
-          controller.signal.throwIfAborted();
-          append(`\n\n\`\`\`sh\n${line}\n\`\`\`\n`);
-          const terminal = getTerminal();
-          if (!terminal?.executeAndCapture)
-            throw new Error("当前终端不支持自动排查执行");
-          if (terminal.context().terminalId !== context.terminalId)
-            throw new Error("排查终端已变更，请在当前连接重新开始排查");
-          const output = redactContext(
-            await terminal.executeAndCapture(line, controller.signal),
-          );
-          append(
-            `\n\n\`\`\`text\n${output.replaceAll("```", "ʼʼʼ")}\n\`\`\`\n`,
-          );
-          history.push({ command: line, output: output.slice(-2000) });
-          if (history.length >= 12)
-            throw new Error("已达到 12 条命令上限，排查结束");
-        }
+        },
+        started,
+      );
+      const outcome = trace.at(-1)?.type;
+      if (
+        canRemember &&
+        safeSummary !== null &&
+        (outcome === "finished" || (outcome === "partial" && safeSummary)) &&
+        !controller.signal.aborted &&
+        conversationId === chatId.current
+      ) {
+        memory.remember(
+          source,
+          goal,
+          content,
+          safeSummary,
+          createdAt,
+          references,
+          outcome === "partial",
+          selectedService,
+        );
+      } else if (
+        canRemember &&
+        selectedService &&
+        outcome === "partial" &&
+        !controller.signal.aborted &&
+        conversationId === chatId.current
+      ) {
+        memory.remember(
+          source,
+          "",
+          "上次查询未完成。",
+          "",
+          createdAt,
+          undefined,
+          true,
+          selectedService,
+        );
+      } else if (
+        hostAgent &&
+        conversationId === chatId.current &&
+        ["finished", "partial", "failed"].includes(trace.at(-1)?.type ?? "")
+      ) {
+        // A private turn must not leave an older answer looking like the last one.
+        memory.clear();
       }
+      updateReply({ content });
     } catch (error) {
       if (mounted.current && chatId.current === conversationId) {
-        setStatus(controller.signal.aborted ? "已停止" : "排查结束");
-        if (controller.signal.aborted) append("\n\n排查已停止。");
-        if (!controller.signal.aborted) setError(errorMessage(error));
+        updateReply({ content: "未完成排查。" });
+        setError(errorMessage(error));
       }
     } finally {
       if (diagnosis.current === controller) {
-        activeRequest.current = null;
+        controller.abort();
+        cancelReview.current?.();
         diagnosis.current = null;
         if (mounted.current) setBusy(false);
       }
     }
   }
-  async function insert(value: string) {
-    try {
-      const terminal = getTerminal();
-      if (!terminal) throw new Error("终端已关闭");
-      await terminal.insert(value);
-      toast.success("命令已填入终端，请检查后按回车执行");
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
-  }
-  async function runSuggested(value: string) {
+  async function runSuggested(value: string, session: string) {
     if (!visible || busy || approval || suggestion.current || !host) return;
     if (!isAutomaticReadOnly(value)) {
       toast.error("该命令不能代为执行，只能填入终端后自行确认");
@@ -658,22 +1055,21 @@ export function AiAssistant({
     const controller = new AbortController();
     suggestion.current = controller;
     try {
-      const approved = await confirmCommand(
-        value,
+      if (getTerminal()?.sessionId() !== session)
+        throw new Error("来源会话已变化，请重新生成命令");
+      const approved = await confirmCommands(
+        [{ name: "suggestion", label: "", command: value }],
         controller.signal,
-        "确认后会立即在当前 SSH 会话运行这条只读命令。拒绝则不执行，也不会写入终端。",
       );
-      if (!approved || !mounted.current) return;
-      if (!isAutomaticReadOnly(value)) {
-        toast.error("该命令不能代为执行，只能填入终端后自行确认");
-        return;
-      }
+      if (!approved.length || !mounted.current) return;
       const terminal = getTerminal();
-      if (!terminal) throw new Error("终端已关闭");
-      await terminal.executeAndCapture(value, controller.signal);
+      if (terminal?.sessionId() !== session)
+        throw new Error("来源会话已变化，请重新确认");
+      await terminal.executeSuggestion(value, controller.signal);
       if (mounted.current) toast.success("命令已在当前终端执行");
     } catch (error) {
-      if (mounted.current && !controller.signal.aborted) toast.error(errorMessage(error));
+      if (mounted.current && !controller.signal.aborted)
+        toast.error(errorMessage(error));
     } finally {
       if (suggestion.current === controller) suggestion.current = null;
     }
@@ -682,124 +1078,295 @@ export function AiAssistant({
     <aside
       ref={panelRef}
       className="ai-panel"
+      data-maximized={maximized}
       hidden={!visible}
       aria-label={`${assistantTitle} · ${host?.name ?? "Chat"}`}
+      onKeyDown={(event) => {
+        if (showHistory && event.key === "Escape") {
+          event.stopPropagation();
+          returnToChat();
+        }
+      }}
     >
       <header>
-        <div>
-          <AssistantIcon />
-          <strong>{assistantTitle}</strong>
-          <span>{host?.name ?? "Chat"}</span>
+        {(showHistory || fromHistory) && (
+          <Button
+            key={showHistory ? "back-to-chat" : "back-to-history"}
+            autoFocus={showHistory}
+            variant="link"
+            size="icon-xs"
+            className="hover:[&_svg]:text-primary"
+            aria-label={showHistory ? "返回对话" : "返回会话记录"}
+            title={showHistory ? "返回对话" : "返回会话记录"}
+            disabled={busy || !!approval || switchingModel}
+            onClick={() =>
+              showHistory ? returnToChat() : setShowHistory(true)
+            }
+          >
+            <ArrowLeft />
+          </Button>
+        )}
+        <strong className="shrink-0 text-xs font-semibold">
+          {showHistory ? "会话记录" : "Pixiu 智能助手"}
+        </strong>
+        <div className="ai-model-picker" hidden={showHistory}>
+          <Choice
+            label="选择模型"
+            value={gateway?.model ?? ""}
+            displayValue={gateway?.model}
+            onChange={(model) => void selectModel(model)}
+            options={[
+              ...new Set([
+                ...(gateway?.model ? [gateway.model] : []),
+                ...availableModels,
+              ]),
+            ].map((model) => ({
+              value: model,
+              label: model,
+              title: model,
+            }))}
+            placeholder={
+              !gateway
+                ? "请先选择网关"
+                : loadingModels
+                  ? "正在获取模型…"
+                  : availableModels.length
+                    ? "请选择模型"
+                    : "暂无可用模型"
+            }
+            disabled={
+              busy ||
+              switchingModel ||
+              (!gateway?.model && !availableModels.length)
+            }
+            contentClassName="ai-mode-options"
+            contentPosition="popper"
+          />
         </div>
         <div className="ai-panel__actions">
-          <Button variant="ghost" size="icon-xs" aria-label="新建 AI 会话"
-            title="新建会话" disabled={busy} onClick={newConversation}>
-            <Plus />
+          <Button
+            hidden={showHistory}
+            variant="ghost"
+            size="icon-xs"
+            aria-label="新建 AI 会话"
+            title="新建会话"
+            disabled={busy || !!approval}
+            onClick={newConversation}
+          >
+            <MessageSquarePlus />
           </Button>
-          <Button variant="ghost" size="icon-xs" aria-label="关闭 AI 面板" onClick={onClose}>
+          <Button
+            hidden={showHistory || fromHistory}
+            variant="ghost"
+            size="icon-xs"
+            aria-label="历史会话"
+            title="历史会话"
+            disabled={busy || !!approval || switchingModel}
+            onClick={() => setShowHistory(true)}
+          >
+            <History />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={maximized ? "还原" : "最大化"}
+            title={maximized ? "还原" : "最大化"}
+            onClick={() => setMaximized(!maximized)}
+          >
+            {maximized ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="关闭 AI 面板"
+            title="关闭"
+            onClick={() => {
+              setMaximized(false);
+              onClose();
+            }}
+          >
             <X />
           </Button>
         </div>
       </header>
-      {mode !== "chat" ? (
-        <details
-          className="ai-context-preview"
-          ref={previewDetails}
-          onToggle={(event) => {
-            if (event.currentTarget.open) refreshPreview();
-            else {
-              setPreview(null);
-              setPreviewError("");
-            }
+      {showHistory && (
+        <AiHistoryView
+          currentId={chatId.current}
+          restorePosition={fromHistory}
+          onSelect={(item) => {
+            if (item.id === chatId.current || onContinue(item))
+              returnToChat(true);
           }}
+        />
+      )}
+      {visible && review && (
+        <AiContextReview
+          initial={review.initial}
+          source={task && !task.terminalId ? "命令库" : source}
+          finish={review.finish}
+        />
+      )}
+      <div className="ai-conversation" hidden={showHistory}>
+        <MessageScrollerProvider
+          autoScroll={messages.length > 0}
+          defaultScrollPosition={messages.length ? "end" : "start"}
         >
-          <summary>
-            上下文预览 · {mode === "custom" && contextScope === "none"
-              ? "不带终端"
-              : "当前快照"}
-          </summary>
-          <p>
-            {mode === "custom" && contextScope === "none"
-              ? "发送时不附带终端内容。"
-              : "发送时会重新采集终端内容。"}
-          </p>
-          {previewError ? <p role="alert">{previewError}</p> : preview && !(mode === "custom" && contextScope === "none") ? (
-            <pre>
-              {preview.cwd ? `当前目录：${preview.cwd}\n\n` : ""}
-              {preview.currentCommand ? `当前命令：${preview.currentCommand}\n\n` : ""}
-              {preview.selectedText ? `选中文本：\n${preview.selectedText}\n\n` : ""}
-              {preview.recentOutput ? `最近输出：\n${preview.recentOutput}` : ""}
-              {!preview.selectedText && !preview.recentOutput && !preview.currentCommand && !preview.cwd
-                ? "暂无终端输出"
-                : ""}
-            </pre>
-          ) : null}
-        </details>
-      ) : null}
-      <div className="ai-conversation">
-        <MessageScrollerProvider autoScroll defaultScrollPosition="end">
           <MessageScroller>
-            <MessageScrollerViewport aria-label="AI 对话记录" hideScrollbarWhileScrolling={false}>
-              <MessageScrollerContent className="gap-5 p-4">
+            <MessageScrollerViewport
+              aria-label="AI 对话记录"
+              hideScrollbarWhileScrolling={false}
+            >
+              <MessageScrollerContent className="gap-3 p-3">
                 {!messages.length ? (
-                  <MessageScrollerItem messageId="welcome">
-                    <Empty className="ai-welcome px-2 py-9">
-                      <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                          <Sparkles />
-                        </EmptyMedia>
-                        <EmptyTitle>
-                          {mode === "chat"
-                            ? scope === "database"
-                              ? "数据库问答"
-                              : "独立问答"
-                            : "结合当前主机分析"}
-                        </EmptyTitle>
-                        <EmptyDescription>
-                          {mode === "chat"
-                            ? scope === "database"
-                              ? "讨论 SQL、表结构与查询优化，不会自动读取或执行数据库内容。"
-                              : "直接提问，无需连接 SSH，也不会读取终端内容。"
-                            : "结合终端内容提问，或使用自动排查采集主机证据。"}
-                        </EmptyDescription>
-                      </EmptyHeader>
-                    </Empty>
+                  <MessageScrollerItem messageId="welcome" className="pt-3">
+                    <h2 className="text-xl font-semibold">
+                      Hi，我是 Pixiu 智能助手 ~
+                    </h2>
+                    <p className="mt-3 text-xs leading-5 text-muted-foreground">
+                      {greeting.description}
+                    </p>
+                    {!prompt.trim() &&
+                      !task &&
+                      !attachment &&
+                      !files.length &&
+                      !reading &&
+                      mode !== "explain" && (
+                        <div className="mt-5 grid gap-2.5">
+                          {greeting.questions.map((question) => (
+                            <Button
+                              type="button"
+                              key={question}
+                              variant="outline"
+                              size="sm"
+                              className="h-auto min-h-10 w-full justify-start gap-2 rounded-full py-2 text-left text-xs font-normal whitespace-normal shadow-none hover:text-primary"
+                              disabled={
+                                busy ||
+                                switchingModel ||
+                                !gateway?.model ||
+                                !gateway.baseUrl
+                              }
+                              onClick={() => void send(question)}
+                            >
+                              <AssistantIcon className="size-3.5 text-primary" />
+                              <span className="min-w-0 flex-1">{question}</span>
+                              <ChevronRight className="size-3.5 text-muted-foreground" />
+                            </Button>
+                          ))}
+                        </div>
+                      )}
                   </MessageScrollerItem>
                 ) : null}
                 {messages.map((message) => (
                   <MessageScrollerItem key={message.id} messageId={message.id}>
-                    <Message align={message.role === "user" ? "end" : "start"} className={message.role === "user" ? "ai-user-message" : undefined}>
+                    <Message
+                      align={message.role === "user" ? "end" : "start"}
+                      className={
+                        message.role === "user" ? "ai-user-message" : undefined
+                      }
+                    >
                       <MessageContent>
-                        {message.role === "assistant" ? <MessageHeader>AI</MessageHeader> : null}
-                        <Bubble
-                          variant={
-                            message.role === "user" ? "secondary" : "ghost"
+                        {message.role === "assistant" && (
+                          <MessageHeader className="gap-1.5 px-0">
+                            <AssistantIcon className="size-4 text-primary" />
+                            Pixiu 智能助手
+                          </MessageHeader>
+                        )}
+                        <AiToolCalls
+                          message={message}
+                          approvedText={approvedResults[message.id]?.text}
+                          localDirectories={
+                            approvedResults[message.id]?.localDirectories
                           }
-                        >
-                          <BubbleContent>
-                            <div className="ai-markdown">
-                              {message.content ? (
-                                <Markdown
-                                  skipHtml
-                                  remarkPlugins={markdownPlugins}
-                                  components={markdownComponents}
-                                >
-                                  {message.content}
-                                </Markdown>
-                              ) : (
-                                <span className="ai-thinking">正在分析…</span>
-                              )}
-                            </div>
-                          </BubbleContent>
-                        </Bubble>
+                        />
+                        {(message.content || message.action !== "diagnose") && (
+                          <Bubble
+                            variant={
+                              message.role === "user" ? "default" : "ghost"
+                            }
+                          >
+                            <BubbleContent>
+                              <div className="ai-markdown">
+                                {message.content ? (
+                                  <AiMarkdown
+                                    message={message}
+                                    commands={
+                                      onSaveCommand &&
+                                      commandSources[message.id]
+                                        ? {
+                                            content: message.content,
+                                            disabled: busy || !!approval,
+                                            save: onSaveCommand,
+                                            fill: onFillCommand
+                                              ? (text) =>
+                                                  onFillCommand(
+                                                    text,
+                                                    commandSources[message.id],
+                                                  )
+                                              : undefined,
+                                            run:
+                                              host && !localShell
+                                                ? (text) =>
+                                                    void runSuggested(
+                                                      text,
+                                                      commandSources[
+                                                        message.id
+                                                      ],
+                                                    )
+                                                : undefined,
+                                          }
+                                        : undefined
+                                    }
+                                  />
+                                ) : (
+                                  <span className="ai-thinking">正在分析…</span>
+                                )}
+                              </div>
+                            </BubbleContent>
+                          </Bubble>
+                        )}
+                        <AiSampleTables result={approvedResults[message.id]} />
+                        {!!approvedResults[message.id]?.meters.length && (
+                          <div
+                            className="monitor-summary w-full"
+                            aria-label="本次采样"
+                          >
+                            {approvedResults[message.id].meters.map(
+                              ({ label, percent }) => (
+                                <Metric
+                                  key={label}
+                                  label={label}
+                                  value={`${percent}%`}
+                                  percent={percent}
+                                />
+                              ),
+                            )}
+                          </div>
+                        )}
+                        <AiServiceResults
+                          result={approvedResults[message.id]}
+                        />
                         {message.role === "user" ? (
                           <MessageFooter className="ai-user-actions">
                             {message.createdAt ? (
                               <time dateTime={message.createdAt}>
-                                {new Date(message.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}
+                                {new Date(message.createdAt).toLocaleTimeString(
+                                  "zh-CN",
+                                  {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    hour12: false,
+                                  },
+                                )}
                               </time>
-                            ) : <span className="ai-user-time-unknown">时间未记录</span>}
-                            <CopyButton label="复制问题" value={message.content} />
+                            ) : (
+                              <span className="ai-user-time-unknown">
+                                时间未记录
+                              </span>
+                            )}
+                            <CopyButton
+                              label="复制问题"
+                              value={message.content}
+                            />
                             <Button
                               type="button"
                               variant="ghost"
@@ -809,38 +1376,52 @@ export function AiAssistant({
                               disabled={busy}
                               onClick={() => {
                                 setPrompt(message.content);
-                                if (message.action) setMode(message.action);
+                                setPreferAgent(
+                                  !!agentAction &&
+                                    message.action === agentAction,
+                                );
+                                clearAttachments();
                                 setError("");
-                                requestAnimationFrame(() => promptInput.current?.focus());
+                                requestAnimationFrame(() =>
+                                  promptInput.current?.focus(),
+                                );
                               }}
                             >
                               <Pencil />
                             </Button>
                           </MessageFooter>
                         ) : null}
-                        {message.role === "assistant" && message.content ? (
-                          <MessageFooter className="ai-command-actions">
-                            <CopyButton label="复制 AI 回复" value={message.content} />
-                            {message.action === "custom" && host ? (
-                              <SuggestedCommands
-                                content={message.content}
-                                disabled={busy || !!approval}
-                                onInsert={(commandText) => void insert(commandText)}
-                                onRun={(commandText) => void runSuggested(commandText)}
-                              />
-                            ) : null}
-                          </MessageFooter>
-                        ) : null}
                       </MessageContent>
                     </Message>
                   </MessageScrollerItem>
                 ))}
+                {approval && (
+                  <MessageScrollerItem messageId="ai-approval">
+                    <AiCommandApproval
+                      approval={approval}
+                      source={source}
+                      visible={visible}
+                    />
+                  </MessageScrollerItem>
+                )}
+                {busy && mode === "diagnose" && !approval && (
+                  <MessageScrollerItem messageId="ai-progress">
+                    <AgentProgress key={status} status={status} />
+                  </MessageScrollerItem>
+                )}
                 {error ? (
                   <MessageScrollerItem messageId="ai-error">
                     <div className="ai-error" role="alert">
                       <CircleAlert aria-hidden="true" />
                       <span>{error}</span>
-                      <Button type="button" variant="ghost" size="icon-xs" aria-label="关闭提示" title="关闭提示" onClick={() => setError("")}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="关闭提示"
+                        title="关闭提示"
+                        onClick={() => setError("")}
+                      >
                         <X />
                       </Button>
                     </div>
@@ -854,184 +1435,380 @@ export function AiAssistant({
                 messages.findLast((message) => message.role === "user")?.id
               }
             />
-            <MessageScrollerButton aria-label="回到最新回复" />
+            {messages.length > 0 && (
+              <MessageScrollerButton aria-label="回到最新回复" />
+            )}
           </MessageScroller>
         </MessageScrollerProvider>
       </div>
       <form
+        hidden={showHistory}
         className="ai-composer"
         onSubmit={(event) => {
-          if (approval) {
-            event.preventDefault();
-            return;
-          }
-          void send(mode, event);
+          event.preventDefault();
+          if (!approval) void send();
         }}
       >
-        {approval ? (
-          <div
-            className="ai-approval"
-            role="region"
-            aria-label="确认执行命令"
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                approval.finish(false);
-                return;
-              }
-              if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey) return;
-              if ((event.target as HTMLElement).closest("button")) return;
-              event.preventDefault();
-              approval.finish(true);
-            }}
-          >
-            <div className="ai-approval-head">
-              <TerminalSquare aria-hidden="true" />
-              <strong>确认执行</strong>
-              <span>{host ? `当前 SSH 终端 · ${host.name}` : "当前 SSH 终端"}</span>
-            </div>
-            <p>{approval.detail}</p>
-            <div className="ai-approval-command">
-              <span className="ai-approval-prompt" aria-hidden="true">$</span>
-              <textarea
-                readOnly
-                rows={1}
-                aria-label="待确认命令"
-                value={approval.command}
-              />
-              <CopyButton value={approval.command} label="复制命令" />
-            </div>
-            <div className="ai-approval-actions">
-              <span>Esc 拒绝 · Enter 执行</span>
-              <div className="ai-approval-buttons">
-                <Button type="button" variant="outline" size="sm" onClick={() => approval.finish(false)}>
-                  拒绝
-                </Button>
-                <Button
-                  ref={approvalRun}
-                  type="button"
-                  size="sm"
-                  onClick={() => approval.finish(true)}
-                >
-                  确认执行
-                </Button>
-              </div>
-            </div>
-          </div>
-        ) : (
-        <>
-        {mode === "custom" ? (
-          <div className="ai-context-scope" role="radiogroup" aria-label="终端上下文">
-            {contextScopes.map((scope) => (
-              <button
-                key={scope.value}
-                type="button"
-                role="radio"
-                aria-checked={contextScope === scope.value}
-                disabled={busy}
-                onClick={() => chooseScope(scope.value)}
-              >
-                {scope.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
         <div className="ai-input-shell">
           <div
             className="ai-composer-resize"
             role="separator"
             aria-label="调整输入框高度"
             aria-orientation="horizontal"
-            aria-valuemin={150}
+            aria-valuemin={60}
             aria-valuenow={composerHeight}
             tabIndex={0}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
-              composerDrag.current = { y: event.clientY, height: composerHeight };
+              composerDrag.current = {
+                y: event.clientY,
+                height: composerHeight,
+              };
               event.currentTarget.setPointerCapture(event.pointerId);
               event.preventDefault();
             }}
             onPointerMove={(event) => {
               if (composerDrag.current) {
-                resizeComposer(composerDrag.current.height + composerDrag.current.y - event.clientY);
+                resizeComposer(
+                  composerDrag.current.height +
+                    composerDrag.current.y -
+                    event.clientY,
+                );
               }
             }}
-            onPointerUp={() => { composerDrag.current = null; }}
-            onPointerCancel={() => { composerDrag.current = null; }}
-            onLostPointerCapture={() => { composerDrag.current = null; }}
+            onPointerUp={() => {
+              composerDrag.current = null;
+            }}
+            onPointerCancel={() => {
+              composerDrag.current = null;
+            }}
+            onLostPointerCapture={() => {
+              composerDrag.current = null;
+            }}
             onKeyDown={(event) => {
               if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 event.preventDefault();
-                resizeComposer(composerHeight + (event.key === "ArrowUp" ? 16 : -16));
+                resizeComposer(
+                  composerHeight + (event.key === "ArrowUp" ? 16 : -16),
+                );
               }
             }}
           />
+          {task ? (
+            <div className="flex h-8 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+              <TerminalSquare className="size-3.5" />
+              <span className="truncate">
+                {task.intent} ·{" "}
+                {host ? (attachment ? "仅选区" : host.name) : "命令库"}
+              </span>
+              <Button
+                type="button"
+                variant="link"
+                size="icon-xs"
+                title="退出命令助手"
+                aria-label="退出命令助手"
+                onClick={() => {
+                  if (prompt === task.intent) setPrompt("");
+                  clearAttachments();
+                  promptInput.current?.focus();
+                }}
+              >
+                <X />
+              </Button>
+            </div>
+          ) : (
+            (host || databaseName) && (
+              <div className="flex h-8 items-center px-1.5 text-xs text-muted-foreground">
+                {host ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="xs"
+                        className="min-w-0 shrink text-muted-foreground hover:text-primary"
+                        aria-label="添加上下文"
+                        title={`${host.name} · 添加终端上下文`}
+                        disabled={busy}
+                      >
+                        <TerminalSquare className="size-3.5" />
+                        <span className="truncate">{host.name}</span>
+                        <ChevronDown />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      side="top"
+                      align="start"
+                      onCloseAutoFocus={(event) => {
+                        event.preventDefault();
+                        promptInput.current?.focus();
+                      }}
+                    >
+                      <DropdownMenuItem onSelect={() => attach("selection")}>
+                        <TextSelect className="mr-2 size-4" />
+                        仅选区
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => attach("recent")}>
+                        <TerminalSquare className="mr-2 size-4" />
+                        最近输出
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <span
+                    className="flex min-w-0 items-center gap-1 px-1.5"
+                    title={databaseName}
+                  >
+                    <Database className="size-3.5 shrink-0" />
+                    <span className="truncate">{databaseName}</span>
+                  </span>
+                )}
+                {attachment && (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <span className="mx-1.5 h-3 border-l" aria-hidden="true" />
+                    <span className="text-foreground/80">
+                      {attachment.scope === "selection" ? "仅选区" : "最近输出"}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="icon-xs"
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label="移除终端内容"
+                      title="移除终端内容"
+                      onClick={() => {
+                        setAttachment(null);
+                        setError("");
+                        promptInput.current?.focus();
+                      }}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+          {(!!files.length || (busy && mode !== "diagnose")) && (
+            <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto px-2 pt-2">
+              {files.map(({ file, content }, index) => (
+                <Badge
+                  key={index}
+                  variant="secondary"
+                  className="max-w-full min-w-0"
+                  title={file.name}
+                >
+                  {"image" in content ? (
+                    <Dialog>
+                      <DialogTrigger asChild>
+                        <button
+                          type="button"
+                          className="flex min-w-0 cursor-zoom-in items-center gap-1.5 hover:text-primary"
+                          aria-label={`预览图片 ${file.name}`}
+                          title={`预览图片 ${file.name}`}
+                        >
+                          <img
+                            src={content.image}
+                            alt=""
+                            className="size-5 shrink-0 rounded-sm object-cover"
+                          />
+                          <span className="truncate">{file.name}</span>
+                        </button>
+                      </DialogTrigger>
+                      <DialogContent
+                        aria-describedby={undefined}
+                        className="w-fit gap-3 p-4 sm:max-w-[92vw]"
+                      >
+                        <DialogTitle className="min-w-0 truncate pr-8 text-sm">
+                          {file.name}
+                        </DialogTitle>
+                        <img
+                          src={content.image}
+                          alt={file.name}
+                          className="mx-auto max-h-[78vh] max-w-full object-contain"
+                        />
+                      </DialogContent>
+                    </Dialog>
+                  ) : (
+                    <>
+                      <FileText />
+                      <span className="truncate">{file.name}</span>
+                    </>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`移除附件 ${file.name}`}
+                    onClick={() =>
+                      setFiles((current) =>
+                        current.filter((_, i) => i !== index),
+                      )
+                    }
+                  >
+                    <X />
+                  </Button>
+                </Badge>
+              ))}
+              {busy && mode !== "diagnose" && (
+                <span
+                  className="flex items-center gap-1 text-xs text-muted-foreground"
+                  role="status"
+                >
+                  <LoaderCircle className="size-3 animate-spin" />
+                  {status}
+                </span>
+              )}
+            </div>
+          )}
           <Textarea
             ref={promptInput}
             aria-label={`向${assistantTitle}提问`}
+            rows={3}
+            onPaste={(event) => {
+              if (mode === "explain" || !event.clipboardData.files.length)
+                return;
+              event.preventDefault();
+              void addFiles(Array.from(event.clipboardData.files));
+            }}
             style={{ height: composerHeight }}
-            placeholder={scope === "database"
-              ? "描述数据库问题或输入 SQL…"
-              : "描述问题或输入命令目标…"}
+            placeholder={
+              task?.intent === "按目标生成"
+                ? "描述要完成的目标…"
+                : mode === "explain"
+                  ? "输入一条 SELECT 语句…"
+                  : scope === "database"
+                    ? "描述数据库问题或输入 SQL…"
+                    : mode === "diagnose"
+                      ? "描述要排查的问题…"
+                      : "请输入要咨询的问题"
+            }
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             maxLength={4000}
             onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
                 event.preventDefault();
-                void send(mode);
+                if (!event.repeat && prompt.trim()) void send();
               }
             }}
           />
           <div className="ai-composer-toolbar">
-            <div className="ai-mode-picker">
-              <Choice
-                label="AI 操作"
-                value={mode}
-                onChange={(value) => {
-                  if (actions.some((action) => action.value === value)) {
-                    if (previewDetails.current) previewDetails.current.open = false;
-                    setMode(value as AiAction);
-                    setPreview(null);
-                    setPreviewError("");
-                  }
-                }}
-                options={actions.filter((action) => host || action.value === "chat")}
-                disabled={busy}
-                contentClassName="ai-mode-options"
-                contentPosition="popper"
-              />
-            </div>
-            <span
-              className="ai-composer-status"
-              aria-live="polite"
-              title={status || "发送时附带终端上下文"}
-            >
-              {busy ? <LoaderCircle className="animate-spin" /> : null}
-              <span>{status || "就绪"}</span>
-            </span>
-            <div className="ai-model-picker">
-              <Choice
-                label="选择模型"
-                value={gateway?.model ?? ""}
-                displayValue={gateway?.model}
-                onChange={(model) => void selectModel(model)}
-                options={[...new Set([...(gateway?.model ? [gateway.model] : []), ...availableModels])].map((model) => ({
-                  value: model,
-                  label: model,
-                }))}
-                placeholder={!gateway ? "请先选择网关" : loadingModels ? "正在获取模型…" : availableModels.length ? "请选择模型" : "暂无可用模型"}
-                disabled={busy || switchingModel || (!gateway?.model && !availableModels.length)}
-                contentClassName="ai-mode-options"
-                contentPosition="popper"
-              />
-            </div>
+            {mode !== "explain" && !askOnly && (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  hidden
+                  multiple
+                  accept={acceptedFiles}
+                  onChange={(event) => {
+                    const selected = Array.from(
+                      event.currentTarget.files ?? [],
+                    );
+                    event.currentTarget.value = "";
+                    void addFiles(selected);
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="link"
+                  size="icon-sm"
+                  aria-label="添加附件"
+                  className="text-foreground hover:text-primary"
+                  title="添加图片或文本文件"
+                  disabled={busy || reading || files.length >= 3}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  {reading ? (
+                    <LoaderCircle className="animate-spin" />
+                  ) : (
+                    <Paperclip />
+                  )}
+                </Button>
+              </>
+            )}
+            {agentAction && !askOnly ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    title="选择 AI 模式"
+                    className="group hover:text-primary"
+                    disabled={busy || reading}
+                  >
+                    <AssistantIcon className="size-3.5" />
+                    {agentSelected ? "Agent" : "Ask"}
+                    <ChevronDown className="group-data-[state=open]:rotate-180" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  side="top"
+                  align="start"
+                  aria-label="选择 AI 模式"
+                  onCloseAutoFocus={(event) => {
+                    event.preventDefault();
+                    promptInput.current?.focus();
+                  }}
+                >
+                  <Menu.RadioGroup
+                    value={agentSelected ? "Agent" : "Ask"}
+                    onValueChange={(next) => {
+                      if (next === "Agent" && mysqlAgent && files.length) {
+                        toast.error("执行计划仅支持 SQL，请先移除附件");
+                        return;
+                      }
+                      setPreferAgent(next === "Agent");
+                      setError("");
+                    }}
+                  >
+                    {["Ask", "Agent"].map((name) => (
+                      <Menu.RadioItem
+                        key={name}
+                        value={name}
+                        className="dropdown-menu-item gap-3"
+                      >
+                        <span className="flex-1 text-left">
+                          {name} ·{" "}
+                          {name === "Ask"
+                            ? "智能问答"
+                            : mysqlAgent
+                              ? "执行计划"
+                              : "自动排查"}
+                        </span>
+                        <span className="size-3.5">
+                          <Menu.ItemIndicator>
+                            <Check className="size-3.5 text-primary" />
+                          </Menu.ItemIndicator>
+                        </span>
+                      </Menu.RadioItem>
+                    ))}
+                  </Menu.RadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <span
+                className="flex shrink-0 items-center gap-1 px-1.5 text-xs text-muted-foreground"
+                title="智能问答"
+              >
+                <AssistantIcon className="size-3.5" />
+                Ask
+              </span>
+            )}
             <div className="ai-composer-buttons">
               {busy ? (
                 <Button
                   type="button"
+                  variant="ghost"
                   size="icon-sm"
-                  className="ai-submit-button"
+                  className="ai-submit-button size-7"
                   aria-label="停止生成"
                   title="停止生成"
                   onClick={() => void stop()}
@@ -1041,23 +1818,21 @@ export function AiAssistant({
               ) : (
                 <Button
                   type="submit"
+                  variant="ghost"
                   size="icon-sm"
-                  className="ai-submit-button"
+                  className="ai-submit-button size-7"
                   aria-label="发送"
-                  title="发送"
-                  disabled={switchingModel || !prompt.trim()}
+                  title={needsReview ? "发送前预览" : "发送"}
+                  disabled={
+                    switchingModel || reading || !!approval || !prompt.trim()
+                  }
                 >
-                  <ArrowUp />
+                  <ArrowUp className="size-4" strokeWidth={1.75} />
                 </Button>
               )}
             </div>
           </div>
         </div>
-        </>
-        )}
-        <p className="ai-composer-hint">
-          ⌘ / Ctrl + Enter 发送 · 常见凭据字段自动遮蔽
-        </p>
       </form>
     </aside>
   );

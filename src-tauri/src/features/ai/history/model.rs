@@ -2,6 +2,25 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationSummary {
+    pub(super) id: Uuid,
+    pub(super) target: Option<Value>,
+    pub(super) host_name: String,
+    pub(super) title: String,
+    pub(super) updated_at: i64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct HistoryPage {
+    pub(super) days: u32,
+    pub(super) items: Vec<ConversationSummary>,
+    pub(super) total: usize,
+    pub(super) page: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Conversation {

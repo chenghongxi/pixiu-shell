@@ -297,8 +297,33 @@ pub(super) fn select_database(conn: &mut Conn, database: &str) -> Result<()> {
         .map_err(|error| anyhow::anyhow!("切换数据库失败：{error}"))
 }
 
+fn explain_select(sql: &str) -> Result<String> {
+    let sql = sql.trim();
+    ensure!(
+        sql.len() <= 16000
+            && !sql.contains([';', '\0', '\\', '#', '@'])
+            && !["/*", "--", "*/"].iter().any(|s| sql.contains(s))
+            && sql
+                .split_whitespace()
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("select")),
+        "仅允许一条不含注释、变量或分号的 SELECT"
+    );
+    let statements = Parser::parse_sql(&MySqlDialect {}, sql)?;
+    let [sqlparser::ast::Statement::Query(query)] = statements.as_slice() else {
+        anyhow::bail!("仅支持 SELECT 执行计划");
+    };
+    ensure!(
+        matches!(query.body.as_ref(), sqlparser::ast::SetExpr::Select(select) if select.into.is_none())
+            && query.locks.is_empty(),
+        "不支持写入或加锁查询"
+    );
+    Ok(format!("EXPLAIN {sql}"))
+}
+
 fn inspect_sql(request: &InspectRequest) -> Result<String> {
     Ok(match request.kind {
+        InspectKind::Explain => explain_select(&request.sql)?,
         InspectKind::Databases => DATABASES_SQL.into(),
         InspectKind::Overview => "SELECT VERSION() AS version, @@hostname AS hostname, @@port AS port, CURRENT_USER() AS user, @@character_set_server AS charset, @@collation_server AS collation, @@max_connections AS max_connections, @@read_only AS read_only".into(),
         InspectKind::GlobalStatus => concat!(
@@ -336,8 +361,26 @@ fn inspect_sql(request: &InspectRequest) -> Result<String> {
     })
 }
 
+#[test]
+fn explain_only_accepts_single_select() {
+    assert_eq!(explain_select("SELECT 1").unwrap(), "EXPLAIN SELECT 1");
+    for sql in [
+        "EXPLAIN ANALYZE SELECT 1",
+        "SELECT 1; SELECT 2",
+        "DELETE FROM users",
+        "SELECT 1 INTO OUTFILE 'result'",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT /*!12345 1 */",
+    ] {
+        assert!(explain_select(sql).is_err(), "{sql}");
+    }
+}
+
 pub(super) fn inspect_on(conn: &mut Conn, request: &InspectRequest) -> Result<QueryResult> {
     let sql = inspect_sql(request)?;
+    if matches!(request.kind, InspectKind::Explain) {
+        conn.query_drop("START TRANSACTION READ ONLY")?;
+    }
     // Data pages reserve one extra row to detect the next page without truncating.
     let max_rows = if matches!(request.kind, InspectKind::Data) {
         request.page_size.clamp(1, 1000) as usize + 1

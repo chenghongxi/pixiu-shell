@@ -1,5 +1,6 @@
 import { command, type Target } from "@/lib/api";
 import type { AiAction } from "@/lib/terminal-ai";
+import type { TraceEvent } from "./ai-agent";
 
 export interface AiHistoryMessage {
   id: string;
@@ -7,20 +8,44 @@ export interface AiHistoryMessage {
   content: string;
   action?: AiAction;
   createdAt?: string;
+  collectedCommands?: string[];
+  trace?: TraceEvent[];
 }
 
-export interface AiConversation {
+export interface AiConversationSummary {
   id: string;
-  target: (Target & { historyScope?: string; hostAddress?: string }) | null;
+  target:
+    | ((Target | { mode: "mysql"; id: string }) & {
+        historyScope?: string;
+        hostAddress?: string;
+      })
+    | null;
   hostName: string;
   title: string;
-  messages: AiHistoryMessage[];
   updatedAt: number;
+}
+
+export interface AiConversation extends AiConversationSummary {
+  messages: AiHistoryMessage[];
+}
+
+interface HistoryPage {
+  days: number;
+  items: AiConversationSummary[];
+  total: number;
+  page: number;
 }
 
 let queue: Promise<unknown> = Promise.resolve();
 const known = new Set<string>();
-const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; item: AiConversation; onError: (error: unknown) => void }>();
+const pending = new Map<
+  string,
+  {
+    timer: ReturnType<typeof setTimeout>;
+    item: AiConversation;
+    onError: (error: unknown) => void;
+  }
+>();
 
 function enqueue<T>(task: () => Promise<T>): Promise<T> {
   const next = queue.catch(() => {}).then(task);
@@ -28,11 +53,20 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function listAiHistory(): Promise<[number, AiConversation[]]> {
+export async function listAiHistory(page?: number): Promise<HistoryPage> {
   await Promise.all(flushPending());
-  const result = await enqueue(() => command<[number, AiConversation[]]>("ai_history_list"));
-  result[1].forEach((item) => known.add(item.id));
-  return result;
+  return enqueue(() => command<HistoryPage>("ai_history_list", { page }));
+}
+
+export async function readAiHistory(
+  item: AiConversationSummary,
+): Promise<AiConversation> {
+  await flushItem(item.id);
+  const messages = await enqueue(() =>
+    command<AiHistoryMessage[]>("ai_history_messages", { id: item.id }),
+  );
+  known.add(item.id);
+  return { ...item, messages };
 }
 
 function flushItem(id: string) {
@@ -45,7 +79,9 @@ function flushItem(id: string) {
       await command("ai_history_create", { item: entry.item });
       known.add(id);
     } else {
-      const updated = await command<boolean>("ai_history_update", { item: entry.item });
+      const updated = await command<boolean>("ai_history_update", {
+        item: entry.item,
+      });
       if (!updated) throw new Error("会话已删除或过期，请新建会话");
     }
   });
@@ -60,12 +96,19 @@ function flushPending() {
   });
 }
 
-export function scheduleAiHistory(item: AiConversation, onError: (error: unknown) => void) {
+export function scheduleAiHistory(
+  item: AiConversation,
+  onError: (error: unknown) => void,
+) {
   const previous = pending.get(item.id);
   pending.set(item.id, {
     item,
     onError,
-    timer: previous?.timer ?? setTimeout(() => { void flushItem(item.id)?.catch(() => {}); }, 600),
+    timer:
+      previous?.timer ??
+      setTimeout(() => {
+        void flushItem(item.id)?.catch(() => {});
+      }, 600),
   });
 }
 
