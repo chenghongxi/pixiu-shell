@@ -13145,11 +13145,24 @@ body .host-search-dialog > .host-search-results {
   color: var(--muted-foreground);
   font-style: italic;
 }
+.terminal-command-menu {
+  min-width: 152px;
+  padding: 4px;
+  border-radius: var(--radius);
+}
+.terminal-command-menu .dropdown-menu-item {
+  height: 28px;
+}
+.terminal-command-menu .dropdown-menu-item[data-state="open"] {
+  background: var(--hover-solid);
+}
+.terminal-command-menu,
 .mysql-grid-context {
   z-index: 60;
   max-height: min(600px, var(--radix-context-menu-content-available-height));
   overflow: auto;
 }
+.terminal-command-menu .dropdown-menu-item,
 .mysql-column-menu .dropdown-menu-item,
 .mysql-grid-filter-menu .dropdown-menu-item,
 .mysql-table-menu .dropdown-menu-item,
@@ -13158,6 +13171,7 @@ body .host-search-dialog > .host-search-results {
   gap: 8px;
   padding-inline: 8px;
 }
+.terminal-command-menu .dropdown-menu-item > svg,
 .mysql-column-menu .dropdown-menu-item > svg,
 .mysql-grid-filter-menu .dropdown-menu-item > svg,
 .mysql-table-menu .dropdown-menu-item > svg,

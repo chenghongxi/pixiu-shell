@@ -80,7 +80,7 @@ import {
   resolveTerminalThemeId,
   type AppTheme,
 } from "@/lib/themes";
-import { shortcutMatches } from "@/lib/shortcuts";
+import { shortcutMatches, terminalFindKey } from "@/lib/shortcuts";
 import { TerminalHighlighter } from "@/lib/terminal-highlight";
 
 const terminalSearchDecorations = {
@@ -1507,7 +1507,7 @@ export function TerminalPane({
       onKeyDownCapture={(event) => {
         if (
           !event.nativeEvent.isComposing &&
-          shortcutMatches(event.nativeEvent, "Mod+F")
+          shortcutMatches(event.nativeEvent, terminalFindKey)
         ) {
           event.preventDefault();
           event.stopPropagation();
@@ -1712,6 +1712,7 @@ export function TerminalPane({
           terminal={terminal}
           session={id}
           active={active}
+          shortcuts={preferences.shortcuts}
           onCommands={onCommands}
           onPaste={(text) => {
             const instance = terminal.current;

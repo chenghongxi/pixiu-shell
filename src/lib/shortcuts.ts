@@ -8,6 +8,10 @@ function primaryModifier(platform: string): "Meta" | "Ctrl" {
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? "Meta" : "Ctrl";
 }
 
+const clipboardModifier =
+  primaryModifier(currentPlatform()) === "Meta" ? "Meta" : "Ctrl+Shift";
+export const terminalFindKey = "Mod+F";
+
 function resolveModifiers(parts: string[], platform: string): Set<string> {
   return new Set(
     parts.map((part) => (part === "Mod" ? primaryModifier(platform) : part)),
@@ -65,12 +69,17 @@ export const shortcutActions = [
   { id: "previousTab", label: "上一个标签", default: "Ctrl+Shift+Tab" },
   { id: "settings", label: "打开配置", default: "Mod+," },
   { id: "lock", label: "锁屏", default: "Mod+Shift+L" },
+  { id: "terminalCopy", label: "终端复制", default: `${clipboardModifier}+C` },
+  { id: "terminalPaste", label: "终端粘贴", default: `${clipboardModifier}+V` },
   { id: "zoomIn", label: "当前终端放大", default: "Mod+=" },
   { id: "zoomOut", label: "当前终端缩小", default: "Mod+-" },
   { id: "zoomReset", label: "当前终端恢复默认字号", default: "Mod+0" },
   { id: "fullscreen", label: "切换全屏", default: "Mod+Enter" },
 ] as const;
 export type ShortcutAction = (typeof shortcutActions)[number]["id"];
+export function isTerminalShortcut(id: string) {
+  return id === "terminalCopy" || id === "terminalPaste";
+}
 export function effectiveShortcuts(overrides: Record<string, string> = {}) {
   return Object.fromEntries(
     shortcutActions.map((action) => [
@@ -132,25 +141,34 @@ export function shortcutConflict(
   extras: { label: string; binding: string }[] = [],
 ): string | undefined {
   const seen = new Map<string, string>();
-  const entries = [
+  const entries: { id?: ShortcutAction; label: string; binding: string }[] = [
     ...shortcutActions.map((action) => ({
+      id: action.id,
       label: action.label,
       binding: values[action.id],
     })),
     ...extras,
   ];
+  function normalize(binding: string) {
+    const parts = binding.split("+");
+    const key = parts.pop()!.toLowerCase();
+    return [...resolveModifiers(parts, platform)].sort().join("+") + "+" + key;
+  }
   for (const action of entries) {
     const binding = action.binding;
     if (!binding) continue;
-    const parts = binding.split("+");
-    const key = parts.pop()!.toLowerCase();
-    const normalized =
-      [...resolveModifiers(parts, platform)].sort().join("+") + "+" + key;
+    const normalized = normalize(binding);
+    if (
+      action.id &&
+      isTerminalShortcut(action.id) &&
+      normalized === normalize(terminalFindKey)
+    )
+      return `终端查找 与 ${action.label} 使用了相同的快捷键`;
     const previous = seen.get(normalized);
     if (previous) return `${previous} 与 ${action.label} 使用了相同的快捷键`;
     seen.set(normalized, action.label);
   }
-    return undefined;
+  return undefined;
 }
 export function decodeShortcutText(value: string) {
   let text = "";
