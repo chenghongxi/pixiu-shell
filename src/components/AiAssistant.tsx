@@ -108,7 +108,9 @@ import {
 } from "@/lib/terminal-ai";
 
 type ChatMessage = AiHistoryMessage;
-type Attachment = TerminalContext & { scope: "selection" | "recent" };
+type Attachment = { scope: "selection" | "recent" } & (
+  TerminalContext | { error: string }
+);
 const welcome = {
   host: {
     description: "这台主机运行得怎么样？",
@@ -236,6 +238,7 @@ export function AiAssistant({
       : null;
   const [task, setTask] = useState<CommandTask>();
   const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const invalidAttachment = attachment && "error" in attachment;
   const askOnly = !!task || attachment?.scope === "selection";
   const agentSelected = !askOnly && preferAgent && !!agentAction;
   const mode: AiAction = agentSelected ? agentAction : host ? "custom" : "chat";
@@ -454,22 +457,22 @@ export function AiAssistant({
     }
   }
   function attach(scope: Attachment["scope"]) {
-    setAttachment(null);
-    if (scope === "selection") {
-      setPreferAgent(false);
-      clearAttachments();
-    }
     try {
+      if (scope === "selection" && files.length)
+        throw new Error("仅选区不能同时发送附件，请先移除附件后重新选择");
       const context = getTerminal()?.context(scope);
       if (!context) throw new Error("请先连接终端");
-      setAttachment({ ...context, scope });
       if (scope === "selection" && !context.selectedText.trim())
         throw new Error("请先在终端选中要添加的内容");
       if (scope === "recent" && !context.recentOutput.trim())
         throw new Error("当前终端暂无输出");
+      if (scope === "selection") setPreferAgent(false);
+      setAttachment({ ...context, scope });
       setError("");
     } catch (error) {
-      setError(errorMessage(error));
+      const message = errorMessage(error);
+      setAttachment({ scope, error: message });
+      setError(message);
     }
   }
   function newConversation() {
@@ -738,6 +741,7 @@ export function AiAssistant({
     }
     let snapshot: AiSnapshot;
     try {
+      if (invalidAttachment) throw new Error(attachment.error);
       const range = attachment?.scope ?? "none";
       const terminalId = host ? getTerminal()?.sessionId() : chatId.current;
       if (!terminalId) throw new Error("请先建立 SSH 连接");
@@ -747,8 +751,6 @@ export function AiAssistant({
       ) {
         throw new Error("来源会话已变化，请重新添加终端内容");
       }
-      if (range === "selection" && !attachment?.selectedText.trim())
-        throw new Error("请重新选择终端内容，或切换上下文范围");
       const attachments =
         task && !task.terminalId && task.text
           ? [{ text: task.text }]
@@ -1529,7 +1531,7 @@ export function AiAssistant({
                         className="min-w-0 shrink text-muted-foreground hover:text-primary"
                         aria-label="添加上下文"
                         title={`${host.name} · 添加终端上下文`}
-                        disabled={busy}
+                        disabled={busy || reading}
                       >
                         <TerminalSquare className="size-3.5" />
                         <span className="truncate">{host.name}</span>
@@ -1566,8 +1568,18 @@ export function AiAssistant({
                 {attachment && (
                   <div className="flex shrink-0 items-center gap-0.5">
                     <span className="mx-1.5 h-3 border-l" aria-hidden="true" />
-                    <span className="text-foreground/80">
-                      {attachment.scope === "selection" ? "仅选区" : "最近输出"}
+                    <span
+                      className={
+                        invalidAttachment
+                          ? "text-destructive"
+                          : "text-foreground/80"
+                      }
+                    >
+                      {invalidAttachment
+                        ? "请重新选择"
+                        : attachment.scope === "selection"
+                          ? "仅选区"
+                          : "最近输出"}
                     </span>
                     <Button
                       type="button"
@@ -1822,9 +1834,19 @@ export function AiAssistant({
                   size="icon-sm"
                   className="ai-submit-button size-7"
                   aria-label="发送"
-                  title={needsReview ? "发送前预览" : "发送"}
+                  title={
+                    invalidAttachment
+                      ? attachment.error
+                      : needsReview
+                        ? "发送前预览"
+                        : "发送"
+                  }
                   disabled={
-                    switchingModel || reading || !!approval || !prompt.trim()
+                    switchingModel ||
+                    reading ||
+                    !!approval ||
+                    !!invalidAttachment ||
+                    !prompt.trim()
                   }
                 >
                   <ArrowUp className="size-4" strokeWidth={1.75} />
