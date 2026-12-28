@@ -29,7 +29,7 @@ export function UpdateButton({
     : busy
       ? "正在检查更新"
       : version
-        ? `发现新版本 ${version}，查看更新`
+        ? `发现新版本 ${version}，点击查看`
         : "检查更新";
   const label = current ? `${action}（当前版本：${current}）` : action;
 
@@ -37,7 +37,6 @@ export function UpdateButton({
     <Button
       size="icon-sm"
       variant="ghost"
-      className="relative"
       title={label}
       aria-label={label}
       onClick={() => {
@@ -48,15 +47,7 @@ export function UpdateButton({
       {busy || installing ? (
         <LoaderCircle className="about-spinning" />
       ) : (
-        <>
-          <ArrowUpCircle />
-          {version && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"
-            />
-          )}
-        </>
+        <ArrowUpCircle className={version ? "stroke-primary" : undefined} />
       )}
     </Button>
   );

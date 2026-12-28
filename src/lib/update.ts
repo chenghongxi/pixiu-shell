@@ -47,7 +47,7 @@ const startupKey = "pixiu-shell:check-updates-on-startup";
 
 export function checkOnStartup() {
   try {
-    return localStorage.getItem(startupKey) === "true";
+    return (localStorage.getItem(startupKey) ?? "true") === "true";
   } catch {
     return false;
   }
