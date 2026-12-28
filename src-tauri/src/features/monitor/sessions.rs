@@ -67,12 +67,14 @@ impl<T> MonitorSessions<T> {
 }
 
 impl<T> Probe<T> {
-    pub(super) fn finish(self, session: T) {
+    pub(super) fn finish(self, session: T) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.pending.get(&self.key) == Some(&self.token) {
             state.pending.remove(&self.key);
             state.sessions.insert(self.key, session);
+            return true;
         }
+        false
     }
 }
 

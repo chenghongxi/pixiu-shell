@@ -33,11 +33,13 @@ interface Sample {
 
 export function HostMonitor({
   host,
+  terminalId,
   visible,
   onClose,
   embedded = false,
 }: {
   host: Host;
+  terminalId?: string;
   visible: boolean;
   onClose?: () => void;
   embedded?: boolean;
@@ -54,7 +56,7 @@ export function HostMonitor({
     async function tick() {
       inFlight = true;
       try {
-        const metrics = await hostMetrics(host.id, monitorId);
+        const metrics = await hostMetrics(host.id, monitorId, terminalId);
         if (cancelled) return;
         setSamples((current) =>
           [...current, { at: Date.now(), metrics }].slice(-maxPoints),
@@ -77,7 +79,7 @@ export function HostMonitor({
       window.clearTimeout(timer);
       if (!inFlight) void stopHostMetrics(host.id, monitorId).catch(() => undefined);
     };
-  }, [visible, pageVisible, host.id]);
+  }, [visible, pageVisible, host.id, terminalId]);
 
   const latest = samples.at(-1)?.metrics;
   const labels = samples.map((sample) => clock(sample.at));

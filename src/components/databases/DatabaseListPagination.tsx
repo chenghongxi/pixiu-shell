@@ -26,7 +26,7 @@ export function DatabaseListPagination({
   pageSize: number;
   label: string;
   onPage: (page: number) => void;
-  onPageSize: (size: number) => void;
+  onPageSize?: (size: number) => void;
   showTotal?: boolean;
   disabled?: boolean;
   pageSizes?: number[];
@@ -117,28 +117,33 @@ export function DatabaseListPagination({
       >
         <ChevronRight />
       </Button>
-      <Select
-        value={String(pageSize)}
-        disabled={disabled}
-        onValueChange={(size) => onPageSize(Number(size))}
-      >
-        <SelectTrigger className="host-pagination__size" aria-label="每页条数">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent
-          className="host-pagination__size-content"
-          position="popper"
-          side="bottom"
-          align="start"
-          sideOffset={6}
+      {onPageSize && (
+        <Select
+          value={String(pageSize)}
+          disabled={disabled}
+          onValueChange={(size) => onPageSize(Number(size))}
         >
-          {pageSizes.map((size) => (
-            <SelectItem key={size} value={String(size)}>
-              {size}条/页
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            className="host-pagination__size"
+            aria-label="每页条数"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent
+            className="host-pagination__size-content"
+            position="popper"
+            side="bottom"
+            align="start"
+            sideOffset={6}
+          >
+            {pageSizes.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                {size}条/页
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
       <label className="host-pagination__jump">
         前往
         <SearchInput

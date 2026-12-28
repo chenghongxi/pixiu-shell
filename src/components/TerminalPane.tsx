@@ -13,7 +13,6 @@ import { inspectInput, normalizeInput, type InputTarget } from "@/lib/terminal-i
 import { recordVisit } from "@/lib/recent-connections";
 import {
   isAutomaticReadOnly,
-  cleanDiagnosticOutput,
   hasDiagnosticPrompt,
 } from "@/lib/diagnosis";
 import {
@@ -73,6 +72,7 @@ import "@xterm/xterm/css/xterm.css";
 import {
   redactContext,
   hasControlCharacters,
+  type CommandTask,
   type TerminalHandle,
 } from "@/lib/terminal-ai";
 import {
@@ -213,6 +213,7 @@ export function TerminalPane({
   hostName,
   reviewTarget,
   onCommands,
+  onAiCommand,
   onTitleUpdate,
 }: {
   target: Target;
@@ -226,6 +227,7 @@ export function TerminalPane({
   hostName?: string;
   reviewTarget: InputTarget;
   onCommands: (item?: LibraryCommand) => void;
+  onAiCommand: (task: CommandTask) => void;
   onTitleUpdate?: (title: string | null) => void;
 }) {
   const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
@@ -332,7 +334,6 @@ export function TerminalPane({
   // A filled template may contain private values. Do not snapshot it on Enter.
   const libraryPending = useRef(false);
   const inputNeedsSnapshot = useRef(false);
-  const lastCommand = useRef("");
   const [status, setStatus] = useState<
     "connecting" | "connected" | "closed" | "error"
   >("connecting");
@@ -387,11 +388,8 @@ export function TerminalPane({
     });
     return () => subscription.dispose();
   }, [review?.kind]);
-  const readyWaiters = useRef<Array<() => void>>([]);
   useEffect(() => {
     statusRef.current = status;
-    if (status === "connected")
-      readyWaiters.current.splice(0).forEach((resolve) => resolve());
   }, [status]);
   useEffect(() => {
     if (!notice) return;
@@ -612,7 +610,6 @@ export function TerminalPane({
         inputNeedsSnapshot.current = false;
 
         if (run) {
-          lastCommand.current = value;
           commandTitleActive.current = true;
           commandTitleRevision.current = shellTitleRevision.current;
           titleUpdateRef.current?.(cleanTerminalTitle(value));
@@ -733,9 +730,19 @@ export function TerminalPane({
     focus() {
       terminal.current?.focus();
     },
-    context() {
+    context(scope) {
       const instance = terminal.current;
-      if (!instance || !id.current) throw new Error("请先建立 SSH 连接");
+      if (!instance || !id.current || statusRef.current !== "connected")
+        throw new Error("请先建立 SSH 连接");
+      if (scope !== "recent") {
+        return {
+          terminalId: id.current,
+          recentOutput: "",
+          selectedText: scope === "selection" ? redactContext(instance.getSelection()) : "",
+          currentCommand: "",
+          cwd: "",
+        };
+      }
       const buffer = instance.buffer.active;
       const lines: string[] = [];
       for (
@@ -752,11 +759,9 @@ export function TerminalPane({
       return {
         terminalId: id.current,
         recentOutput: redactContext(lines.join("\n")).trim().slice(-12000),
-        selectedText: redactContext(instance.getSelection()).slice(0, 8000),
-        currentCommand: redactContext(
-          prompt?.[2] || inputBuffer.current || lastCommand.current,
-        ).slice(0, 4000),
-        cwd: prompt?.[1] ?? "",
+        selectedText: "",
+        currentCommand: redactContext(prompt?.[2] ?? inputBuffer.current).slice(0, 4000),
+        cwd: redactContext(prompt?.[1] ?? ""),
       };
     },
     async execute(commandText) {
@@ -788,33 +793,12 @@ export function TerminalPane({
       });
       inputBuffer.current = "";
       inputNeedsSnapshot.current = false;
-      lastCommand.current = commandText;
       recordCommand(commandText);
       terminal.current?.focus();
     },
-    async executeAndCapture(commandText, signal) {
+    async executeSuggestion(commandText, signal) {
       if (target.mode === "shell")
         throw new Error("自动排查需要已连接的 SSH 终端");
-      if (!id.current || statusRef.current !== "connected") {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error("SSH 终端仍在连接，请稍后重试")),
-            5000,
-          );
-          readyWaiters.current.push(() => {
-            clearTimeout(timer);
-            resolve();
-          });
-          signal?.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              reject(signal.reason);
-            },
-            { once: true },
-          );
-        });
-      }
       const sessionId = id.current;
       if (!sessionId || statusRef.current !== "connected")
         throw new Error("自动排查需要已连接的 SSH 终端");
@@ -828,7 +812,7 @@ export function TerminalPane({
         throw new Error(
           "无法确认终端处于空闲的 Shell 提示符，请等待命令结束后重试",
         );
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       const capture = {
         text: "",
         decoder: new TextDecoder(),
@@ -851,25 +835,20 @@ export function TerminalPane({
           },
         });
         sent = true;
-        lastCommand.current = commandText;
         while (Date.now() - started < 30_000) {
-          signal?.throwIfAborted();
+          signal.throwIfAborted();
           if (id.current !== sessionId || statusRef.current !== "connected")
             throw new Error("排查终端已断开或重连");
           if (capture.failure) throw new Error(capture.failure);
-          // Match Web's bounded output-stability capture, using only new stream data.
           if (
             capture.text &&
-            hasDiagnosticPrompt(capture.text) &&
             Date.now() - started >= 1200 &&
             Date.now() - capture.updatedAt >= 900 &&
+            hasDiagnosticPrompt(capture.text) &&
             terminal.current &&
             visibleShellPrompt(terminal.current)
           )
-            return cleanDiagnosticOutput(
-              capture.text + capture.decoder.decode(),
-              commandText,
-            );
+            return;
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
         throw new Error("排查命令输出等待超时，已停止继续采集");
@@ -889,30 +868,6 @@ export function TerminalPane({
         if (commandCapture.current === capture) commandCapture.current = null;
       }
     },
-    async insert(commandText) {
-      if (!id.current || status !== "connected")
-        throw new Error("终端未连接，无法填入命令");
-      if (
-        !commandText ||
-        commandText.length > 4000 ||
-        hasControlCharacters(commandText)
-      )
-        throw new Error("仅支持填入不含控制符的单行命令");
-      if (terminal.current?.buffer.active.type !== "normal")
-        throw new Error("请退出交互式程序后再填入命令");
-      const visibleCommand = terminal.current
-        ? visibleShellCommand(terminal.current)
-        : "";
-      if (libraryPending.current || inputBuffer.current.trim() || visibleCommand.trim())
-        throw new Error("请先清空终端中正在输入的命令");
-      await command("terminal_input", {
-        id: id.current,
-        input: { type: "input", data: commandText },
-      });
-      inputBuffer.current = commandText;
-      inputNeedsSnapshot.current = false;
-      terminal.current?.focus();
-    },
     async send(text) {
       const instance = terminal.current;
       if (!id.current || status !== "connected" || !instance)
@@ -930,7 +885,6 @@ export function TerminalPane({
     let disposed = false;
     let closed = false;
     inputBuffer.current = "";
-    lastCommand.current = "";
     const instance = new Terminal({
       cursorBlink: true,
       fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
@@ -1196,15 +1150,8 @@ export function TerminalPane({
                 )
                 ?.translateToString(true) ?? "";
             const snapshot = visible || inputBuffer.current.trim();
-            if (snapshot) {
-              lastCommand.current = snapshot;
-              if (
-                instance.buffer.active.type === "normal" &&
-                !isSensitiveTerminalPrompt(currentLine)
-              ) {
-                recordCommand(snapshot);
-              }
-            }
+            if (snapshot && instance.buffer.active.type === "normal" && !isSensitiveTerminalPrompt(currentLine))
+              recordCommand(snapshot);
             inputBuffer.current = "";
             inputNeedsSnapshot.current = false;
             sendText(pending, snapshot);
@@ -1252,7 +1199,7 @@ export function TerminalPane({
             capture.decoder.decode(new Uint8Array(event.data), {
               stream: true,
             })
-          ).slice(-64000);
+          ).slice(-4096);
           capture.updatedAt = Date.now();
         }
         instance.write(new Uint8Array(event.data));
@@ -1714,6 +1661,7 @@ export function TerminalPane({
           active={active}
           shortcuts={preferences.shortcuts}
           onCommands={onCommands}
+          onAiCommand={onAiCommand}
           onPaste={(text) => {
             const instance = terminal.current;
             if (!activeRef.current || review || !instance) return;

@@ -96,6 +96,19 @@ pub(crate) struct Probe {
     pub metrics: HostMetrics,
 }
 
+impl HostMetrics {
+    // Never include command lines, identities or aggregate disk space here.
+    pub(super) fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "cpuPercent":self.cpu_percent, "cores":self.cores,
+            "load1":self.load1,"load5":self.load5,"load15":self.load15,
+            "memTotalKiB":self.mem_total_kb,"memAvailableKiB":self.mem_available_kb,
+            "netRxBytesPerSec":self.net_rx_bytes_per_sec,"netTxBytesPerSec":self.net_tx_bytes_per_sec,
+            "diskReadBytesPerSec":self.disk_read_bytes_per_sec,"diskWriteBytesPerSec":self.disk_write_bytes_per_sec,
+        })
+    }
+}
+
 /// Samples one host, reusing the cached session when it still answers.
 pub(crate) fn probe(
     cached: Option<Connection>,

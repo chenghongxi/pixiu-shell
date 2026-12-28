@@ -1,5 +1,7 @@
 import { ShortcutSettings } from "./ShortcutSettings";
 import { CommandLibrary } from "./CommandLibrary";
+import type { CommandTask } from "@/lib/terminal-ai";
+import { McpSettings } from "./McpSettings";
 import { TerminalHighlightSettings } from "./TerminalHighlightSettings";
 import { LockSettings } from "./ScreenLock";
 import { effectiveShortcuts, shortcutConflict } from "@/lib/shortcuts";
@@ -15,9 +17,13 @@ import {
 import { lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type FormEvent } from "react";
 import {
   Check,
+  ChevronRight,
   Bot,
+  History,
   Keyboard,
   Library,
+  Network,
+  Plug,
   ShieldCheck,
   Monitor,
   Palette,
@@ -64,6 +70,7 @@ import {
   command,
   errorMessage,
   type AiGateway,
+  type LocalHost,
   type Preferences,
 } from "@/lib/api";
 
@@ -72,6 +79,7 @@ const AiHistoryManager = lazy(() =>
 );
 
 export function SettingsPage({
+  hosts,
   preferences,
   lockStatus,
   onLockStatus,
@@ -80,8 +88,12 @@ export function SettingsPage({
   tab,
   onTab,
   onContinueAi,
+  onAiCommand,
+  libraryDraft,
+  onDraftHandled,
   visible,
 }: {
+  hosts: LocalHost[];
   preferences: Preferences;
   lockStatus: LockStatus;
   onLockStatus: (status: LockStatus) => void;
@@ -90,6 +102,9 @@ export function SettingsPage({
   tab: string;
   onTab: (value: string) => void;
   onContinueAi: (item: AiConversation) => void;
+  onAiCommand: (task: CommandTask) => void;
+  libraryDraft: string;
+  onDraftHandled: () => void;
   visible: boolean;
 }) {
   const [draft, setDraft] = useState(preferences);
@@ -124,6 +139,17 @@ export function SettingsPage({
   const schemeColors = resolveTerminalTheme(draft.terminalTheme, appTheme);
   function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+  async function saveAiSetting(patch: Partial<Preferences>) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onSave({ ...preferences, ...patch });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setSaving(false);
+    }
   }
   async function save(event?: FormEvent) {
     event?.preventDefault();
@@ -160,7 +186,10 @@ export function SettingsPage({
     });
   }
   return (
-    <div className="settings-page" data-settings-tab={tab === "hosts" ? "appearance" : tab}>
+    <div
+      className="settings-page"
+      data-settings-tab={tab === "hosts" ? "appearance" : tab}
+    >
       <Tabs
         value={tab === "hosts" ? "appearance" : tab}
         onValueChange={onTab}
@@ -199,7 +228,13 @@ export function SettingsPage({
         </TabsList>
         <div className="settings-main">
           <TabsContent value="commands">
-            {visible && !lockStatus.locked && <CommandLibrary />}
+            {visible && !lockStatus.locked && (
+              <CommandLibrary
+                onAiCommand={onAiCommand}
+                draft={libraryDraft}
+                onDraftHandled={onDraftHandled}
+              />
+            )}
           </TabsContent>
           <TabsContent value="shortcuts">
             <ShortcutSettings
@@ -210,7 +245,10 @@ export function SettingsPage({
                 const conflict = shortcutConflict(
                   effectiveShortcuts(value),
                   undefined,
-                  userShortcuts.map((item) => ({ label: item.name || "用户按键", binding: item.binding })),
+                  userShortcuts.map((item) => ({
+                    label: item.name || "用户按键",
+                    binding: item.binding,
+                  })),
                 );
                 if (!conflict) persistShortcuts(value, userShortcuts);
               }}
@@ -221,7 +259,10 @@ export function SettingsPage({
                 const conflict = shortcutConflict(
                   effectiveShortcuts(shortcuts),
                   undefined,
-                  value.map((item) => ({ label: item.name || "用户按键", binding: item.binding })),
+                  value.map((item) => ({
+                    label: item.name || "用户按键",
+                    binding: item.binding,
+                  })),
                 );
                 if (!conflict) persistShortcuts(shortcuts, value);
               }}
@@ -246,31 +287,250 @@ export function SettingsPage({
               <div className="identity-manager__heading">
                 <div>
                   <h2>AI 管理</h2>
-                  <p>管理网关、模型和本机上的会话。</p>
+                  <p>管理网关、模型、工具权限和本机会话。</p>
                 </div>
                 {aiTab === "gateways" ? (
                   <div className="identity-manager__actions">
-                    <Button className="host-primary-action" variant="outline" size="sm" onClick={() => openGatewayEditor.current?.()}>
+                    <Button
+                      className="host-primary-action"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openGatewayEditor.current?.()}
+                    >
                       添加网关
                     </Button>
                   </div>
-                ) : (
-                  <div className="identity-manager__actions ai-management__retention" ref={setHistoryToolbar} />
-                )}
+                ) : null}
               </div>
-              <Tabs value={aiTab} onValueChange={setAiTab} className="ai-management-tabs">
+              <Tabs
+                value={aiTab}
+                onValueChange={setAiTab}
+                className="ai-management-tabs"
+              >
                 <div className="ai-management__toolbar">
-                  <TabsList variant="line">
-                    <TabsTrigger value="gateways">网关</TabsTrigger>
-                    <TabsTrigger value="history">会话</TabsTrigger>
+                  <TabsList variant="line" aria-label="AI 管理分类">
+                    <TabsTrigger value="gateways">
+                      <Network />
+                      网关
+                    </TabsTrigger>
+                    <TabsTrigger value="agent">
+                      <Bot />
+                      Agent
+                    </TabsTrigger>
+                    <TabsTrigger value="mcp">
+                      <Plug />
+                      MCP 服务
+                    </TabsTrigger>
+                    <TabsTrigger value="privacy">
+                      <ShieldCheck />
+                      隐私与安全
+                    </TabsTrigger>
+                    <TabsTrigger value="history">
+                      <History />
+                      会话
+                    </TabsTrigger>
                   </TabsList>
+                  {aiTab === "history" && (
+                    <div
+                      className="ai-management__retention"
+                      ref={setHistoryToolbar}
+                    />
+                  )}
                 </div>
                 <TabsContent value="gateways">
-                  <AiGatewayManager preferences={preferences} onSave={onSave} opener={openGatewayEditor} />
+                  <AiGatewayManager
+                    preferences={preferences}
+                    onSave={onSave}
+                    opener={openGatewayEditor}
+                  />
+                </TabsContent>
+                <TabsContent value="agent">
+                  <div className="identity-list ai-agent-settings">
+                    {(
+                      [
+                        [
+                          "aiAgentEnabled",
+                          "SSH 与 MCP 排查",
+                          "允许 Agent 查询主机和服务，向模型发送指标、进程名、服务状态和登录统计等摘要。",
+                        ],
+                        [
+                          "aiAgentAutoRun",
+                          "自动执行内置只读工具",
+                          "包括当前 Kubernetes 集群和监控指标。独立连接仍需确认。",
+                        ],
+                      ] as const
+                    ).map(([key, title, description]) => (
+                      <label className="identity-list__row" key={key}>
+                        <span className="identity-list__detail">
+                          <strong>{title}</strong>
+                          <span>{description}</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={preferences[key]}
+                          disabled={
+                            saving ||
+                            (key === "aiAgentAutoRun" &&
+                              !preferences.aiAgentEnabled)
+                          }
+                          onChange={(event) =>
+                            void saveAiSetting(
+                              key === "aiAgentAutoRun"
+                                ? {
+                                    aiAgentAutoRun: event.target.checked,
+                                    aiAgentAutoCommands: false,
+                                  }
+                                : { [key]: event.target.checked },
+                            )
+                          }
+                        />
+                      </label>
+                    ))}
+                    <div className="identity-list__row">
+                      <span className="identity-list__detail">
+                        <strong>额外只读命令</strong>
+                        <span>
+                          仅允许通过本地校验的查询。回传原始输出仍需确认。
+                        </span>
+                      </span>
+                      <Choice
+                        label="额外只读命令"
+                        triggerClassName="host-pagination__size"
+                        contentClassName="host-pagination__size-content"
+                        contentPosition="popper"
+                        disabled={saving || !preferences.aiAgentEnabled}
+                        value={
+                          !preferences.aiAgentCommands
+                            ? "off"
+                            : preferences.aiAgentAutoRun &&
+                                preferences.aiAgentAutoCommands
+                              ? "auto"
+                              : "confirm"
+                        }
+                        options={[
+                          { value: "off", label: "禁用" },
+                          { value: "confirm", label: "每次确认" },
+                          ...(preferences.aiAgentAutoRun
+                            ? [{ value: "auto", label: "自动执行" }]
+                            : []),
+                        ]}
+                        onChange={(value) =>
+                          void saveAiSetting({
+                            aiAgentCommands: value !== "off",
+                            aiAgentAutoCommands: value === "auto",
+                          })
+                        }
+                      />
+                    </div>
+                    <label className="identity-list__row">
+                      <span className="identity-list__detail">
+                        <strong>MySQL 执行计划</strong>
+                        <span>确认后对单条 SELECT 执行 EXPLAIN。</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={saving}
+                        checked={preferences.aiMysqlExplain}
+                        onChange={(event) =>
+                          void saveAiSetting({
+                            aiMysqlExplain: event.target.checked,
+                          })
+                        }
+                      />
+                    </label>
+                    <details className="group">
+                      <summary className="flex cursor-pointer items-center gap-1.5 py-3 text-xs text-muted-foreground hover:text-foreground">
+                        <ChevronRight className="size-3.5 group-open:rotate-90" />
+                        高级设置
+                      </summary>
+                      <div className="identity-list__row">
+                        <span className="identity-list__detail">
+                          <strong>单次任务调用上限</strong>
+                        </span>
+                        <Input
+                          className="w-20"
+                          type="number"
+                          min={1}
+                          max={24}
+                          aria-label="单次任务调用上限"
+                          key={preferences.aiAgentLimit}
+                          defaultValue={preferences.aiAgentLimit}
+                          disabled={saving || !preferences.aiAgentEnabled}
+                          onBlur={(event) => {
+                            const limit = event.target.valueAsNumber;
+                            if (
+                              !Number.isInteger(limit) ||
+                              limit < 1 ||
+                              limit > 24
+                            ) {
+                              event.target.value = String(
+                                preferences.aiAgentLimit,
+                              );
+                              return;
+                            }
+                            if (limit !== preferences.aiAgentLimit)
+                              void saveAiSetting({ aiAgentLimit: limit });
+                          }}
+                        />
+                      </div>
+                      <label className="identity-list__row">
+                        <span className="identity-list__detail">
+                          <strong>强制 JSON 兼容模式</strong>
+                          <span>仅用于无法正常调用工具的模型网关。</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={preferences.aiAgentCompatibility}
+                          disabled={saving || !preferences.aiAgentEnabled}
+                          onChange={(event) =>
+                            void saveAiSetting({
+                              aiAgentCompatibility: event.target.checked,
+                            })
+                          }
+                        />
+                      </label>
+                    </details>
+                  </div>
+                </TabsContent>
+                <TabsContent value="mcp">
+                  <McpSettings
+                    hosts={hosts}
+                    preferences={preferences}
+                    onSave={onSave}
+                  />
+                </TabsContent>
+                <TabsContent value="privacy">
+                  <div className="identity-list">
+                    <label className="identity-list__row">
+                      <span className="identity-list__detail">
+                        <strong>自动发送过滤后的服务日志</strong>
+                        <span className="ai-gateway-meta">
+                          仅限内置服务日志。过滤常见
+                          IP、邮箱和用户标识，仍可能包含业务数据。检测到常见凭据时需预览。
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label="自动发送过滤后的服务日志"
+                        checked={preferences.aiAgentText}
+                        disabled={saving}
+                        onChange={(e) =>
+                          void saveAiSetting({ aiAgentText: e.target.checked })
+                        }
+                      />
+                    </label>
+                  </div>
                 </TabsContent>
                 <TabsContent value="history">
-                  <Suspense fallback={<p className="identity-list__empty">正在加载会话…</p>}>
-                    <AiHistoryManager onContinue={onContinueAi} toolbar={historyToolbar} />
+                  <Suspense
+                    fallback={
+                      <p className="identity-list__empty">正在加载会话…</p>
+                    }
+                  >
+                    <AiHistoryManager
+                      onContinue={onContinueAi}
+                      toolbar={historyToolbar}
+                    />
                   </Suspense>
                 </TabsContent>
               </Tabs>
@@ -392,9 +652,13 @@ export function SettingsPage({
                   </h2>
                   <TerminalHighlightSettings
                     enabled={draft.terminalHighlight ?? true}
-                    onEnabledChange={(enabled) => update("terminalHighlight", enabled)}
+                    onEnabledChange={(enabled) =>
+                      update("terminalHighlight", enabled)
+                    }
                     value={draft.terminalHighlightRules}
-                    onChange={(rules) => update("terminalHighlightRules", rules)}
+                    onChange={(rules) =>
+                      update("terminalHighlightRules", rules)
+                    }
                     theme={schemeColors}
                   />
                 </div>
@@ -544,28 +808,28 @@ export function SettingsPage({
                 ) : null}
               </div>
               <div className="settings-section">
-                  <h2>SSH 连接</h2>
-                  <FieldGroup>
-                    <Field>
-                      <FieldLabel>SSH 引擎</FieldLabel>
-                      <Choice
-                        label="SSH 引擎"
-                        value={draft.sshEngine ?? "builtin"}
-                        onChange={(value) =>
-                          update("sshEngine", value as Preferences["sshEngine"])
-                        }
-                        options={[
-                          { value: "builtin", label: "内置（推荐）" },
-                          { value: "system", label: "系统 OpenSSH" },
-                        ]}
-                      />
-                      <FieldDescription>
-                        内置引擎在应用内完成连接、终端与隧道，不依赖系统 OpenSSH
-                        组件。仅在算法协商失败或需要跳板机时切换回系统引擎，该开关对所有本机会话生效。
-                      </FieldDescription>
-                    </Field>
-                  </FieldGroup>
-                </div>
+                <h2>SSH 连接</h2>
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel>SSH 引擎</FieldLabel>
+                    <Choice
+                      label="SSH 引擎"
+                      value={draft.sshEngine ?? "builtin"}
+                      onChange={(value) =>
+                        update("sshEngine", value as Preferences["sshEngine"])
+                      }
+                      options={[
+                        { value: "builtin", label: "内置（推荐）" },
+                        { value: "system", label: "系统 OpenSSH" },
+                      ]}
+                    />
+                    <FieldDescription>
+                      内置引擎在应用内完成连接、终端与隧道，不依赖系统 OpenSSH
+                      组件。仅在算法协商失败或需要跳板机时切换回系统引擎，该开关对所有本机会话生效。
+                    </FieldDescription>
+                  </Field>
+                </FieldGroup>
+              </div>
               <div className="settings-section">
                 <h2>
                   <PackageSearch />
@@ -574,7 +838,9 @@ export function SettingsPage({
                 <FieldGroup>
                   <div className="settings-grid">
                     <Field>
-                      <FieldLabel htmlFor="capture-interface">默认网卡</FieldLabel>
+                      <FieldLabel htmlFor="capture-interface">
+                        默认网卡
+                      </FieldLabel>
                       <Input
                         id="capture-interface"
                         placeholder="any / eth0"
@@ -588,7 +854,9 @@ export function SettingsPage({
                       </FieldDescription>
                     </Field>
                     <Field>
-                      <FieldLabel htmlFor="capture-default-filter">默认 BPF 过滤</FieldLabel>
+                      <FieldLabel htmlFor="capture-default-filter">
+                        默认 BPF 过滤
+                      </FieldLabel>
                       <Input
                         id="capture-default-filter"
                         placeholder="如 tcp port 443 and not port 22"
@@ -604,7 +872,9 @@ export function SettingsPage({
                   </div>
                   <div className="settings-grid">
                     <Field>
-                      <FieldLabel htmlFor="capture-packet-limit">默认最大抓包数</FieldLabel>
+                      <FieldLabel htmlFor="capture-packet-limit">
+                        默认最大抓包数
+                      </FieldLabel>
                       <Input
                         id="capture-packet-limit"
                         type="number"
@@ -613,13 +883,20 @@ export function SettingsPage({
                         required
                         value={draft.capturePacketLimit ?? 200}
                         onChange={(event) =>
-                          update("capturePacketLimit", Number(event.target.value))
+                          update(
+                            "capturePacketLimit",
+                            Number(event.target.value),
+                          )
                         }
                       />
-                      <FieldDescription>范围 10–5000 个数据包。</FieldDescription>
+                      <FieldDescription>
+                        范围 10–5000 个数据包。
+                      </FieldDescription>
                     </Field>
                     <Field>
-                      <FieldLabel htmlFor="capture-duration-secs">默认超时时长（秒）</FieldLabel>
+                      <FieldLabel htmlFor="capture-duration-secs">
+                        默认超时时长（秒）
+                      </FieldLabel>
                       <Input
                         id="capture-duration-secs"
                         type="number"
@@ -628,10 +905,15 @@ export function SettingsPage({
                         required
                         value={draft.captureDurationSecs ?? 30}
                         onChange={(event) =>
-                          update("captureDurationSecs", Number(event.target.value))
+                          update(
+                            "captureDurationSecs",
+                            Number(event.target.value),
+                          )
                         }
                       />
-                      <FieldDescription>范围 5–300 秒，到期自动结束抓包。</FieldDescription>
+                      <FieldDescription>
+                        范围 5–300 秒，到期自动结束抓包。
+                      </FieldDescription>
                     </Field>
                   </div>
                   <div className="settings-grid">
@@ -661,7 +943,10 @@ export function SettingsPage({
                           update("captureUseSudo", value === "sudo")
                         }
                         options={[
-                          { value: "direct", label: "直接执行 tcpdump（root 或已授权）" },
+                          {
+                            value: "direct",
+                            label: "直接执行 tcpdump（root 或已授权）",
+                          },
                           { value: "sudo", label: "使用 sudo -n 免密执行" },
                         ]}
                       />
@@ -670,13 +955,14 @@ export function SettingsPage({
                 </FieldGroup>
               </div>
               <div className="settings-save settings-save-inset">
-                  <span>
-                    保存本页全部设置：快捷命令、界面外观、终端偏好、SSH 引擎与网络抓包默认配置；快捷键缩放只影响当前窗口。
-                  </span>
-                  <Button size="sm" disabled={saving}>
-                    保存
-                  </Button>
-                </div>
+                <span>
+                  保存本页全部设置：快捷命令、界面外观、终端偏好、SSH
+                  引擎与网络抓包默认配置；快捷键缩放只影响当前窗口。
+                </span>
+                <Button size="sm" disabled={saving}>
+                  保存
+                </Button>
+              </div>
             </form>
           </TabsContent>
         </div>

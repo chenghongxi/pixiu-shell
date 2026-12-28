@@ -9,7 +9,13 @@ import {
   shortcutLabel,
   shortcutMatches,
 } from "@/lib/shortcuts";
+import {
+  commandIntents,
+  redactContext,
+  type CommandTask,
+} from "@/lib/terminal-ai";
 import { useCommandLibrary, type LibraryCommand } from "@/lib/command-library";
+import { AssistantIcon } from "./MonitorIcon";
 
 const menuClass = "dropdown-menu-content terminal-command-menu";
 
@@ -27,6 +33,7 @@ export function TerminalCommandMenu({
   active,
   shortcuts,
   onCommands,
+  onAiCommand,
   onPaste,
   children,
 }: {
@@ -35,6 +42,7 @@ export function TerminalCommandMenu({
   active: boolean;
   shortcuts: Record<string, string>;
   onCommands: (item?: LibraryCommand) => void;
+  onAiCommand: (task: CommandTask) => void;
   onPaste: (text: string) => void;
   children: ReactElement;
 }) {
@@ -128,6 +136,37 @@ export function TerminalCommandMenu({
               粘贴
             </ContextMenu.Item>
             <ContextMenu.Separator className="mx-1 my-1 h-px bg-border" />
+            <ContextMenu.Sub>
+              <ContextMenu.SubTrigger className="dropdown-menu-item">
+                <AssistantIcon />
+                AI 命令助手
+                <ChevronRight className="ml-auto" />
+              </ContextMenu.SubTrigger>
+              <ContextMenu.Portal>
+                <ContextMenu.SubContent className={menuClass}>
+                  {commandIntents.map((intent) => (
+                    <ContextMenu.Item
+                      key={intent}
+                      className="dropdown-menu-item"
+                      disabled={intent !== "按目标生成" && !selection.trim()}
+                      onSelect={() => {
+                        if (!valid() || !opened.current) return;
+                        restore.current = false;
+                        onAiCommand({
+                          intent,
+                          text: selection.trim()
+                            ? redactContext(selection)
+                            : "",
+                          terminalId: opened.current,
+                        });
+                      }}
+                    >
+                      {intent}
+                    </ContextMenu.Item>
+                  ))}
+                </ContextMenu.SubContent>
+              </ContextMenu.Portal>
+            </ContextMenu.Sub>
             <ContextMenu.Sub>
               <ContextMenu.SubTrigger className="dropdown-menu-item">
                 <Library />

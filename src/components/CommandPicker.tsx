@@ -48,6 +48,7 @@ type Props = {
   active: string;
   getTerminal: TerminalLookup;
   initial?: LibraryCommand;
+  sourceSession?: string;
   onClose: () => void;
   onManage: () => void;
 };
@@ -57,10 +58,17 @@ export function CommandPicker({
   active,
   getTerminal,
   initial,
+  sourceSession,
   onClose,
   onManage,
 }: Props) {
-  const [snapshot] = useState(() => snapshotTargets(windows, getTerminal));
+  const [snapshot] = useState(() =>
+    sourceSession
+      ? windows
+          .filter((w) => w.id === active)
+          .map((w) => ({ ...w, session: sourceSession }))
+      : snapshotTargets(windows, getTerminal),
+  );
   const [item, setItem] = useState(initial);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,6 +89,8 @@ export function CommandPicker({
     setBusy(true);
     setError("");
     try {
+      if (sourceSession && (execute || ids.length !== 1 || ids[0] !== active))
+        throw new Error("仅允许填入原终端");
       const ready = resolveTargets(
         snapshot.filter((w) => ids.includes(w.id)),
         windows.filter((w) => ids.includes(w.id)),
@@ -96,7 +106,7 @@ export function CommandPicker({
       const results = await Promise.allSettled(writes.map((write) => write()));
       const failed = ready.filter((_, i) => results[i].status === "rejected");
       if (failed.length) {
-        setItem(undefined);
+        if (!sourceSession) setItem(undefined);
         throw new Error(
           `已发送 ${ready.length - failed.length} / ${ready.length}，请核对失败窗口：${failed.map((t) => t.name).join("、")}`,
         );
@@ -143,6 +153,7 @@ export function CommandPicker({
         {item ? (
           <Preview
             item={item}
+            fillOnly={!!sourceSession}
             active={active}
             snapshot={snapshot}
             busy={busy}
@@ -368,6 +379,7 @@ function SearchCommands({
 
 function Preview({
   item,
+  fillOnly,
   active,
   snapshot,
   busy,
@@ -375,6 +387,7 @@ function Preview({
   onCancel,
 }: {
   item: LibraryCommand;
+  fillOnly: boolean;
   active: string;
   snapshot: ReturnType<typeof snapshotTargets>;
   busy: boolean;
@@ -423,7 +436,7 @@ function Preview({
               .filter((w) => !confirm || selected.includes(w.id))
               .map((w) => (
                 <li key={w.id}>
-                  {!confirm && (
+                  {!confirm && !fillOnly && (
                     <input
                       type="checkbox"
                       aria-label={w.name}
@@ -494,7 +507,7 @@ function Preview({
           >
             {confirm ? "返回" : "取消"}
           </Button>
-          {!confirm && (
+          {!confirm && !fillOnly && (
             <Button
               size="sm"
               variant="outline"

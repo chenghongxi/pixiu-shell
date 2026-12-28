@@ -32,11 +32,42 @@ pub(crate) async fn ai_chat(
 ) -> CommandResult<()> {
     crate::features::ai::ai_chat(
         &state.ai,
+        state.known_hosts.clone(),
         request,
         EventSink::new(move |event| channel.send(event).map_err(Into::into)),
     )
     .await
     .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) fn ai_respond(
+    state: State<'_, AppState>,
+    request_id: Uuid,
+    ticket: Uuid,
+    value: Value,
+) -> CommandResult<()> {
+    crate::features::ai::ai_respond(&state.ai, request_id, ticket, value).map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_mcp_discover(
+    server: crate::features::settings::McpServer,
+    token: Option<String>,
+) -> CommandResult<Vec<String>> {
+    crate::features::ai::ai_mcp_discover(server, token)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_mcp_key(
+    server: crate::features::settings::McpServer,
+    token: String,
+) -> CommandResult<()> {
+    crate::features::ai::ai_mcp_key(server, token)
+        .await
+        .map_err(error)
 }
 
 #[tauri::command]

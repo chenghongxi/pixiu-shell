@@ -95,6 +95,8 @@ impl ConnectionConfig {
 pub(crate) struct InspectRequest {
     pub kind: InspectKind,
     #[serde(default)]
+    pub sql: String,
+    #[serde(default)]
     pub database: String,
     #[serde(default)]
     pub table: String,
@@ -121,6 +123,7 @@ fn default_page_size() -> u32 {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum InspectKind {
+    Explain,
     Databases,
     Tables,
     Objects,

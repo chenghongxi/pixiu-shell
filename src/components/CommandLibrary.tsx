@@ -1,7 +1,13 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, Pencil, Star, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { command, errorMessage } from "@/lib/api";
+import {
+  commandIntents,
+  redactContext,
+  type CommandTask,
+} from "@/lib/terminal-ai";
+import { AssistantIcon } from "./MonitorIcon";
 import {
   listCommandHistory,
   type CommandHistoryEntry,
@@ -49,7 +55,15 @@ type Panel =
   | { kind: "delete"; item: LibraryCommand }
   | { kind: "import"; incoming: LibraryCommand[] };
 
-export function CommandLibrary() {
+export function CommandLibrary({
+  draft,
+  onDraftHandled,
+  onAiCommand,
+}: {
+  draft: string;
+  onDraftHandled: () => void;
+  onAiCommand: (task: CommandTask) => void;
+}) {
   const { items, setItems, loaded, error: loadError } = useCommandLibrary();
   const [history, setHistory] = useState<CommandHistoryEntry[]>([]);
   const [tab, setTab] = useState("all");
@@ -60,6 +74,41 @@ export function CommandLibrary() {
   const [actionError, setActionError] = useState("");
   const error = loadError || actionError;
   const pending = useRef(false);
+  useEffect(() => {
+    if (!draft) return;
+    onDraftHandled();
+    show({ kind: "edit", draft: { ...blank, command: draft } });
+  }, [draft, onDraftHandled]);
+
+  function assistantMenu(text: string) {
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={disabled}
+            title="AI 命令助手"
+            aria-label="AI 命令助手"
+          >
+            <AssistantIcon className="size-3.5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {commandIntents.map((intent) => (
+            <DropdownMenuItem
+              key={intent}
+              onSelect={() =>
+                onAiCommand({ intent, text: redactContext(text) })
+              }
+            >
+              {intent}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
 
   function show(next: Panel | null) {
     setActionError("");
@@ -144,6 +193,15 @@ export function CommandLibrary() {
             </TabsTrigger>
           </TabsList>
           <div className="file-toolbar-actions mb-2">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title="按目标生成"
+              aria-label="按目标生成"
+              onClick={() => onAiCommand({ intent: "按目标生成", text: "" })}
+            >
+              <AssistantIcon className="size-3.5" />
+            </Button>
             <Button
               variant="ghost"
               size="icon-xs"
@@ -253,6 +311,7 @@ export function CommandLibrary() {
                         {entry.hostName} · 使用 {entry.useCount} 次
                       </span>
                     </div>
+                    {assistantMenu(entry.command)}
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -290,6 +349,7 @@ export function CommandLibrary() {
                       </code>
                     </div>
                     <div className="identity-list__actions">
+                      {assistantMenu(item.command)}
                       <Button
                         variant="ghost"
                         size="icon-sm"

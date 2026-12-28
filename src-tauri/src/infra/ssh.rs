@@ -589,6 +589,14 @@ pub(crate) fn connect_session_with_timeouts(
 }
 
 pub(crate) fn connect_session_silent(host: &LocalHost, known_hosts: &Path) -> Result<Connection> {
+    connect_session_silent_with_io(host, known_hosts, std::time::Duration::from_secs(5))
+}
+
+pub(crate) fn connect_session_silent_with_io(
+    host: &LocalHost,
+    known_hosts: &Path,
+    io: std::time::Duration,
+) -> Result<Connection> {
     let timeout = std::time::Duration::from_secs(5);
     connect_session_inner(
         host,
@@ -599,7 +607,7 @@ pub(crate) fn connect_session_silent(host: &LocalHost, known_hosts: &Path) -> Re
         crate::infra::proxy::ConnectionTimeouts {
             resolve: Some(timeout),
             connect: timeout,
-            io: timeout,
+            io,
         },
         false,
     )

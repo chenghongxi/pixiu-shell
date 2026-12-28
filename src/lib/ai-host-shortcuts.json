@@ -1,0 +1,30 @@
+[
+  {
+    "question": "CPU 和内存够用吗？",
+    "needs": ["host_cpu", "host_memory"],
+    "calls": [{"name": "get_cpu_usage"}, {"name": "get_memory_usage"}]
+  },
+  {
+    "question": "当前负载高吗？哪些进程占用最多？",
+    "needs": ["load", "processes"],
+    "calls": [{"name": "get_processes", "arguments": {"sort": "cpu", "limit": 5}}]
+  },
+  {
+    "question": "磁盘空间或 inode 快用完了吗？",
+    "needs": ["space", "inode"],
+    "calls": [
+      {"name": "get_disk_usage", "arguments": {"metric": "space"}},
+      {"name": "get_disk_usage", "arguments": {"metric": "inode"}}
+    ]
+  },
+  {
+    "question": "当前有哪些服务处于失败状态？",
+    "needs": ["service"],
+    "calls": [{"name": "get_failed_services"}]
+  },
+  {
+    "question": "当前有哪些端口在监听？",
+    "needs": ["ports"],
+    "calls": [{"name": "get_listening_ports"}]
+  }
+]

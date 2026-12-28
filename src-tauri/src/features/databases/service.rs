@@ -257,6 +257,15 @@ pub(crate) async fn inspect(
     let permit = state.queries.clone().acquire_owned().await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if matches!(request.kind, super::model::InspectKind::Explain) {
+            ensure!(
+                crate::features::settings::load(&path)?.ai_mysql_explain,
+                "MySQL 执行计划工具已关闭"
+            );
+            let (connection, password) = cached_credentials(&live, &path, id)?;
+            let mut conn = client::open(&connection, password.as_deref().map(String::as_str), 15)?;
+            return client::inspect_on(&mut conn, &request);
+        }
         let (connection, password) = cached_credentials(&live, &path, id)?;
         inspect_cached(
             &live,
@@ -315,11 +324,7 @@ pub(crate) async fn save_group(
         let _lock = changes
             .lock()
             .map_err(|_| anyhow::anyhow!("连接配置锁不可用"))?;
-        repository::save_group(
-            &repository::open(&path)?,
-            previous.as_deref(),
-            name.trim(),
-        )
+        repository::save_group(&repository::open(&path)?, previous.as_deref(), name.trim())
     })
     .await?
 }

@@ -141,6 +141,19 @@ export interface UserShortcut {
   kind: "send" | "sendEnter";
   text: string;
 }
+export interface McpServer {
+  id: string;
+  hostId?: string;
+  name: string;
+  transport: "http" | "sse" | "stdio" | "builtin";
+  builtin?: string;
+  target: string;
+  args: string[];
+  bearer: boolean;
+  enabled: boolean;
+  tools: string[];
+}
+
 export interface Preferences {
   shortcuts: Record<string, string>;
   userShortcuts: UserShortcut[];
@@ -164,6 +177,15 @@ export interface Preferences {
   aiModel: string;
   aiGateways: AiGateway[];
   activeAiGatewayId: string | null;
+  aiAgentEnabled: boolean;
+  aiAgentAutoRun: boolean;
+  aiAgentCommands: boolean;
+  aiAgentAutoCommands: boolean;
+  aiAgentCompatibility: boolean;
+  aiAgentText: boolean;
+  aiAgentLimit: number;
+  aiMcpServers: McpServer[];
+  aiMysqlExplain: boolean;
   captureInterface: string;
   capturePacketLimit: number;
   captureDurationSecs: number;
@@ -193,6 +215,15 @@ export const defaultPreferences: Preferences = {
   aiModel: "",
   aiGateways: [],
   activeAiGatewayId: null,
+  aiAgentEnabled: true,
+  aiAgentAutoRun: false,
+  aiAgentCommands: false,
+  aiAgentAutoCommands: false,
+  aiAgentCompatibility: false,
+  aiAgentText: false,
+  aiAgentLimit: 12,
+  aiMcpServers: [],
+  aiMysqlExplain: true,
   captureInterface: "any",
   capturePacketLimit: 200,
   captureDurationSecs: 30,
@@ -245,8 +276,8 @@ export interface HostMetrics {
   tcpTotal: number;
   processes: ProcessMetrics[] | null;
 }
-export function hostMetrics(hostId: string, monitorId: string) {
-  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId });
+export function hostMetrics(hostId: string, monitorId: string, terminalId?: string) {
+  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId, terminalId });
 }
 export function stopHostMetrics(hostId: string, monitorId: string) {
   return command<void>("host_metrics_stop", { hostId, monitorId });
