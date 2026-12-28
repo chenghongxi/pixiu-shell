@@ -13,6 +13,8 @@ use uuid::Uuid;
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub(crate) enum Event {
     Output(Vec<u8>),
+    Recording(bool),
+    RecordingError(String),
     Status(String),
     Error(String),
     Closed,

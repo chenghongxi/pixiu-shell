@@ -50,6 +50,8 @@ export type Target = {
 };
 export type TerminalEvent =
   | { type: "output"; data: number[] }
+  | { type: "recording"; data: boolean }
+  | { type: "recordingError"; data: string }
   | { type: "status" | "error"; data: string }
   | { type: "closed" };
 
@@ -155,6 +157,12 @@ export interface McpServer {
 }
 
 export interface Preferences {
+  sessionLogs: {
+    directory: string;
+    maxMb: number;
+    retentionDays: number;
+    autoHosts: string[];
+  };
   shortcuts: Record<string, string>;
   userShortcuts: UserShortcut[];
   uploadCommand: string;
@@ -194,6 +202,7 @@ export interface Preferences {
   captureDefaultFilter: string;
 }
 export const defaultPreferences: Preferences = {
+  sessionLogs: { directory: "", maxMb: 10, retentionDays: 30, autoHosts: [] },
   shortcuts: {},
   userShortcuts: [],
   uploadCommand: "cl-u",

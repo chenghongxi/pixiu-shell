@@ -54,6 +54,7 @@ import {
   ChevronUp,
   ChevronDown,
   CornerDownLeft,
+  CircleDot,
   History,
   Zap,
 } from "lucide-react";
@@ -334,6 +335,7 @@ export function TerminalPane({
   // A filled template may contain private values. Do not snapshot it on Enter.
   const libraryPending = useRef(false);
   const inputNeedsSnapshot = useRef(false);
+  const [recording, setRecording] = useState(false);
   const [status, setStatus] = useState<
     "connecting" | "connected" | "closed" | "error"
   >("connecting");
@@ -1203,7 +1205,13 @@ export function TerminalPane({
           capture.updatedAt = Date.now();
         }
         instance.write(new Uint8Array(event.data));
+      } else if (event.type === "recording") {
+        setRecording(event.data);
+      } else if (event.type === "recordingError") {
+        setRecording(false);
+        toast.error(`${baseTitle} · ${event.data}`);
       } else if (event.type === "closed") {
+        setRecording(false);
         closed = true;
         id.current = null;
         if (disconnectReason) {
@@ -1246,6 +1254,7 @@ export function TerminalPane({
       closed = false;
       disconnectReason = null;
       setFailure(null);
+      setRecording(false);
       setStatus("connecting");
       // A previous session may still be registered when the UI decided to
       // reconnect (for example after a failed input write); close it first so
@@ -1657,6 +1666,8 @@ export function TerminalPane({
       >
         <TerminalCommandMenu
           terminal={terminal}
+          recording={recording}
+          connected={status === "connected"}
           session={id}
           active={active}
           shortcuts={preferences.shortcuts}
@@ -1685,6 +1696,15 @@ export function TerminalPane({
             }}
           />
         </TerminalCommandMenu>
+        {recording && (
+          <span
+            role="status"
+            className="pointer-events-none absolute top-1 right-4 z-10 flex items-center gap-1 rounded bg-background/90 px-1.5 py-0.5 text-xs text-foreground"
+          >
+            <CircleDot className="size-3 text-destructive" />
+            记录中
+          </span>
+        )}
         {notice ? (
           <div className="terminal-notice" data-tone={notice.tone} role="status">
             {notice.text}

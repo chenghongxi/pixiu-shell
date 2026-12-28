@@ -1,8 +1,11 @@
+mod logs;
 mod model;
 mod output;
+mod recording;
 mod service;
 mod session;
 mod tunnel;
+pub(crate) use logs::{LogPage, LogQuery, export_text};
 pub(crate) use model::{Event, Input, Target};
 pub(crate) use service::{TerminalService, terminal_close, terminal_input, terminal_open};
 pub(crate) use session::{Sessions, system_shell};

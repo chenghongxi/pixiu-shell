@@ -1,3 +1,7 @@
+use super::{
+    logs::{self, LogPage, LogQuery, Source},
+    recording::Recorders,
+};
 use crate::features::hosts as host_os;
 use crate::features::terminal::{Event, Sessions, Target};
 use crate::features::{settings as preferences, terminal};
@@ -14,6 +18,7 @@ pub(crate) struct TerminalService {
     database: PathBuf,
     known_hosts: PathBuf,
     sessions: Arc<Sessions>,
+    recorders: Arc<Recorders>,
     revision: Arc<std::sync::atomic::AtomicU64>,
 }
 impl TerminalService {
@@ -25,6 +30,7 @@ impl TerminalService {
     ) -> Self {
         Self {
             database,
+            recorders: Arc::default(),
             known_hosts,
             sessions,
             revision,
@@ -48,6 +54,7 @@ pub(crate) async fn terminal_open(
         committed: false,
     };
     let sessions = Arc::clone(&state.sessions);
+    let recorders = Arc::clone(&state.recorders);
     let current_revision = Arc::clone(&state.revision);
     let cancelled = Arc::clone(&pending.cancelled);
     let database = state.database.clone();
@@ -59,10 +66,26 @@ pub(crate) async fn terminal_open(
             "页面已刷新，连接已取消"
         );
         match target {
-            Target::Shell => sessions.open_system(session_id, channel, cols, rows)?,
+            Target::Shell => {
+                let source = Source {
+                    session: session_id,
+                    host_id: None,
+                    host: "本机终端".into(),
+                };
+                let channel = recorders.attach(source, channel, &database, None);
+                sessions.open_system(session_id, channel, cols, rows)?
+            }
             Target::Local { id } => {
                 let host = crate::features::hosts::get(&database, id)?;
-                let system_engine = preferences::load(&database)?.system_engine();
+                let prefs = preferences::load(&database)?;
+                let system_engine = prefs.system_engine();
+                let source = Source {
+                    session: session_id,
+                    host_id: Some(id),
+                    host: crate::features::security::redact(&host.name),
+                };
+                let channel =
+                    recorders.attach(source, channel, &database, Some(&prefs.session_logs));
                 sessions.open_local(
                     session_id,
                     host.clone(),
@@ -125,8 +148,34 @@ pub(crate) async fn terminal_close(state: &TerminalService, id: Uuid) -> Result<
 }
 
 impl TerminalService {
+    pub async fn recording(&self, id: Uuid, enabled: bool) -> Result<()> {
+        let recorders = self.recorders.clone();
+        let db = self.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let recorder = recorders.get(id)?;
+            if enabled {
+                let settings = preferences::load(&db)?.session_logs;
+                recorder.start(logs::directory(&db, &settings), settings)
+            } else {
+                recorder.stop();
+                Ok(())
+            }
+        })
+        .await?
+    }
+
+    pub async fn logs(&self, query: LogQuery) -> Result<LogPage> {
+        let db = self.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let settings = preferences::load(&db)?.session_logs;
+            logs::search(logs::directory(&db, &settings), &settings, query)
+        })
+        .await?
+    }
+
     pub(crate) fn reset(&self) -> Result<()> {
         self.revision.fetch_add(1, Ordering::SeqCst);
+        self.recorders.stop_all();
         self.sessions.close_all()
     }
 }

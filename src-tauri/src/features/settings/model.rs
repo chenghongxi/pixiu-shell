@@ -132,9 +132,30 @@ pub(crate) struct HighlightRule {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct LogSettings {
+    pub directory: String,
+    pub max_mb: u16,
+    pub retention_days: u16,
+    pub auto_hosts: Vec<Uuid>,
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        Self {
+            directory: String::new(),
+            max_mb: 10,
+            retention_days: 30,
+            auto_hosts: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Preferences {
+    pub session_logs: LogSettings,
     pub shortcuts: std::collections::BTreeMap<String, String>,
     pub upload_command: String,
     pub download_command: String,
@@ -178,6 +199,7 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            session_logs: LogSettings::default(),
             shortcuts: std::collections::BTreeMap::new(),
             upload_command: "cl-u".into(),
             download_command: "cl-d".into(),
@@ -225,6 +247,15 @@ impl Preferences {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let logs = &self.session_logs;
+        ensure!(
+            (1..=256).contains(&logs.max_mb) && (1..=3650).contains(&logs.retention_days),
+            "日志大小应为 1 至 256 MB，保留期限应为 1 至 3650 天"
+        );
+        ensure!(
+            logs.directory.is_empty() || std::path::Path::new(&logs.directory).is_absolute(),
+            "请选择有效的日志目录"
+        );
         for (key, value) in &self.shortcuts {
             ensure!(
                 [

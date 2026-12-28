@@ -1,5 +1,6 @@
 import { ShortcutSettings } from "./ShortcutSettings";
 import { CommandLibrary } from "./CommandLibrary";
+import { SessionLogs } from "./SessionLogs";
 import type { CommandTask } from "@/lib/terminal-ai";
 import { McpSettings } from "./McpSettings";
 import { TerminalHighlightSettings } from "./TerminalHighlightSettings";
@@ -20,6 +21,7 @@ import {
   ChevronRight,
   Bot,
   History,
+  FileText,
   Keyboard,
   Library,
   Network,
@@ -213,6 +215,10 @@ export function SettingsPage({
             <Library />
             命令库
           </TabsTrigger>
+          <TabsTrigger value="logs">
+            <FileText />
+            会话日志
+          </TabsTrigger>
           <TabsTrigger value="shortcuts">
             <Keyboard />
             快捷键
@@ -227,6 +233,15 @@ export function SettingsPage({
           </TabsTrigger>
         </TabsList>
         <div className="settings-main">
+          <TabsContent value="logs">
+            {visible && !lockStatus.locked && (
+              <SessionLogs
+                hosts={hosts}
+                settings={preferences.sessionLogs}
+                onSave={(sessionLogs) => onSave({ ...preferences, sessionLogs })}
+              />
+            )}
+          </TabsContent>
           <TabsContent value="commands">
             {visible && !lockStatus.locked && (
               <CommandLibrary

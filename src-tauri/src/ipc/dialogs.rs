@@ -16,6 +16,29 @@ pub(super) async fn upload() -> CommandResult<Option<PathBuf>> {
     .await
 }
 
+pub(super) async fn log_directory() -> CommandResult<Option<PathBuf>> {
+    pick(|| {
+        rfd::FileDialog::new()
+            .set_title("选择会话日志保存目录")
+            .pick_folder()
+    })
+    .await
+}
+
+pub(super) async fn log_export() -> CommandResult<Option<PathBuf>> {
+    pick(|| {
+        rfd::FileDialog::new()
+            .set_title("导出终端日志")
+            .set_file_name(format!(
+                "terminal-{}.txt",
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            ))
+            .add_filter("文本文件", &["txt"])
+            .save_file()
+    })
+    .await
+}
+
 pub(super) async fn transfer_sources(directory: bool) -> CommandResult<Vec<PathBuf>> {
     tokio::task::spawn_blocking(move || {
         let dialog = rfd::FileDialog::new().set_title("上传到远程主机");

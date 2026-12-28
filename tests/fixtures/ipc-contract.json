@@ -297,6 +297,17 @@
     "id",
     "input"
   ],
+  "terminal_log_directory": [],
+  "terminal_log_export": [
+    "text"
+  ],
+  "terminal_logs": [
+    "query"
+  ],
+  "terminal_recording": [
+    "id",
+    "enabled"
+  ],
   "terminal_open": [
     "target",
     "channel",

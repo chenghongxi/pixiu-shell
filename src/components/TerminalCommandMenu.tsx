@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactElement, type RefObject } from "react";
 import { ContextMenu } from "radix-ui";
-import { ChevronRight, Clipboard, Copy, Library } from "lucide-react";
+import { ChevronRight, Clipboard, Copy, FileText, Library } from "lucide-react";
 import { toast } from "sonner";
 import type { Terminal } from "@xterm/xterm";
-import { errorMessage } from "@/lib/api";
+import { command, errorMessage } from "@/lib/api";
 import {
   effectiveShortcuts,
   shortcutLabel,
@@ -29,6 +29,8 @@ function shortcutProps(binding: string) {
 
 export function TerminalCommandMenu({
   terminal,
+  recording,
+  connected,
   session,
   active,
   shortcuts,
@@ -38,6 +40,8 @@ export function TerminalCommandMenu({
   children,
 }: {
   terminal: RefObject<Terminal | null>;
+  recording: boolean;
+  connected: boolean;
   session: RefObject<string | null>;
   active: boolean;
   shortcuts: Record<string, string>;
@@ -59,6 +63,34 @@ export function TerminalCommandMenu({
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  }
+  async function exportLog(selected: boolean) {
+    const instance = terminal.current;
+    if (!instance || session.current !== opened.current) return;
+    try {
+      let text = selection;
+      if (!selected) {
+        const buffer = instance.buffer.normal;
+        const lines: string[] = [];
+        let length = 0;
+        for (let i = 0; i < buffer.length; i++) {
+          const line = buffer.getLine(i);
+          if (!line) continue;
+          const part = line.translateToString(true);
+          length += part.length + 1;
+          if (length > 32 * 1024 * 1024)
+            throw new Error("终端内容过大，请选择部分内容导出");
+          if (line.isWrapped && lines.length) lines[lines.length - 1] += part;
+          else lines.push(part);
+        }
+        text = lines.join("\n").trimEnd();
+      }
+      if (!text.trim()) throw new Error("没有可导出的终端内容");
+      if (await command<boolean>("terminal_log_export", { text }))
+        toast.success("已导出终端日志");
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -189,6 +221,43 @@ export function TerminalCommandMenu({
                       });
                     }}
                   />
+                </ContextMenu.SubContent>
+              </ContextMenu.Portal>
+            </ContextMenu.Sub>
+            <ContextMenu.Sub>
+              <ContextMenu.SubTrigger className="dropdown-menu-item">
+                <FileText />
+                会话日志
+                <ChevronRight className="ml-auto" />
+              </ContextMenu.SubTrigger>
+              <ContextMenu.Portal>
+                <ContextMenu.SubContent className={menuClass}>
+                  <ContextMenu.Item
+                    className="dropdown-menu-item"
+                    disabled={!connected}
+                    onSelect={() => {
+                      if (!valid()) return;
+                      void command("terminal_recording", {
+                        id: opened.current,
+                        enabled: !recording,
+                      }).catch((error) => toast.error(errorMessage(error)));
+                    }}
+                  >
+                    {recording ? "停止记录" : "开始记录"}
+                  </ContextMenu.Item>
+                  <ContextMenu.Item
+                    className="dropdown-menu-item"
+                    disabled={!selection.trim()}
+                    onSelect={() => void exportLog(true)}
+                  >
+                    导出选区
+                  </ContextMenu.Item>
+                  <ContextMenu.Item
+                    className="dropdown-menu-item"
+                    onSelect={() => void exportLog(false)}
+                  >
+                    导出滚动缓冲区
+                  </ContextMenu.Item>
                 </ContextMenu.SubContent>
               </ContextMenu.Portal>
             </ContextMenu.Sub>
