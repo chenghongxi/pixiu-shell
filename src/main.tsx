@@ -1,17 +1,15 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { applyStartupTheme, failStartup } from "./lib/startup";
+import { beginStartup, failStartup } from "./lib/startup";
 import "./index.css";
 
-applyStartupTheme();
-
-void import("./App.tsx")
-  .then(({ default: App }) => {
+void Promise.all([beginStartup(), import("./App.tsx")])
+  .then(([preferences, { default: App }]) => {
     createRoot(document.getElementById("root")!, {
       onUncaughtError: failStartup,
     }).render(
       <StrictMode>
-        <App />
+        <App initialPreferences={preferences} />
       </StrictMode>,
     );
     // 终端面板在 App.tsx 里是懒加载的。首屏起来后空闲时先取一次，省得用户点开主机
