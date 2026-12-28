@@ -8,6 +8,7 @@ export interface LibraryCommand {
   tags: string[];
   command: string;
   favorite: boolean;
+  defaults?: Record<string, string>;
 }
 
 export function useCommandLibrary() {
@@ -72,10 +73,16 @@ export function parameterNames(template: string) {
   ];
 }
 
-export function secretParameter(name: string) {
-  return /pass(word|wd|phrase)?|secret|token|key|credential|auth|pwd/i.test(
-    name,
+export function secretParameters(template: string) {
+  const names = new Set(
+    parameterNames(template).filter((name) =>
+      /pass|secret|token|key|credential|auth|pwd|cookie|session/i.test(name),
+    ),
   );
+  const positions =
+    /(?:(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|authorization|cookie|bearer)\b[\s:=]*|-[ap]\s*|:\/\/[^\s/]*:)["']?\$\{([a-z_]\w*)\}/gi;
+  for (const match of template.matchAll(positions)) names.add(match[1]);
+  return names;
 }
 
 export function renderTemplate(
@@ -85,12 +92,13 @@ export function renderTemplate(
 ) {
   // Bound expansion before joining many copies of the same parameter.
   const limit = 60 * 1024;
+  const secrets = mask ? secretParameters(template) : undefined;
   let remaining = limit;
   const text = normalizeInput(template)
     .replace(placeholder, (match, name: string) => {
       const value = values.get(name);
       if (!value) return match;
-      const replacement = mask && secretParameter(name) ? "••••••" : value;
+      const replacement = secrets?.has(name) ? "••••••" : value;
       remaining -= replacement.length;
       return remaining < 0 ? "" : replacement;
     })

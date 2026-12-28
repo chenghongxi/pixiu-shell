@@ -1,6 +1,11 @@
 use anyhow::{Context, Result, ensure};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
@@ -16,9 +21,19 @@ pub(crate) struct LibraryCommand {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, String>,
 }
 
 pub(super) fn validate(items: &[LibraryCommand]) -> Result<()> {
+    static PARAMETER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\$\{([a-zA-Z_][a-zA-Z_0-9]*)\}").unwrap());
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(?i)pass|secret|token|key|credential|auth|pwd|cookie|session").unwrap()
+    });
+    static SENSITIVE_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|authorization|cookie|bearer)\b[\s:=]*|-[ap]\s*|://[^\s/]*:)["']?\$\{([a-z_]\w*)\}"#).unwrap()
+    });
     ensure!(items.len() <= 2000, "命令库最多保存 2000 条命令");
     let mut names = HashSet::new();
     for (index, item) in items.iter().enumerate() {
@@ -36,6 +51,26 @@ pub(super) fn validate(items: &[LibraryCommand]) -> Result<()> {
             !item.command.trim().is_empty() && item.command.len() <= 60 * 1024,
             "第 {row} 条命令内容为空或超过 60 KiB"
         );
+        if !item.defaults.is_empty() {
+            let mut parameters: HashSet<_> = PARAMETER
+                .captures_iter(&item.command)
+                .map(|capture| capture.get(1).unwrap().as_str())
+                .collect();
+            for capture in SENSITIVE_VALUE.captures_iter(&item.command) {
+                parameters.remove(&capture[1]);
+            }
+            for (key, value) in &item.defaults {
+                ensure!(
+                    parameters.contains(key.as_str())
+                        && !SECRET.is_match(key)
+                        && !value.trim().is_empty()
+                        && value.chars().count() <= 500
+                        && !value.chars().any(char::is_control)
+                        && crate::features::security::redact(value) == *value,
+                    "第 {row} 条命令含无效或敏感的参数默认值"
+                );
+            }
+        }
         ensure!(
             !item
                 .command
@@ -103,8 +138,8 @@ pub(crate) fn export_library(path: &Path, format: &str, items: &[LibraryCommand]
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::repository::{load_library, save_library};
+    use super::*;
     use crate::storage;
 
     #[test]
@@ -117,6 +152,7 @@ mod tests {
             group: "巡检".into(),
             tags: vec!["K8s".into()],
             favorite: true,
+            defaults: BTreeMap::from([("pod".into(), "app".into())]),
         }];
         save_library(&storage::open(&path)?, &items)?;
         assert_eq!(load_library(&storage::open(&path)?)?, items);
@@ -129,6 +165,9 @@ mod tests {
         for raw in [
             r#"[{"name":"a","command":"ls"},{"name":" A ","command":"pwd"}]"#,
             r#"[{"name":"a","command":"ls","values":{"token":"secret"}}]"#,
+            r#"[{"name":"a","command":"echo ${token}","defaults":{"token":"secret"}}]"#,
+            r#"[{"name":"a","command":"ls","defaults":{"pod":"app"}}]"#,
+            r#"[{"name":"a","command":"TOKEN=${value}","defaults":{"value":"secret"}}]"#,
             r#"[{"name":"a","command":"\u001b[201~"}]"#,
             r#"[{"name":"a"}]"#,
         ] {

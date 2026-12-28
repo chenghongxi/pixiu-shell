@@ -19,7 +19,7 @@ import {
   nameKey,
   parameterNames,
   renderTemplate,
-  secretParameter,
+  secretParameters,
   useCommandLibrary,
   type LibraryCommand,
 } from "@/lib/command-library";
@@ -384,7 +384,15 @@ function Preview({
   const [selected, setSelected] = useState(() =>
     snapshot.filter((w) => w.id === active && w.session).map((w) => w.id),
   );
-  const [values, setValues] = useState(new Map<string, string>());
+  const secrets = secretParameters(item.command);
+  const [values, setValues] = useState(
+    () =>
+      new Map(
+        Object.entries(item.defaults ?? {}).filter(
+          ([name]) => !secrets.has(name),
+        ),
+      ),
+  );
   const [reveal, setReveal] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const names = parameterNames(item.command);
@@ -405,7 +413,7 @@ function Preview({
                 required
                 autoFocus={!i}
                 disabled={busy}
-                type={secretParameter(name) && !reveal ? "password" : "text"}
+                type={secrets.has(name) && !reveal ? "password" : "text"}
                 value={values.get(name) ?? ""}
                 placeholder="必填"
                 onChange={(e) =>
@@ -448,7 +456,7 @@ function Preview({
           <span>
             已选 {selected.length} · {lines} 行
           </span>
-          {names.some(secretParameter) && (
+          {!!secrets.size && (
             <Button
               size="icon-xs"
               variant="ghost"
