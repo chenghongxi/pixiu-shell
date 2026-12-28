@@ -114,8 +114,8 @@ import {
   type Preferences,
   type Target,
 } from "@/lib/api";
-import { cachedPreferences, cachePreferences } from "@/lib/preferences";
-import { failStartup, finishStartup } from "@/lib/startup";
+import { cachePreferences } from "@/lib/preferences";
+import { failStartup, finishStartup, trackStartupTasks } from "@/lib/startup";
 import { cn } from "@/lib/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 const TerminalPane = lazy(() =>
@@ -204,9 +204,9 @@ function uniqueLocalHostCopyName(
   return `${source} 副本 ${index}`;
 }
 
-export default function App() {
+export default function App({ initialPreferences }: { initialPreferences: Preferences }) {
   useTransferPolling();
-  const [preferences, setPreferences] = useState(cachedPreferences);
+  const [preferences, setPreferences] = useState(initialPreferences);
   const [lockStatus, setLockStatus] = useState<LockStatus>({
     configured: false,
     locked: false,
@@ -369,7 +369,7 @@ export default function App() {
     );
   }, [preferences.windowOpacity]);
   useLayoutEffect(() => {
-    if (ready) return finishStartup();
+    if (ready) finishStartup();
   }, [ready]);
   useEffect(() => {
     if (!desktop) return;
@@ -383,20 +383,20 @@ export default function App() {
           if (!cancelled && shell?.username) setSystemUser(shell.username);
         })
         .catch((error) => console.error("读取本机终端信息失败", error));
+      const track = trackStartupTasks();
       void Promise.all([
-        command<Preferences>("preferences_load"),
-        command("workspace_restore").catch((error) => {
-          if (!cancelled) setError(errorMessage(error));
-          return null;
-        }),
-        command<LockStatus>("lock_status"),
+        track(
+          "正在初始化会话…",
+          command("workspace_restore").catch((error) => {
+            if (!cancelled) setError(errorMessage(error));
+            return null;
+          }),
+        ),
+        track("正在检查锁屏状态…", command<LockStatus>("lock_status")),
       ])
-        .then(([preferences, , lock]) => {
+        .then(([, lock]) => {
           if (cancelled) return;
-          prefsRef.current = preferences;
-          setPreferences(preferences);
           if (lock) setLockStatus(lock);
-          cachePreferences(preferences);
           setReady(true);
         })
         .catch((error) => {
