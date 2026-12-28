@@ -253,6 +253,10 @@ impl AiRequest {
             "请重新选择终端内容"
         );
         ensure!(
+            !recent || !self.recent_output.trim().is_empty(),
+            "最近输出为空，请重新选择终端内容"
+        );
+        ensure!(
             !selection
                 || (matches!(self.action, Action::Custom)
                     && self.attachments.is_empty()

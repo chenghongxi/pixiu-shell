@@ -45,6 +45,7 @@ export function AiContextReview({
     texts.some((text) => !text.trim()) ||
     !draft.prompt.trim() ||
     (selection && !draft.selectedText.trim()) ||
+    (recent && !draft.recentOutput.trim()) ||
     (returning && !draft.evidence.trim());
 
   function field(

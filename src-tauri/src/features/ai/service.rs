@@ -783,6 +783,8 @@ mod tests {
             assert!(payload(mixed).is_err(), "{field}");
         }
         let mut recent = fixture("custom", "recent");
+        recent["recentOutput"] = json!(" \n\t");
+        assert!(payload(recent.clone()).is_err());
         recent["recentOutput"] = json!("disk full");
         recent["cwd"] = json!("/private");
         assert!(payload(recent.clone()).is_err());
