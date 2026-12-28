@@ -2,6 +2,7 @@ import { ScreenLock } from "@/components/ScreenLock";
 import { HostKeyPrompt } from "@/components/HostKeyPrompt";
 import {
   effectiveShortcuts,
+  isTerminalShortcut,
   shortcutMatches,
   userShortcutText,
 } from "@/lib/shortcuts";
@@ -648,8 +649,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     const element = event.target instanceof Element ? event.target : null;
     if (element?.closest("[data-shortcut-recorder]")) return;
     const bindings = effectiveShortcuts(preferences.shortcuts);
-    const action = Object.entries(bindings).find(([, binding]) =>
-      shortcutMatches(event, binding),
+    const action = Object.entries(bindings).find(
+      ([id, binding]) => !isTerminalShortcut(id) && shortcutMatches(event, binding),
     )?.[0];
     const editing =
       element?.closest('input,textarea,[contenteditable="true"]') &&

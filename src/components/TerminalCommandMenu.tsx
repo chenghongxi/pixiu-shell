@@ -1,15 +1,31 @@
 import { useRef, useState, type ReactElement, type RefObject } from "react";
 import { ContextMenu } from "radix-ui";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Clipboard, Copy, Library } from "lucide-react";
 import { toast } from "sonner";
 import type { Terminal } from "@xterm/xterm";
 import { errorMessage } from "@/lib/api";
+import {
+  effectiveShortcuts,
+  shortcutLabel,
+  shortcutMatches,
+} from "@/lib/shortcuts";
 import { useCommandLibrary, type LibraryCommand } from "@/lib/command-library";
+
+const menuClass = "dropdown-menu-content terminal-command-menu";
+
+function shortcutProps(binding: string) {
+  if (!binding) return {};
+  return {
+    "aria-keyshortcuts": binding.replace("Ctrl", "Control"),
+    title: shortcutLabel(binding),
+  };
+}
 
 export function TerminalCommandMenu({
   terminal,
   session,
   active,
+  shortcuts,
   onCommands,
   onPaste,
   children,
@@ -17,18 +33,36 @@ export function TerminalCommandMenu({
   terminal: RefObject<Terminal | null>;
   session: RefObject<string | null>;
   active: boolean;
+  shortcuts: Record<string, string>;
   onCommands: (item?: LibraryCommand) => void;
   onPaste: (text: string) => void;
   children: ReactElement;
 }) {
+  const { terminalCopy, terminalPaste } = effectiveShortcuts(shortcuts);
   const [selection, setSelection] = useState("");
   const opened = useRef<string | null>(null);
   const restore = useRef(true);
-  function valid() {
-    if (active && opened.current && opened.current === session.current)
-      return true;
+  function valid(id = opened.current) {
+    if (active && id && id === session.current) return true;
     toast.error("终端未连接或会话已变化");
     return false;
+  }
+  async function copy(text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  }
+  async function paste(id: string | null, source?: HTMLElement) {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (source && !source.contains(document.activeElement)) return;
+      if (text && valid(id)) onPaste(text);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   }
   return (
     <ContextMenu.Root
@@ -39,11 +73,33 @@ export function TerminalCommandMenu({
         setSelection(terminal.current?.getSelection() ?? "");
       }}
     >
-      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
+      <ContextMenu.Trigger
+        asChild
+        onKeyDownCapture={(event) => {
+          const key = event.nativeEvent;
+          if (!active || key.isComposing || key.defaultPrevented) return;
+          const copying = shortcutMatches(key, terminalCopy);
+          if (!copying && !shortcutMatches(key, terminalPaste)) return;
+          if (
+            copying &&
+            shortcutMatches(key, "Ctrl+C") &&
+            !terminal.current?.hasSelection()
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (key.repeat) return;
+          if (copying) void copy(terminal.current?.getSelection() ?? "");
+          else if (session.current)
+            void paste(session.current, event.currentTarget);
+        }}
+      >
+        {children}
+      </ContextMenu.Trigger>
       <ContextMenu.Portal>
         {active && (
           <ContextMenu.Content
-            className="dropdown-menu-content"
+            className={menuClass}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
               if (
@@ -57,35 +113,29 @@ export function TerminalCommandMenu({
             <ContextMenu.Item
               className="dropdown-menu-item"
               disabled={!selection}
-              onSelect={() => {
-                void navigator.clipboard
-                  .writeText(selection)
-                  .catch((e) => toast.error(errorMessage(e)));
-              }}
+              {...shortcutProps(terminalCopy)}
+              onSelect={() => void copy(selection)}
             >
+              <Copy />
               复制
             </ContextMenu.Item>
             <ContextMenu.Item
               className="dropdown-menu-item"
-              onSelect={() => {
-                const id = opened.current;
-                void navigator.clipboard
-                  .readText()
-                  .then((text) => {
-                    if (text && id === opened.current && valid()) onPaste(text);
-                  })
-                  .catch((e) => toast.error(errorMessage(e)));
-              }}
+              {...shortcutProps(terminalPaste)}
+              onSelect={() => void paste(opened.current)}
             >
+              <Clipboard />
               粘贴
             </ContextMenu.Item>
+            <ContextMenu.Separator className="mx-1 my-1 h-px bg-border" />
             <ContextMenu.Sub>
               <ContextMenu.SubTrigger className="dropdown-menu-item">
+                <Library />
                 常用命令
-                <ChevronRight size={14} />
+                <ChevronRight className="ml-auto" />
               </ContextMenu.SubTrigger>
               <ContextMenu.Portal>
-                <ContextMenu.SubContent className="dropdown-menu-content">
+                <ContextMenu.SubContent className={menuClass}>
                   <Favorites
                     onSelect={(item) => {
                       if (!valid()) return;

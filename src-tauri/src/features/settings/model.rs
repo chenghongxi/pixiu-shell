@@ -137,6 +137,8 @@ impl Preferences {
                     "previousTab",
                     "settings",
                     "lock",
+                    "terminalCopy",
+                    "terminalPaste",
                     "zoomIn",
                     "zoomOut",
                     "zoomReset",
