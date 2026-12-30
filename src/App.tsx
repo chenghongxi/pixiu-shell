@@ -43,6 +43,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -51,6 +52,7 @@ import {
   Tag,
   TerminalSquare,
   Trash2,
+  UploadCloud,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -227,7 +229,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const [settingsOrigin, setSettingsOrigin] = useState<AppView | null>(null);
   const [localHosts, setLocalHosts] = useState<LocalHost[]>([]);
   const [localGroups, setLocalGroups] = useState<string[]>([]);
-  const [hostCreateOpen, setHostCreateOpen] = useState(false);
+  const [hostCreateGroup, setHostCreateGroup] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [resourcePage, setResourcePage] = useState(1);
   const [workspaceHostPageSize, setWorkspaceHostPageSize] = useState(10);
@@ -1722,7 +1724,13 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
             }
           />
         )}
-        <DatabaseTreeMenus state={databases} />
+        <DatabaseTreeMenus
+          state={databases}
+          onCreateConnection={(group) => {
+            databases.openCreate(group);
+            setView("databases");
+          }}
+        />
         {hostTreeMenu ? (
           <div
             ref={hostTreeMenuRef}
@@ -1794,6 +1802,30 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       <FolderPlus />
                       创建文件夹
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHostCreateGroup(
+                          hostTreeMenu.kind === "group" ? hostTreeMenu.group : "",
+                        );
+                        setHostTreeMenu(null);
+                      }}
+                    >
+                      <Plus />
+                      新建连接
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHostTreeMenu(null);
+                        setWorkspaceBatchImportOpen(true);
+                      }}
+                    >
+                      <UploadCloud />
+                      批量导入
+                    </button>
                     {hostTreeMenu.kind === "group" ? (
                       <>
                         <button
@@ -1862,9 +1894,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   searchRef={homeSearch}
                   loading={loading || databases.loading || !ready}
                   onShell={newSystemShell}
-                  onCreateHost={() => setHostCreateOpen(true)}
+                  onCreateHost={() => setHostCreateGroup("")}
                   onCreateDatabase={() => {
-                    databases.setEditor("new");
+                    databases.openCreate();
                     setView("databases");
                   }}
                   onAllHosts={() => {
@@ -2068,7 +2100,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                             <button
                               type="button"
                               className="host-link"
-                              onClick={() => setHostCreateOpen(true)}
+                              onClick={() => setHostCreateGroup("")}
                             >
                               新增主机
                             </button>
@@ -2323,7 +2355,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => setHostCreateOpen(true)}
+                              onClick={() => setHostCreateGroup("")}
                             >
                               添加主机
                             </Button>
@@ -2754,11 +2786,12 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {hostCreateOpen ? (
+      {hostCreateGroup !== null ? (
         <HostEditor
-          onClose={() => setHostCreateOpen(false)}
+          defaultGroup={hostCreateGroup}
+          onClose={() => setHostCreateGroup(null)}
           onSaved={() => {
-            setHostCreateOpen(false);
+            setHostCreateGroup(null);
             void refreshLocal();
           }}
         />

@@ -18,7 +18,9 @@ export function useDatabaseConnections(enabled: boolean) {
     connectionId: string;
     target: DatabaseTarget;
   } | null>(null);
-  const [editor, setEditor] = useState<DatabaseConnection | "new" | null>(null);
+  const [editor, setEditor] = useState<
+    DatabaseConnection | { defaultGroup: string } | null
+  >(null);
   const [remove, setRemove] = useState<DatabaseConnection[]>([]);
   const [group, setGroup] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -263,6 +265,9 @@ export function useDatabaseConnections(enabled: boolean) {
     setActive: activate,
     editor,
     setEditor,
+    openCreate(defaultGroup = groupBy === "group" ? group ?? "" : "") {
+      setEditor({ defaultGroup });
+    },
     remove,
     setRemove,
     group,

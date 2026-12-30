@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { Folder, FolderPlus, Pencil, Tag, Trash2 } from "lucide-react";
+import { Folder, FolderPlus, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
@@ -17,8 +17,10 @@ import { DeleteConfirmDialog } from "../DeleteConfirmDialog";
 
 export function DatabaseTreeMenus({
   state,
+  onCreateConnection,
 }: {
   state: DatabaseConnectionsState;
+  onCreateConnection: (group: string) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -57,12 +59,21 @@ export function DatabaseTreeMenus({
               <button
                 type="button"
                 role="menuitem"
-                onClick={() =>
-                  state.openFolderCreate(menuGroup)
-                }
+                onClick={() => state.openFolderCreate(menuGroup)}
               >
                 <FolderPlus />
                 创建文件夹
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  state.setTreeMenu(null);
+                  onCreateConnection(menuGroup ?? "");
+                }}
+              >
+                <Plus />
+                新建连接
               </button>
               {menuGroup ? (
                 <>

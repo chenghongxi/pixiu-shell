@@ -76,16 +76,22 @@ function Row({
 
 export function HostEditor({
   host,
+  defaultGroup = "",
   onClose,
   onSaved,
   inline = false,
 }: {
   host?: LocalHost;
+  defaultGroup?: string;
   onClose: () => void;
   onSaved: () => void;
   inline?: boolean;
 }) {
-  const [draft, setDraft] = useState<LocalHost>({ ...emptyHost, ...host });
+  const [draft, setDraft] = useState<LocalHost>({
+    ...emptyHost,
+    group: defaultGroup,
+    ...host,
+  });
   const [authMode, setAuthMode] = useState<"password" | "key">(
     host?.identityFile ? "key" : "password",
   );

@@ -245,7 +245,7 @@ export function DatabasesPage({
                   <button
                     type="button"
                     className="host-link"
-                    onClick={() => state.setEditor("new")}
+                    onClick={() => state.openCreate()}
                   >
                     新增连接
                   </button>
@@ -504,7 +504,7 @@ export function DatabasesPage({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => state.setEditor("new")}
+                      onClick={() => state.openCreate()}
                     >
                       添加连接
                     </Button>
@@ -610,11 +610,11 @@ export function DatabasesPage({
       {enabled && editor ? (
         <MysqlConnectionEditor
           connection={
-            editor === "new" || editor.engine !== "mysql"
+            "defaultGroup" in editor || editor.engine !== "mysql"
               ? undefined
               : { ...editor, engine: "mysql" }
           }
-          defaultGroup={state.group ?? ""}
+          defaultGroup={"defaultGroup" in editor ? editor.defaultGroup : ""}
           groups={[...state.groups.keys()].filter(Boolean)}
           onClose={() => state.setEditor(null)}
           onSaved={state.saved}
