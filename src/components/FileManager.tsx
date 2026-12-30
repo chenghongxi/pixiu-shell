@@ -155,6 +155,7 @@ export function FileManager({
   target,
   name,
   username,
+  cwd,
   onClose,
   embedded = false,
   hidden = false,
@@ -162,14 +163,15 @@ export function FileManager({
   target: Target;
   name: string;
   username?: string;
+  cwd?: string;
   onClose?: () => void;
   embedded?: boolean;
   hidden?: boolean;
 }) {
   const local = target.mode === "local";
-  const [path, setPath] = useState("");
-  const [shownPath, setShownPath] = useState("");
-  const [input, setInput] = useState("");
+  const [path, setPath] = useState(cwd ?? "");
+  const [shownPath, setShownPath] = useState(cwd ?? "");
+  const [input, setInput] = useState(cwd ?? "");
   const [files, setFiles] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -192,13 +194,6 @@ export function FileManager({
   const load = useCallback(
     async (restoreScrollTop?: number, locateUploaded = false) => {
       if (!path) return;
-      const current = ++generation.current;
-      pendingScroll.current = null;
-      setLoading(true);
-      setError("");
-      setFiles([]);
-      setSkippedNames(0);
-      setLocatedFile(null);
       const completed = [
         ...groupFileTransfers(getFileTransfers(), target.id, path).values(),
       ].filter((row) =>
@@ -208,12 +203,23 @@ export function FileManager({
             ["completed", "skipped"].includes(task.status),
         ),
       );
+      if (locateUploaded && !completed.length) return;
+      const current = ++generation.current;
+      pendingScroll.current = null;
+      if (!locateUploaded) {
+        setLoading(true);
+        setError("");
+        setFiles([]);
+        setSkippedNames(0);
+        setLocatedFile(null);
+      }
       try {
         const result = await command<
           FileItem[] | { items: FileItem[]; skipped: number }
         >("file_list", { target, path });
         const files = Array.isArray(result) ? result : result.items;
         if (current === generation.current) {
+          setError("");
           if (restoreScrollTop !== undefined) {
             pendingScroll.current = {
               generation: current,
@@ -249,8 +255,11 @@ export function FileManager({
           }
         }
       } catch (error) {
-        if (current === generation.current)
-          setError(listError(path, username, error));
+        if (current === generation.current) {
+          const message = listError(path, username, error);
+          if (locateUploaded) toast.error(message);
+          else setError(message);
+        }
       } finally {
         if (current === generation.current) setLoading(false);
       }
@@ -298,36 +307,32 @@ export function FileManager({
       generation.current++;
     };
   }, [load]);
-  useEffect(() => {
-    let cancelled = false;
-    void command<string | { path: string; displayPath: string }>("file_home", {
-      target,
-    })
-      .then((home) => {
-        if (!cancelled) {
-          const resolved = typeof home === "string" ? home : home.path;
-          const displayed = typeof home === "string" ? home : home.displayPath;
-          setInput(displayed);
-          setShownPath(displayed);
-          setPath(resolved);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setInput("/");
-          setShownPath("/");
-          setPath("/");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [target]);
   function navigate(next: string, displayed = next) {
     setInput(displayed);
     setShownPath(displayed);
     setPath(next);
   }
+  useEffect(() => {
+    if (cwd) navigate(cwd);
+  }, [cwd]);
+  useEffect(() => {
+    if (cwd || path) return;
+    let cancelled = false;
+    void command<string | { path: string; displayPath: string }>("file_home", {
+      target,
+    })
+      .then((home) => {
+        if (cancelled) return;
+        if (typeof home === "string") navigate(home);
+        else navigate(home.path, home.displayPath);
+      })
+      .catch(() => {
+        if (!cancelled) navigate("/");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target, cwd, path]);
   const queueFiles = useCallback(
     async (
       operation: "upload" | "download",
@@ -632,6 +637,7 @@ export function FileManager({
           size="icon-sm"
           disabled={busy || !path || path === "/"}
           aria-label="上级目录"
+          title="上级目录"
           onClick={() =>
             navigate(
               path.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/",
@@ -939,13 +945,7 @@ export function FileManager({
                     value={transfer.percent}
                     max={100}
                     aria-label={`${file.name} 传输进度`}
-                    aria-valuetext={
-                      transfer.status === "running" &&
-                      transfer.total > 0 &&
-                      transfer.transferred >= transfer.total
-                        ? "正在校验"
-                        : `${transfer.percent}%`
-                    }
+                    aria-valuetext={transfer.verifying ? "正在校验" : `${transfer.percent}%`}
                   />
                 ) : null}
               </div>

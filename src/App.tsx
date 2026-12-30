@@ -179,6 +179,7 @@ interface Session {
   fontSize?: number;
   label?: string;
   terminalTitle?: string;
+  cwd?: string;
   id: string;
   host: Host;
   target: Target;
@@ -327,11 +328,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const [mysqlMonitorId, setMysqlMonitorId] = useState<string | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const terminalHandles = useRef(new Map<string, TerminalHandle>());
-  const [fileTarget, setFileTarget] = useState<{
-    target: Target;
-    name: string;
-    username?: string;
-  } | null>(null);
+  const [profileFiles, setProfileFiles] = useState<Target | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
   const [hostProfileTab, setHostProfileTab] =
     useState<HostProfileTab>("overview");
   const preferenceQueue = useRef<Promise<void>>(Promise.resolve());
@@ -994,6 +992,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     const layout = removeTerminal(terminalLayout, id);
     setTerminalLayout(layout);
     setSessions((current) => current.filter((session) => session.id !== id));
+    if (!layout) setFilesOpen(false);
     if (active === id) {
       const groups = terminalGroups(layout);
       const next =
@@ -1010,13 +1009,12 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
       }
     }
   }
-  function updateTerminalTitle(id: string, title: string | null) {
-    const terminalTitle = title || undefined;
+  function updateTerminal(id: string, key: "terminalTitle" | "cwd", value?: string) {
     setSessions((current) => {
       const session = current.find((item) => item.id === id);
-      if (!session || session.terminalTitle === terminalTitle) return current;
+      if (!session || session[key] === value) return current;
       return current.map((item) =>
-        item.id === id ? { ...item, terminalTitle } : item,
+        item.id === id ? { ...item, [key]: value } : item,
       );
     });
   }
@@ -1095,11 +1093,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   function openConnection(host: Host, purpose: "terminal" | "files") {
     const target: Target = { mode: host.mode, id: host.id };
     if (purpose === "files") {
-      setFileTarget({
-        target,
-        name: host.name,
-        username: host.local?.username,
-      });
+      setProfileFiles(target);
       setView("workspace");
     } else {
       const id = crypto.randomUUID();
@@ -1107,9 +1101,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     }
   }
   const closeHostFiles = useCallback(() => {
-    setFileTarget((current) => {
-      if (current?.target.mode === "local") {
-        void command("file_close", { target: current.target }).catch(
+    setProfileFiles((current) => {
+      if (current) {
+        void command("file_close", { target: current }).catch(
           () => undefined,
         );
       }
@@ -1136,13 +1130,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     !activeSession || activeSession.target.mode === "shell";
   const hostProfileOpen =
     view === "workspace" && active === "home" && !!selected;
-  const filesInHostProfile = !!(
-    hostProfileOpen &&
-    fileTarget &&
-    selected &&
-    fileTarget.target.id === selected.id &&
-    fileTarget.target.mode === selected.mode
-  );
+  const fileSession = filesOpen && !filesUnavailable ? activeSession : null;
   // 主机监控需要远端采集通道，本机 shell 会话没有采集来源。
   const monitorPanelOpen =
     monitorOpen &&
@@ -1492,25 +1480,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   variant="ghost"
                   aria-label="文件"
                   title={filesUnavailable ? "文件管理，请连接主机" : "文件管理"}
-                  data-active={!!fileTarget}
+                  data-active={!!fileSession}
                   disabled={filesUnavailable}
-                  onClick={() => {
-                    // 三个侧边面板可以同时打开，这里只切换自己。
-                    if (activeSession) {
-                      const target = activeSession.target;
-                      setFileTarget((current) =>
-                        current &&
-                        current.target.mode === target.mode &&
-                        current.target.id === target.id
-                          ? null
-                          : {
-                              target,
-                              name: activeSession.host.name,
-                              username: activeSession.host.local?.username,
-                            },
-                      );
-                    }
-                  }}
+                  onClick={() => setFilesOpen((open) => !open)}
                 >
                   <ObjectStorageFolderIcon />
                 </Button>
@@ -1968,8 +1940,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       onCommands={(item) => void openCommand(session.id, item)}
                       onAiCommand={(task) => askCommand(session.id, task)}
                       onTitleUpdate={(title) =>
-                        updateTerminalTitle(session.id, title)
+                        updateTerminal(session.id, "terminalTitle", title || undefined)
                       }
+                      onDirectoryChange={(cwd) => updateTerminal(session.id, "cwd", cwd)}
                       address={session.host.address}
                       target={session.target}
                       appTheme={resolvedTheme}
@@ -2006,7 +1979,11 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                         }}
                         onConnect={() => void connect(selected)}
                         tab={hostProfileTab}
-                        fileSession={filesInHostProfile ? fileTarget : null}
+                        fileSession={
+                          hostProfileOpen && profileFiles?.id === selected.id
+                            ? { target: profileFiles, name: selected.name }
+                            : null
+                        }
                         onTabChange={setHostProfileTab}
                         onOpenFiles={() => void connect(selected, "files")}
                         onCloseFiles={closeHostFiles}
@@ -2478,7 +2455,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   !monitorPanelOpen &&
                   !monitoredMysql &&
                   !capturePanelOpen &&
-                  !(fileTarget && view === "workspace" && !hostProfileOpen)
+                  !(fileSession && view === "workspace" && !hostProfileOpen)
                 }
               >
                 <div className="ai-panels" hidden={!aiOpen}>
@@ -2596,14 +2573,15 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       />
                     ))}
                 </div>
-                {fileTarget && !hostProfileOpen ? (
+                {fileSession && !hostProfileOpen ? (
                   <FileManager
-                    key={`${fileTarget.target.mode}:${fileTarget.target.id}`}
-                    target={fileTarget.target}
-                    name={fileTarget.name}
-                    username={fileTarget.username}
+                    key={fileSession.id}
+                    target={fileSession.target}
+                    name={fileSession.host.name}
+                    username={fileSession.host.local?.username}
+                    cwd={fileSession.cwd}
                     hidden={view !== "workspace"}
-                    onClose={() => setFileTarget(null)}
+                    onClose={() => setFilesOpen(false)}
                   />
                 ) : null}
               </PanelDock>

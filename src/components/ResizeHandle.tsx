@@ -1,5 +1,9 @@
 import { useEffect, useEffectEvent, useRef, type CSSProperties } from "react";
+
+type DragOrigin = { pointerId: number; x: number; y: number; value: number };
+
 export function ResizeHandle({
+  ref,
   axis,
   label,
   value,
@@ -11,6 +15,7 @@ export function ResizeHandle({
   coordinate,
   style,
 }: {
+  ref?: React.RefObject<HTMLDivElement | null>;
   axis: "row" | "column";
   label: string;
   value: number;
@@ -19,26 +24,28 @@ export function ResizeHandle({
   step?: number;
   onChange: (value: number) => void;
   onCommit?: (value: number) => void;
-  coordinate: (clientX: number, clientY: number) => number;
+  coordinate: (clientX: number, clientY: number, origin: DragOrigin) => number;
   style?: CSSProperties;
 }) {
-  const handle = useRef<HTMLDivElement>(null);
+  const localHandle = useRef<HTMLDivElement>(null);
+  const handle = ref ?? localHandle;
   const latest = useRef(value);
-  const pointer = useRef<number | null>(null);
+  const origin = useRef<DragOrigin | null>(null);
   function apply(next: number) {
     if (!Number.isFinite(next)) return;
     latest.current = Math.min(max, Math.max(min, next));
     onChange(latest.current);
   }
   const move = useEffectEvent((event: PointerEvent) => {
-    if (pointer.current !== event.pointerId) return;
+    const start = origin.current;
+    if (start?.pointerId !== event.pointerId) return;
     event.preventDefault();
-    apply(coordinate(event.clientX, event.clientY));
+    apply(coordinate(event.clientX, event.clientY, start));
   });
   const finish = useEffectEvent((event?: PointerEvent) => {
-    const id = pointer.current;
-    if (id === null || (event && event.pointerId !== id)) return;
-    pointer.current = null;
+    const id = origin.current?.pointerId;
+    if (id === undefined || (event && event.pointerId !== id)) return;
+    origin.current = null;
     const node = handle.current;
     if (node) {
       node.dataset.dragging = "false";
@@ -72,11 +79,16 @@ export function ResizeHandle({
       aria-valuenow={value}
       tabIndex={0}
       onPointerDown={(event) => {
-        if (event.button !== 0 || !event.isPrimary || pointer.current !== null)
+        if (event.button !== 0 || !event.isPrimary || origin.current)
           return;
         event.preventDefault();
         latest.current = value;
-        pointer.current = event.pointerId;
+        origin.current = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          value,
+        };
         event.currentTarget.dataset.dragging = "true";
         event.currentTarget.setPointerCapture(event.pointerId);
       }}

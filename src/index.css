@@ -4002,16 +4002,6 @@ html[data-theme-switching] *::after {
   display: flex;
   flex-direction: column;
 }
-.file-panel > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  /* 与会话标签行同高，标题才对得齐。 */
-  height: 34px;
-  padding: 0 9px 0 13px;
-  border-bottom: 0;
-  background: var(--toolbar);
-}
 .file-panel > header > div {
   display: flex;
   align-items: center;
@@ -4040,6 +4030,13 @@ html[data-theme-switching] *::after {
   align-items: center;
   gap: 6px;
   padding: 10px 8px;
+}
+.file-path > button {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.file-path > button:enabled:hover {
+  color: var(--primary);
 }
 .file-path input {
   height: 30px;
@@ -4549,6 +4546,7 @@ body,
   overflow: hidden;
   border-radius: inherit;
 }
+.file-panel > header,
 .ai-panel > header {
   display: flex;
   align-items: center;
@@ -7194,14 +7192,8 @@ body,
 .file-panel > header > div > svg {
   color: var(--primary);
 }
-.file-panel > header {
-  background: var(--toolbar);
-}
-.file-path {
+.file-panel--embedded .file-path {
   background: var(--surface);
-}
-.file-toolbar {
-  border-bottom: 0;
 }
 .file-toolbar-actions > button svg {
   color: var(--muted-foreground);
@@ -8242,7 +8234,7 @@ body .host-search-dialog > .host-search-results {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
-/* 停靠区：主机监控、主机 AI、文件管理共用 --panel-w，宽度天然一致。 */
+/* 停靠区内部分隔条只在相邻两个面板之间分配宽度。 */
 .panel-dock {
   position: relative;
   display: flex;
@@ -8253,11 +8245,14 @@ body .host-search-dialog > .host-search-results {
 }
 .panel-dock > .ai-panels,
 .panel-dock > .file-panel {
-  flex: 0 1 var(--panel-w, 400px);
-  width: var(--panel-w, 400px);
+  flex: 0 1 auto;
+  width: var(--dock-panel-w);
   min-width: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+}
+.panel-dock > .ai-panels:not([hidden]) ~ .file-panel {
+  border-left: 1px solid var(--border);
 }
 /* 窄窗口让停靠区浮在终端之上；grid-area 必须置回 auto，否则绝对定位的包含块会是 0 宽的网格轨道。 */
 @media (max-width: 1150px) {
@@ -8408,14 +8403,13 @@ body .host-search-dialog > .host-search-results {
   background: var(--panel);
 }
 /* Keep host tools' graphite surfaces independent of the global card palette. */
-:root.dark :is(.file-panel, .ai-panels, .ai-panel, .capture-expand-dialog) {
+:root.dark :is(.file-panel--embedded, .ai-panels, .capture-expand-dialog) {
   --panel: color-mix(in srgb, #242424 var(--window-opacity), transparent);
   --background: color-mix(in srgb, #1b1b1b var(--window-opacity), transparent);
   --surface: color-mix(in srgb, #282828 var(--window-opacity), transparent);
   --input: color-mix(in srgb, #2e2e2e var(--window-opacity), transparent);
 }
-/* Only the assistant follows the sidebar palette; other host tools stay as-is. */
-:root.dark :is(.ai-panels:has(> .ai-panel), .ai-panel) {
+:root.dark :is(.panel-dock > .file-panel, .ai-panels:has(> .ai-panel), .ai-panel) {
   --panel: var(--sidebar);
   --background: var(--card);
   --surface: var(--secondary);

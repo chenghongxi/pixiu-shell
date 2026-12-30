@@ -9,6 +9,7 @@ export type FileTransferRow = {
   transferred: number;
   status: TransferStatus;
   percent: number;
+  verifying: boolean;
   bytesPerSecond: number;
   error: string | null;
 };
@@ -54,6 +55,7 @@ export function groupFileTransfers(
         transferred: 0,
         status: task.status,
         percent: 0,
+        verifying: false,
         bytesPerSecond: 0,
         error: null,
       };
@@ -68,20 +70,19 @@ export function groupFileTransfers(
       group.status = task.status;
   }
   for (const group of groups.values()) {
-    const done = group.tasks.every((task) =>
-      ["completed", "skipped"].includes(task.status),
-    );
-    group.percent = done
-      ? 100
-      : Math.max(
-          0,
-          Math.min(
-            99,
-            group.total
-              ? Math.floor((group.transferred / group.total) * 100)
-              : 0,
-          ),
-        );
+    if (group.status === "completed" || group.status === "skipped") {
+      group.percent = 100;
+      continue;
+    }
+    // Queued files have no byte total yet. Give each directory entry equal weight.
+    const progress = group.isDirectory
+      ? group.tasks.reduce((sum, task) => {
+          if (task.status === "completed" || task.status === "skipped") return sum + 1;
+          return sum + (task.total ? Math.min(1, task.transferred / task.total) : 0);
+        }, 0) / group.tasks.length
+      : group.total ? group.transferred / group.total : 0;
+    group.percent = Math.min(99, Math.floor(progress * 100));
+    group.verifying = !group.isDirectory && group.status === "running" && progress >= 1;
   }
   return groups;
 }

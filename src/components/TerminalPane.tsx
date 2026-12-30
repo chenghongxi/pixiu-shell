@@ -33,6 +33,7 @@ import { getQuickCommands } from "@/lib/quick-commands";
 import { transferCommand } from "@/lib/transfer-command";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useCallback,
   useRef,
@@ -198,6 +199,17 @@ function supportsBracketedPaste(instance: Terminal | null) {
   );
 }
 
+function reportedDirectory(uri: string) {
+  const path = /^file:\/\/[^/]*(\/.*)$/.exec(uri)?.[1];
+  if (!path) return;
+  try {
+    const cwd = decodeURIComponent(path);
+    if (!hasControlCharacters(cwd)) return cwd;
+  } catch {
+    // Ignore malformed OSC 7 data from terminal programs.
+  }
+}
+
 export function TerminalPane({
   target,
   address,
@@ -212,6 +224,7 @@ export function TerminalPane({
   onCommands,
   onAiCommand,
   onTitleUpdate,
+  onDirectoryChange,
 }: {
   target: Target;
   address: string;
@@ -226,6 +239,7 @@ export function TerminalPane({
   onCommands: (item?: LibraryCommand) => void;
   onAiCommand: (task: CommandTask) => void;
   onTitleUpdate?: (title: string | null) => void;
+  onDirectoryChange: (cwd?: string) => void;
 }) {
   const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
   const terminalTheme = resolveTerminalTheme(
@@ -249,6 +263,12 @@ export function TerminalPane({
   const highlighter = useRef<TerminalHighlighter | null>(null);
   const visibleRef = useRef(visible);
   const id = useRef<string | null>(null);
+  const directory = useRef<string | undefined>(undefined);
+  const reportDirectory = useEffectEvent((cwd?: string) => {
+    if (directory.current === cwd) return;
+    directory.current = cwd;
+    onDirectoryChange(cwd);
+  });
   const titleUpdateRef = useRef(onTitleUpdate);
   const shellTitleRef = useRef<string | null>(null);
   const shellTitleRevision = useRef(0);
@@ -752,7 +772,7 @@ export function TerminalPane({
         recentOutput: redactContext(lines.join("\n")).trim().slice(-12000),
         selectedText: "",
         currentCommand: redactContext(prompt?.[2] ?? inputBuffer.current).slice(0, 4000),
-        cwd: redactContext(prompt?.[1] ?? ""),
+        cwd: redactContext(directory.current ?? prompt?.[1] ?? ""),
       };
     },
     async execute(commandText) {
@@ -838,6 +858,11 @@ export function TerminalPane({
     shellTitleRevision.current = 0;
     commandTitleRevision.current = 0;
     commandTitleActive.current = false;
+    const onDirectory = instance.parser.registerOscHandler(7, (uri) => {
+      const cwd = reportedDirectory(uri);
+      if (cwd && !closed && target.mode === "local") reportDirectory(cwd);
+      return true;
+    });
     const onTerminalTitle = instance.onTitleChange((title) => {
       const clean = cleanTerminalTitle(title);
       shellTitleRevision.current++;
@@ -1015,7 +1040,7 @@ export function TerminalPane({
                       instance.buffer.active.cursorY,
                   )
                   ?.translateToString(true) ?? "";
-              const cwd = line.match(/^[\w.-]+@[\w.-]+:(\/.*?)\s*[$#]/)?.[1];
+              const cwd = directory.current ?? line.match(/^[\w.-]+@[\w.-]+:(\/.*?)\s*[$#]/)?.[1];
               setTransferPath({
                 ...transfer,
                 path: cwd
@@ -1114,6 +1139,7 @@ export function TerminalPane({
       } else if (event.type === "closed") {
         setRecording(false);
         closed = true;
+        reportDirectory();
         id.current = null;
         if (disconnectReason) {
           // The reason was already printed and is shown in the status bar;
@@ -1150,6 +1176,7 @@ export function TerminalPane({
       if (disposed || connecting) return;
       const attempt = ++generation;
       connecting = true;
+      reportDirectory();
       libraryPending.current = false;
       closed = false;
       disconnectReason = null;
@@ -1231,6 +1258,7 @@ export function TerminalPane({
       onData.dispose();
       onResize.dispose();
       onSearchResults.dispose();
+      onDirectory.dispose();
       onTerminalTitle.dispose();
       onWriteParsed.dispose();
       onCursorMove.dispose();

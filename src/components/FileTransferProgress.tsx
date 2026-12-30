@@ -34,11 +34,7 @@ export function FileTransferProgress({ row }: { row: FileTransferRow }) {
       : "已下载",
     skipped: "已跳过",
   };
-  const label =
-    labels[row.status] ??
-    (row.total > 0 && row.transferred >= row.total
-      ? "正在校验…"
-      : `${row.percent}%`);
+  const label = labels[row.status] ?? (row.verifying ? "正在校验…" : `${row.percent}%`);
   async function action(value: "pause" | "resume" | "cancel" | "remove") {
     setPending(true);
     try {

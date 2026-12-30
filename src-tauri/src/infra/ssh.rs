@@ -3,7 +3,7 @@ use crate::infra::hostkey;
 use anyhow::{Context, Result, bail, ensure};
 use ssh2::{MethodType, Session};
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 // Only the macOS send-queue guard (and its tests) needs a clock: Windows and
@@ -753,15 +753,31 @@ fn connect_hop(
     })
 }
 
-/// Opens an interactive shell on an authenticated session. Call while the
-/// session is still blocking: these three round trips are part of connection
-/// setup, and the caller switches the session afterwards.
+// Probe outside the PTY: no startup commands in the user's input or history.
+fn supports_directory_reporting(session: &Session) -> Result<bool> {
+    let mut channel = session.channel_session()?;
+    channel.exec(r#"printf 'pixiu:%s\n' "${0##*/}""#)?;
+    let mut output = String::new();
+    channel.take(4096).read_to_string(&mut output)?;
+    Ok(matches!(
+        output.lines().last(),
+        Some("pixiu:bash" | "pixiu:zsh")
+    ))
+}
+
 pub(crate) fn open_shell(session: &Session, cols: u16, rows: u16) -> Result<ssh2::Channel> {
+    let report_directory = supports_directory_reporting(session).unwrap_or(false);
     let mut channel = session.channel_session().context("无法打开 SSH 通道")?;
     channel
         .request_pty(TERM, None, Some((cols.into(), rows.into(), 0, 0)))
         .context("服务器拒绝了 PTY 请求，请确认该账户允许交互式登录")?;
-    channel.shell().context("无法启动远程 Shell")?;
+    if report_directory {
+        channel
+            .exec(include_str!("ssh/directory.sh"))
+            .context("无法启动远程 Shell")?;
+    } else {
+        channel.shell().context("无法启动远程 Shell")?;
+    }
     Ok(channel)
 }
 
