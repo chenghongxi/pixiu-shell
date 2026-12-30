@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { clock, uptime, rateScale, usePageVisible } from "@/lib/monitor";
-import { ChevronDown, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { Metric, MetricChart } from "./MetricChart";
 import { MonitorIcon } from "./MonitorIcon";
 import { Button } from "./ui/button";
@@ -28,7 +28,7 @@ const intervalMs = 10000;
 
 interface Sample {
   at: number;
-  metrics: HostMetrics;
+  metrics: Omit<HostMetrics, "processes">;
 }
 
 export function HostMonitor({
@@ -45,8 +45,15 @@ export function HostMonitor({
   embedded?: boolean;
 }) {
   const [samples, setSamples] = useState<Sample[]>([]);
+  const [processes, setProcesses] = useState<HostMetrics["processes"]>(null);
+  const [threadPid, setThreadPid] = useState<number>();
+  const currentPid = useEffectEvent(() => threadPid);
+  const refresh = useRef<() => void>(undefined);
   const [error, setError] = useState("");
   const pageVisible = usePageVisible();
+  useEffect(() => {
+    if (threadPid) refresh.current?.();
+  }, [threadPid]);
   useEffect(() => {
     if (!visible || !pageVisible) return;
     const monitorId = crypto.randomUUID();
@@ -54,10 +61,17 @@ export function HostMonitor({
     let inFlight = false;
     let timer = 0;
     async function tick() {
+      if (inFlight) return;
+      window.clearTimeout(timer);
       inFlight = true;
+      const pid = currentPid();
       try {
-        const metrics = await hostMetrics(host.id, monitorId, terminalId);
+        const { processes, ...metrics } = await hostMetrics(host.id, monitorId, terminalId, pid);
         if (cancelled) return;
+        setProcesses(processes);
+        if (pid && pid === currentPid() && !processes?.some((p) => p.pid === pid)) {
+          setThreadPid(undefined);
+        }
         setSamples((current) =>
           [...current, { at: Date.now(), metrics }].slice(-maxPoints),
         );
@@ -68,14 +82,18 @@ export function HostMonitor({
         inFlight = false;
         if (cancelled) {
           void stopHostMetrics(host.id, monitorId).catch(() => undefined);
+        } else if (currentPid() && currentPid() !== pid) {
+          void tick();
         } else {
           timer = window.setTimeout(tick, intervalMs);
         }
       }
     }
+    refresh.current = tick;
     void tick();
     return () => {
       cancelled = true;
+      refresh.current = undefined;
       window.clearTimeout(timer);
       if (!inFlight) void stopHostMetrics(host.id, monitorId).catch(() => undefined);
     };
@@ -113,7 +131,7 @@ export function HostMonitor({
           </Button>
         </div>
       </header>}
-      <Tabs defaultValue="overview" className="monitor-tabs">
+      <Tabs defaultValue="overview" className="monitor-tabs" onValueChange={() => setThreadPid(undefined)}>
         <TabsList variant="line" className="monitor-tabs__list" aria-label="监控分类">
           <TabsTrigger value="overview">概览</TabsTrigger>
           <TabsTrigger value="processes">进程</TabsTrigger>
@@ -255,7 +273,13 @@ export function HostMonitor({
         />
         </TabsContent>
         <TabsContent value="processes" className="monitor-processes">
-          <ProcessList processes={latest?.processes} loading={!latest && !error} />
+          <ProcessList
+            processes={processes}
+            loading={!latest && !error}
+            threadPid={threadPid}
+            onExpand={setThreadPid}
+            failed={!!error}
+          />
         </TabsContent>
       </div>
       </Tabs>
@@ -266,9 +290,15 @@ export function HostMonitor({
 function ProcessList({
   processes,
   loading,
+  threadPid,
+  onExpand,
+  failed,
 }: {
-  processes: ProcessMetrics[] | null | undefined;
+  processes: ProcessMetrics[] | null;
   loading: boolean;
+  threadPid?: number;
+  onExpand: (pid?: number) => void;
+  failed: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"cpu" | "memory" | "pid">("cpu");
@@ -295,7 +325,10 @@ function ProcessList({
             aria-label="搜索进程"
             placeholder="搜索 PID、用户或命令"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              onExpand();
+            }}
           />
         </label>
         <DropdownMenu>
@@ -350,30 +383,114 @@ function ProcessList({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((process) => (
-                <tr key={process.pid}>
-                  <td>
-                    <div className="monitor-process-command" title={process.command}>
-                      {process.command || `[${process.pid}]`}
-                    </div>
-                    <div className="monitor-process-detail">
-                      <span>PID {process.pid}</span>
-                      <span title={process.user}>{process.user}</span>
-                      <span>{process.state}</span>
-                    </div>
-                  </td>
-                  <td className="monitor-process-number">{process.cpuPercent.toFixed(1)}%</td>
-                  <td className="monitor-process-number">
-                    <div>{size(process.rssKb)}</div>
-                    <small>{process.memoryPercent.toFixed(1)}%</small>
-                  </td>
-                </tr>
-              ))}
+              {filtered.map((process) => {
+                const expanded = threadPid === process.pid;
+                return (
+                  <Fragment key={process.pid}>
+                    <tr
+                      className="monitor-process-row"
+                      onClick={() => onExpand(expanded ? undefined : process.pid)}
+                    >
+                      <td>
+                        <button
+                          type="button"
+                          className="monitor-process-toggle"
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? "收起" : "查看"} PID ${process.pid} 的线程`}
+                          title={process.command}
+                        >
+                          <ChevronRight size={13} aria-hidden="true" />
+                          <span className="monitor-process-command">
+                            {process.command || `[${process.pid}]`}
+                          </span>
+                        </button>
+                        <div className="monitor-process-detail">
+                          <span>PID {process.pid}</span>
+                          <span title={process.user}>{process.user}</span>
+                          <span>{process.state}</span>
+                        </div>
+                      </td>
+                      <td className="monitor-process-number">
+                        <div>{process.cpuPercent.toFixed(1)}%</div>
+                        <small>{process.threadCount} 线程</small>
+                      </td>
+                      <td className="monitor-process-number">
+                        <div>{size(process.rssKb)}</div>
+                        <small>{process.memoryPercent.toFixed(1)}%</small>
+                      </td>
+                    </tr>
+                    {expanded && (
+                      <tr>
+                        <td colSpan={3} className="monitor-thread-cell">
+                          <ThreadList process={process} failed={failed} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
     </section>
+  );
+}
+
+const threadStates: Record<string, string> = {
+  R: "运行中",
+  S: "休眠",
+  D: "不可中断",
+  T: "已停止",
+  t: "跟踪停止",
+  Z: "僵尸",
+  I: "空闲",
+};
+
+const threadPreviewCount = 5;
+
+function ThreadList({ process, failed }: { process: ProcessMetrics; failed: boolean }) {
+  const [showAll, setShowAll] = useState(false);
+  const { threads } = process;
+  if (failed || !threads?.length) {
+    return (
+      <p role="status" className="monitor-process-empty">
+        {failed || threads ? "线程数据暂不可用" : "正在采集线程数据…"}
+      </p>
+    );
+  }
+  const executable = process.command.split(" ", 1)[0].split("/").at(-1);
+  const visible = showAll ? threads : threads.slice(0, threadPreviewCount);
+  return (
+    <>
+      <ul className="monitor-thread-list" aria-label="线程列表">
+        {visible.map((thread) => (
+          <li key={thread.tid} title={thread.name}>
+            <span className="monitor-thread-id">TID {thread.tid}</span>
+            <span className="monitor-process-command">
+              {thread.tid === process.pid ? "主线程" : thread.name !== executable && thread.name}
+            </span>
+            <span className="monitor-process-number" title="线程启动以来的平均 CPU 使用率">
+              {thread.cpuPercent.toFixed(1)}%
+            </span>
+            <span className="monitor-thread-state" data-state={thread.state} title={thread.state}>
+              {threadStates[thread.state] ?? thread.state}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {threads.length > threadPreviewCount && (
+        <button
+          type="button"
+          className="monitor-thread-more"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          <ChevronDown size={12} aria-hidden="true" />
+          {showAll ? "收起" : `展开其余 ${threads.length - threadPreviewCount} 个线程`}
+        </button>
+      )}
+    </>
   );
 }
 

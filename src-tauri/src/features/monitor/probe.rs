@@ -45,7 +45,7 @@ printf "uptime=%s load1=%s load5=%s load15=%s cores=%s cpu=%s memTotal=%s memUse
   "$up" "$l1" "$l5" "$l15" "$cores" "$cpu" $(m) $(s) $(d) "$rx" "$tx" "$7" "$8" \
   "$dr" "$dw" "$tcpEst" "$tcpTw" "$tcpCw" "$tcpLs" "$tcpAll"
 printf '__PIXIU_PROCESSES__\n'
-(LC_ALL=C ps -eo pid=,user=,pcpu=,pmem=,rss=,stat=,args= --sort=-pcpu 2>/dev/null || printf '__PIXIU_PROCESS_UNAVAILABLE__\n') |
+(LC_ALL=C ps -eo pid=,user=,pcpu=,pmem=,rss=,stat=,nlwp=,args= --sort=-pcpu 2>/dev/null || printf '__PIXIU_PROCESS_UNAVAILABLE__\n') |
   awk 'NR <= 200 { print substr($0, 1, 512) }'
 "#;
 
@@ -58,7 +58,19 @@ pub(crate) struct ProcessMetrics {
     memory_percent: f64,
     rss_kb: u64,
     state: String,
+    thread_count: u32,
     command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    threads: Option<Vec<ThreadMetrics>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadMetrics {
+    tid: u32,
+    cpu_percent: f64,
+    state: String,
+    name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,27 +126,34 @@ pub(crate) fn probe(
     cached: Option<Connection>,
     host: &LocalHost,
     known_hosts: &Path,
+    thread_pid: Option<u32>,
 ) -> Result<Probe> {
     if let Some(session) = cached {
-        if let Ok(output) = exec(&session) {
+        if let Ok(output) = exec(&session, thread_pid) {
             return Ok(Probe {
                 session,
-                metrics: parse(&output)?,
+                metrics: parse(&output, thread_pid)?,
             });
         }
     }
     let session = crate::infra::ssh::connect_session(host, known_hosts, None, None, None)?;
-    let output = exec(&session).context("远程采集失败")?;
+    let output = exec(&session, thread_pid).context("远程采集失败")?;
     Ok(Probe {
         session,
-        metrics: parse(&output)?,
+        metrics: parse(&output, thread_pid)?,
     })
 }
 
-fn exec(session: &Connection) -> Result<String> {
+fn exec(session: &Connection, thread_pid: Option<u32>) -> Result<String> {
     let mut channel = session.channel_session().context("无法打开 SSH 通道")?;
     channel.exec("sh").context("无法启动远程 shell")?;
     channel.write_all(PROBE_SCRIPT.as_bytes())?;
+    if let Some(pid) = thread_pid {
+        writeln!(
+            channel,
+            "echo __PIXIU_THREADS__\nLC_ALL=C ps -L -p {pid} -o lwp=,pcpu=,state=,comm= 2>/dev/null || :"
+        )?;
+    }
     channel.send_eof()?;
     let mut stdout = String::new();
     channel.read_to_string(&mut stdout)?;
@@ -151,7 +170,7 @@ fn exec(session: &Connection) -> Result<String> {
     Ok(stdout)
 }
 
-fn parse(output: &str) -> Result<HostMetrics> {
+fn parse(output: &str, thread_pid: Option<u32>) -> Result<HostMetrics> {
     let line = output
         .lines()
         .find(|line| line.starts_with("uptime="))
@@ -165,7 +184,22 @@ fn parse(output: &str) -> Result<HostMetrics> {
             {
                 return None;
             }
-            Some(lines.lines().filter_map(parse_process).collect())
+            let (rows, threads) = lines
+                .split_once("\n__PIXIU_THREADS__\n")
+                .unwrap_or((lines, ""));
+            let mut processes: Vec<_> = rows.lines().filter_map(parse_process).collect();
+            if let Some(pid) = thread_pid
+                && let Some(process) = processes.iter_mut().find(|p| p.pid == pid)
+            {
+                let mut items: Vec<_> = threads.lines().filter_map(parse_thread).collect();
+                items.sort_by(|a, b| {
+                    b.cpu_percent
+                        .total_cmp(&a.cpu_percent)
+                        .then(a.tid.cmp(&b.tid))
+                });
+                process.threads = Some(items);
+            }
+            Some(processes)
         });
     let fields: HashMap<&str, &str> = line
         .split_whitespace()
@@ -216,6 +250,7 @@ fn parse_process(line: &str) -> Option<ProcessMetrics> {
     let memory_percent = fields.next()?.parse::<f64>().ok()?;
     let rss_kb = fields.next()?.parse::<u64>().ok()?;
     let state = fields.next()?.to_owned();
+    let thread_count = fields.next()?.parse().ok()?;
     let command = fields.collect::<Vec<_>>().join(" ");
     if pid == 0 || !cpu_percent.is_finite() || !memory_percent.is_finite() {
         return None;
@@ -227,7 +262,23 @@ fn parse_process(line: &str) -> Option<ProcessMetrics> {
         memory_percent,
         rss_kb,
         state,
+        thread_count,
         command,
+        threads: None,
+    })
+}
+
+fn parse_thread(line: &str) -> Option<ThreadMetrics> {
+    let mut fields = line.split_whitespace();
+    let tid = fields.next()?.parse::<u32>().ok()?;
+    let cpu_percent = fields.next()?.parse::<f64>().ok()?;
+    let state = fields.next()?.to_owned();
+    let name = fields.collect::<Vec<_>>().join(" ");
+    (tid > 0 && cpu_percent.is_finite()).then_some(ThreadMetrics {
+        tid,
+        cpu_percent,
+        state,
+        name,
     })
 }
 
@@ -237,23 +288,46 @@ mod tests {
 
     #[test]
     fn parses_process_fields_and_command() {
-        let process = parse_process(" 42 root 12.5 1.2 2048 S /usr/bin/app --name=a b").unwrap();
+        let process = parse_process(" 42 root 12.5 1.2 2048 S 3 /usr/bin/app --name=a b").unwrap();
         assert_eq!(process.pid, 42);
         assert_eq!(process.cpu_percent, 12.5);
         assert_eq!(process.rss_kb, 2048);
+        assert_eq!(process.thread_count, 3);
         assert_eq!(process.command, "/usr/bin/app --name=a b");
         assert!(parse_process("bad input").is_none());
-        assert!(parse_process("42 root NaN 1.2 2048 S app").is_none());
+        assert!(parse_process("42 root NaN 1.2 2048 S 1 app").is_none());
+    }
+
+    #[test]
+    fn threads_only_belong_to_the_requested_process() {
+        let sample = "uptime=1 cpu=1\n__PIXIU_PROCESSES__\n\
+            42 root 1.0 0.1 2048 S 2 app\n50 root 0.0 0.1 512 S 1 other\n\
+            __PIXIU_THREADS__\n42 0.0 S main\n43 12.5 R worker pool\n44 NaN S bad\n";
+        let rows = parse(sample, Some(42)).unwrap().processes.unwrap();
+        let threads = rows[0].threads.as_ref().unwrap();
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].tid, 43);
+        assert_eq!(threads[0].name, "worker pool");
+        assert!(rows[1].threads.is_none());
+        let rows = parse(sample, Some(99)).unwrap().processes.unwrap();
+        assert!(rows.iter().all(|p| p.threads.is_none()));
     }
 
     #[test]
     fn process_collection_failure_does_not_hide_host_metrics() {
-        let metrics =
-            parse("uptime=1 cpu=1\n__PIXIU_PROCESSES__\n__PIXIU_PROCESS_UNAVAILABLE__\n").unwrap();
+        let metrics = parse(
+            "uptime=1 cpu=1\n__PIXIU_PROCESSES__\n__PIXIU_PROCESS_UNAVAILABLE__\n",
+            None,
+        )
+        .unwrap();
         assert!(metrics.processes.is_none());
-        let metrics =
-            parse("uptime=1 cpu=1\n__PIXIU_PROCESSES__\n42 root 1.0 0.1 2048 S app --flag=value\n")
-                .unwrap();
-        assert_eq!(metrics.processes.unwrap()[0].pid, 42);
+        let metrics = parse(
+            "uptime=1 cpu=1\n__PIXIU_PROCESSES__\n42 root 1.0 0.1 2048 S 1 app --flag=value\n",
+            Some(42),
+        )
+        .unwrap();
+        let rows = metrics.processes.unwrap();
+        assert_eq!(rows[0].pid, 42);
+        assert!(rows[0].threads.as_ref().unwrap().is_empty());
     }
 }

@@ -8972,6 +8972,7 @@ body .host-search-dialog > .host-search-results {
   overflow-x: auto;
 }
 .monitor-process-table {
+  --metric-width: 64px;
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
@@ -8986,13 +8987,100 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-process-table th:nth-child(2),
 .monitor-process-table th:nth-child(3) {
-  width: 64px;
+  width: var(--metric-width);
   text-align: right;
 }
 .monitor-process-table td {
   padding: 8px 4px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+.monitor-process-row,
+.monitor-process-toggle {
+  cursor: pointer;
+}
+.monitor-process-row:hover {
+  background: var(--hover);
+}
+.monitor-process-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+}
+.monitor-process-toggle svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.monitor-process-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+  color: var(--primary);
+}
+.monitor-process-table .monitor-thread-cell {
+  --thread-indent: 21px;
+  padding: 4px 0 6px;
+}
+.monitor-thread-list {
+  margin-left: var(--thread-indent);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-thread-list li {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) repeat(2, var(--metric-width));
+  align-items: center;
+  min-height: 25px;
+  padding-left: 16px;
+}
+.monitor-thread-list li::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 50% 0;
+  width: 10px;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.monitor-thread-list li:not(:last-child) {
+  box-shadow: inset 1px 0 var(--border);
+}
+.monitor-thread-list li:hover {
+  background: var(--hover);
+}
+.monitor-thread-id {
+  margin-right: 8px;
+}
+.monitor-thread-list .monitor-process-number,
+.monitor-thread-state {
+  padding-right: 4px;
+  text-align: right;
+}
+.monitor-thread-list .monitor-process-number {
+  color: var(--foreground);
+}
+.monitor-thread-state[data-state="R"] {
+  color: var(--tone-teal);
+}
+.monitor-thread-state[data-state="D"] {
+  color: var(--tone-amber);
+}
+.monitor-thread-more {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: var(--thread-indent);
+  height: 24px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  cursor: pointer;
+}
+.monitor-thread-more:hover {
+  color: var(--primary);
+}
+.monitor-thread-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 .monitor-process-command {
   overflow: hidden;
@@ -9002,13 +9090,14 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-process-detail {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   margin-top: 3px;
+  padding-left: 17px;
   color: var(--muted-foreground);
   font-size: 10px;
 }
-.monitor-process-detail span {
+.monitor-process-detail span[title] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -9017,7 +9106,7 @@ body .host-search-dialog > .host-search-results {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.monitor-process-number small {
+.monitor-process-table small {
   color: var(--muted-foreground);
   font-size: 10px;
 }

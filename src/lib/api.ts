@@ -251,6 +251,12 @@ export interface FileItem {
   permissions?: string;
   modifiedAt?: string;
 }
+export interface ThreadMetrics {
+  tid: number;
+  cpuPercent: number;
+  state: string;
+  name: string;
+}
 export interface ProcessMetrics {
   pid: number;
   user: string;
@@ -258,6 +264,8 @@ export interface ProcessMetrics {
   memoryPercent: number;
   rssKb: number;
   state: string;
+  threadCount: number;
+  threads?: ThreadMetrics[];
   command: string;
 }
 export interface HostMetrics {
@@ -287,8 +295,8 @@ export interface HostMetrics {
   tcpTotal: number;
   processes: ProcessMetrics[] | null;
 }
-export function hostMetrics(hostId: string, monitorId: string, terminalId?: string) {
-  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId, terminalId });
+export function hostMetrics(hostId: string, monitorId: string, terminalId?: string, threadPid?: number) {
+  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId, terminalId, threadPid });
 }
 export function stopHostMetrics(hostId: string, monitorId: string) {
   return command<void>("host_metrics_stop", { hostId, monitorId });
