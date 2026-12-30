@@ -3,18 +3,62 @@
     "id": "kubernetes", "name": "Kubernetes", "endpoint": "https://cluster.example.com:6443",
     "ssh": { "program": "kubectl", "local": "kubectl 当前上下文" },
     "tools": {
+      "k8s_inventory": { "label": "发现 API 组、可列举资源及 CRD；按 apiVersion 和资源复数名查对象名称、创建时间、阶段和就绪状态，支持 PVC、PV、Ingress 等。仅元数据和状态。", "facts": ["cluster_inventory"], "evidence": "lookup" },
       "k8s_nodes": { "label": "节点就绪状态和资源压力", "facts": ["cluster_nodes", "other"] },
-      "k8s_pods": { "label": "Pod 就绪情况、异常与容器上次退出", "facts": ["cluster_pods", "other"] },
-      "k8s_warnings": { "label": "Warning 事件原因和发生时间", "facts": ["cluster_events", "other"] },
-      "k8s_services": { "label": "发现集群 Service 名称、命名空间与服务端口", "facts": ["cluster_services"] }
+      "k8s_pods": { "label": "Pod 就绪情况、异常与容器上次退出，明细含实际节点绑定", "facts": ["cluster_pods", "other"], "evidence": "records" },
+      "k8s_resources": {
+        "label": "工作负载、副本及控制器归属，支持按命名空间和名称筛选。pods 返回实际节点绑定及控制器，追溯 Deployment 还需 replicasets", "facts": ["cluster_resources"], "evidence": "lookup",
+        "resources": {
+          "pods": { "api": "v1", "columns": {}, "references": { "spec.nodeName": "绑定节点" } },
+          "deployments": { "api": "apps/v1", "columns": { "spec.replicas": "期望", "status.readyReplicas": "就绪", "status.availableReplicas": "可用", "status.updatedReplicas": "已更新" } },
+          "statefulsets": { "api": "apps/v1", "columns": { "spec.replicas": "期望", "status.readyReplicas": "就绪", "status.updatedReplicas": "已更新" } },
+          "daemonsets": { "api": "apps/v1", "columns": { "status.desiredNumberScheduled": "期望", "status.numberReady": "就绪", "status.numberUnavailable": "不可用" } },
+          "replicasets": { "api": "apps/v1", "columns": { "spec.replicas": "期望", "status.readyReplicas": "就绪", "status.availableReplicas": "可用" } },
+          "jobs": { "api": "batch/v1", "columns": { "status.active": "运行中", "status.succeeded": "成功", "status.failed": "失败" } },
+          "horizontalpodautoscalers": { "api": "autoscaling/v2", "columns": { "status.currentReplicas": "当前", "status.desiredReplicas": "期望", "spec.maxReplicas": "上限" } }
+        }
+      },
+      "k8s_metrics": { "label": "当前 CPU、内存用量及排行，按 Pod、容器、命名空间或节点汇总。仅瞬时值，不支持历史趋势", "facts": ["resource_metrics"], "ranking": true },
+      "k8s_warnings": { "label": "Warning 事件原因和发生时间", "facts": ["cluster_events", "other"], "evidence": "records" },
+      "k8s_services": { "label": "发现集群 Service 名称、命名空间与服务端口", "facts": ["cluster_services"], "evidence": "lookup" }
     }
   },
   {
     "id": "redis", "name": "Redis", "endpoint": "rediss://cache.example.com:6379",
     "ssh": { "program": "redis-cli", "port": 6379 },
     "tools": {
-      "redis_memory": { "label": "内存使用、峰值与内存上限", "facts": ["redis_memory", "other"] },
-      "redis_stats": { "label": "连接、拒绝、命中、淘汰与吞吐", "facts": ["redis_stats", "other"] }
+      "redis_inspect": { "label": "只读统计：按 INFO 分区及字段前缀动态查询数值（含命令统计、键空间、错误统计），或查慢日志条数、当前库键数。不读取键值和慢日志原文。", "facts": ["redis_inspect"] },
+      "redis_info": {
+        "label": "按分区查询 Redis：clients 当前连接/阻塞，replication 复制，persistence 持久化，memory 内存，stats 累计统计，cpu CPU",
+        "facts": ["redis_info"],
+        "sections": {
+          "clients": ["connected_clients", "blocked_clients", "maxclients", "tracking_clients"],
+          "replication": ["connected_slaves", "master_repl_offset", "slave_repl_offset", "master_sync_in_progress", "repl_backlog_size"],
+          "persistence": ["aof_enabled", "rdb_changes_since_last_save", "rdb_bgsave_in_progress", "aof_rewrite_in_progress", "rdb_last_save_time"],
+          "memory": ["used_memory", "used_memory_dataset", "used_memory_rss", "used_memory_peak", "maxmemory", "mem_fragmentation_ratio"],
+          "stats": ["total_connections_received", "rejected_connections", "instantaneous_ops_per_sec", "evicted_keys", "keyspace_hits", "keyspace_misses"],
+          "cpu": ["used_cpu_sys", "used_cpu_user"]
+        },
+        "fields": {
+          "connected_clients": "当前客户端连接（含本次查询）", "blocked_clients": "阻塞客户端", "maxclients": "连接上限",
+          "tracking_clients": "跟踪客户端", "connected_slaves": "从库数", "master_repl_offset": "主库复制偏移",
+          "slave_repl_offset": "从库复制偏移", "master_sync_in_progress": "正在同步", "repl_backlog_size": "复制缓冲区字节",
+          "aof_enabled": "AOF 已启用", "rdb_changes_since_last_save": "上次持久化后变更", "rdb_bgsave_in_progress": "正在保存快照",
+          "aof_rewrite_in_progress": "AOF 正在重写", "rdb_last_save_time": "最后保存时间（Unix 秒）",
+          "used_memory": "已用内存", "used_memory_dataset": "数据集内存", "used_memory_rss": "常驻内存", "used_memory_peak": "内存峰值",
+          "maxmemory": "内存上限", "mem_fragmentation_ratio": "内存碎片比", "total_connections_received": "累计连接",
+          "rejected_connections": "累计拒绝连接", "instantaneous_ops_per_sec": "每秒操作数", "evicted_keys": "累计淘汰键",
+          "keyspace_hits": "缓存命中", "keyspace_misses": "缓存未命中", "used_cpu_sys": "系统 CPU 秒", "used_cpu_user": "用户 CPU 秒"
+        }
+      },
+      "redis_memory": {
+        "label": "内存使用、峰值与内存上限", "facts": ["redis_memory", "other"], "section": "memory",
+        "fields": { "used_memory": "已用内存", "used_memory_rss": "常驻内存", "used_memory_peak": "内存峰值", "maxmemory": "内存上限", "mem_fragmentation_ratio": "内存碎片比" }
+      },
+      "redis_stats": {
+        "label": "累计连接次数、拒绝、命中、淘汰与吞吐；当前在线数量另查 INFO clients", "facts": ["redis_stats", "other"], "section": "stats",
+        "fields": { "total_connections_received": "累计连接", "rejected_connections": "累计拒绝连接", "instantaneous_ops_per_sec": "每秒操作数", "evicted_keys": "累计淘汰键", "keyspace_hits": "缓存命中", "keyspace_misses": "缓存未命中" }
+      }
     }
   },
   {
@@ -22,7 +66,9 @@
     "ssh": { "program": "curl", "port": 9090 },
     "proxy": { "selectors": ["prometheus", "prometheus-server"], "roles": ["server", "prometheus"] },
     "tools": {
+      "prometheus_query": { "label": "动态 PromQL：按指标名、精确标签、窗口函数、聚合和分组查询数值或趋势。指标不存在时不代表数值为零。", "facts": ["metric_query"], "evidence": "window" },
       "prometheus_targets": { "label": "按任务统计抓取目标的在线与离线数量", "facts": ["targets", "other"], "groupBy": ["namespace"] },
+      "prometheus_metrics": { "label": "指标排行、窗口统计和历史趋势图。支持 Pod、容器和命名空间 CPU 与内存，range 一次返回末值排行和对应时间序列", "facts": ["resource_metrics"], "ranking": true, "evidence": "window" },
       "prometheus_alerts": { "label": "按状态统计活跃告警", "facts": ["alerts", "other"], "groupBy": ["alertname", "severity", "namespace", "job"] }
     }
   },
@@ -30,7 +76,7 @@
     "id": "grafana", "name": "Grafana", "endpoint": "https://grafana.example.com",
     "ssh": { "program": "curl", "port": 3000 },
     "tools": {
-      "grafana_health": { "label": "服务版本与数据库连接状态", "facts": ["grafana_health", "other"] },
+      "grafana_health": { "label": "服务版本与数据库连接状态", "facts": ["grafana_health", "other"], "fields": { "database": "数据库连接", "version": "版本" } },
       "grafana_dashboards": { "label": "可见仪表盘数量", "facts": ["grafana_dashboards", "other"] }
     }
   },
@@ -38,55 +84,94 @@
     "id": "mysql", "name": "MySQL", "endpoint": "mysqls://db.example.com:3306",
     "ssh": { "program": "mysql", "local": "本机 Unix Socket" },
     "tools": {
-      "mysql_status": { "label": "运行时间、连接、查询和慢查询计数", "facts": ["mysql_status", "other"] },
-      "mysql_innodb": { "label": "InnoDB 行锁等待、死锁和缓冲池指标", "facts": ["mysql_innodb", "other"] }
+      "mysql_query": { "label": "只读 SQL：按系统视图、字段和分组聚合查询运行统计，不读取业务行、账号或 SQL 正文。", "facts": ["mysql_query"] },
+      "mysql_status": {
+        "label": "运行时间、连接、查询和慢查询计数", "facts": ["mysql_status", "other"],
+        "fields": { "Uptime": "运行时间", "Threads_connected": "当前连接", "Threads_running": "活跃线程", "Max_used_connections": "连接峰值", "Aborted_connects": "连接失败", "Slow_queries": "累计慢查询", "Questions": "累计请求" }
+      },
+      "mysql_innodb": {
+        "label": "InnoDB 行锁等待、死锁和缓冲池指标", "facts": ["mysql_innodb", "other"],
+        "fields": { "Innodb_row_lock_waits": "累计行锁等待", "Innodb_row_lock_current_waits": "当前行锁等待", "Innodb_deadlocks": "累计死锁", "Innodb_buffer_pool_reads": "缓冲池物理读", "Innodb_buffer_pool_read_requests": "缓冲池读请求" }
+      }
     }
   },
   {
     "id": "kafka", "name": "Kafka", "endpoint": "kafkas://broker.example.com:9093",
     "ssh": { "port": 9092 },
     "tools": {
-      "kafka_metadata": { "label": "Broker、主题、分区、缺失 Leader 和副本不同步统计", "facts": ["kafka_metadata", "other"] }
+      "kafka_inspect": { "label": "原生 Kafka 元数据查询，按 Broker 汇总 Leader 和副本分布，或按指定主题列出分区的 Leader、副本及 ISR。", "facts": ["kafka_inspect"] },
+      "kafka_metadata": {
+        "label": "Broker、主题、分区、缺失 Leader 和副本不同步统计", "facts": ["kafka_metadata", "other"],
+        "fields": { "brokers": "Broker", "controllerKnown": "已识别控制器", "visibleTopics": "可见主题", "partitions": "分区", "leaderless": "缺失 Leader", "underReplicated": "副本不同步", "offlineReplicas": "离线副本", "metadataErrors": "元数据错误" }
+      }
     }
   },
   {
     "id": "nginx", "name": "Nginx", "endpoint": "https://web.example.com",
     "ssh": { "program": "curl", "port": 80 },
     "tools": {
-      "nginx_status": { "label": "stub_status 连接和累计请求", "facts": ["nginx_status"] },
-      "nginx_config": { "label": "默认 nginx.conf 指令概览（非语法校验）", "facts": ["nginx_config"], "ssh": { "program": "awk", "local": "默认配置", "file": "/etc/nginx/nginx.conf" } },
-      "nginx_access": { "label": "默认访问日志最近 1000 行的 5xx、502、504", "facts": ["nginx_access"], "ssh": { "program": "awk", "local": "默认访问日志", "file": "/var/log/nginx/access.log", "requires": ["tail"] } },
-      "nginx_upstream": { "label": "默认错误日志最近 1000 行的上游异常", "facts": ["nginx_upstream"], "ssh": { "program": "awk", "local": "默认错误日志", "file": "/var/log/nginx/error.log", "requires": ["tail"] } }
+      "nginx_status": {
+        "label": "stub_status 连接和累计请求", "facts": ["nginx_status"],
+        "fields": { "active": "当前连接", "accepted": "累计接受连接", "handled": "累计处理连接", "requests": "累计请求", "reading": "读取中", "writing": "写入中", "waiting": "空闲等待" }
+      },
+      "nginx_config": {
+        "label": "默认 nginx.conf 指令概览（非语法校验）", "facts": ["nginx_config"], "ssh": { "program": "awk", "local": "默认配置", "file": "/etc/nginx/nginx.conf" },
+        "fields": { "includes": "include 指令", "listeners": "listen 指令", "proxies": "proxy_pass 指令", "statusPages": "stub_status 指令" }
+      },
+      "nginx_access": {
+        "evidence": "records",
+        "label": "默认访问日志最近 1000 行的 5xx、502、504", "facts": ["nginx_access"], "ssh": { "program": "awk", "local": "默认访问日志", "file": "/var/log/nginx/access.log", "requires": ["tail"] },
+        "fields": { "sampleLines": "采样行数", "parsedLines": "已解析行数", "http5xx": "5xx 合计", "http502": "其中 502", "http504": "其中 504" }
+      },
+      "nginx_upstream": {
+        "evidence": "records",
+        "label": "默认错误日志最近 1000 行的上游异常", "facts": ["nginx_upstream"], "ssh": { "program": "awk", "local": "默认错误日志", "file": "/var/log/nginx/error.log", "requires": ["tail"] },
+        "fields": { "sampleLines": "采样行数", "upstreamTimeouts": "上游超时", "upstreamRefused": "上游拒绝连接", "upstreamClosed": "上游提前关闭" }
+      }
     }
   },
   {
     "id": "postgresql", "name": "PostgreSQL", "endpoint": "postgresqls://db.example.com:5432/postgres",
     "ssh": { "program": "psql", "local": "本机 Unix Socket · postgres" },
     "tools": {
-      "postgresql_activity": { "label": "客户端连接、可见活跃查询、运行超过 5 秒的查询和锁等待", "facts": ["postgresql_activity"] },
-      "postgresql_database": { "label": "当前数据库累计死锁和缓冲区命中", "facts": ["postgresql_database"] },
-      "postgresql_replication": { "label": "恢复模式、下游复制连接和已报告的回放延迟", "facts": ["postgresql_replication"] }
+      "postgresql_query": { "label": "只读 SQL：按系统视图、字段和分组聚合查询运行统计，不读取业务行、账号或 SQL 正文。", "facts": ["postgresql_query"] },
+      "postgresql_activity": {
+        "label": "客户端连接、可见活跃查询、运行超过 5 秒的查询和锁等待", "facts": ["postgresql_activity"],
+        "fields": { "clientSessions": "客户端会话", "activeSessions": "可见活跃会话", "hiddenSessions": "状态不可见", "longRunning": "执行超过 5 秒", "lockWaiters": "等待锁的会话" }
+      },
+      "postgresql_database": {
+        "label": "当前数据库累计死锁和缓冲区命中", "facts": ["postgresql_database"],
+        "fields": { "deadlocks": "累计死锁", "blockHits": "缓冲区命中", "blockReads": "读取块数" }
+      },
+      "postgresql_replication": {
+        "label": "恢复模式、下游复制连接和已报告的回放延迟", "facts": ["postgresql_replication"],
+        "fields": { "inRecovery": "恢复模式", "replicaLinks": "下游复制连接", "streamingLinks": "流式传输中", "lagSamples": "已报告延迟", "maxReplayLagMs": "最大回放延迟" }
+      }
     }
   },
   {
     "id": "rabbitmq", "name": "RabbitMQ", "endpoint": "https://mq.example.com:15671",
     "ssh": { "program": "curl", "port": 15672 },
     "tools": {
-      "rabbitmq_overview": { "label": "队列、连接、消费者和待消费消息", "facts": ["rabbitmq_overview"] }
+      "rabbitmq_overview": { "label": "队列、连接、消费者和待消费消息", "facts": ["rabbitmq_overview"], "fields": { "queues": "队列", "consumers": "消费者", "connections": "当前连接", "ready": "待消费消息", "unacked": "未确认消息" } }
     }
   },
   {
     "id": "elasticsearch", "name": "Elasticsearch", "endpoint": "https://search.example.com:9200",
     "ssh": { "program": "curl", "port": 9200 },
     "tools": {
-      "elasticsearch_health": { "label": "集群健康、节点和分片分配", "facts": ["elasticsearch_health"] }
+      "elasticsearch_stats": { "label": "只读 Elasticsearch 统计 API，按索引统计类别和可选索引名或节点统计类别查数值，不读取文档。", "facts": ["elasticsearch_stats"] },
+      "elasticsearch_health": {
+        "label": "集群健康、节点和分片分配", "facts": ["elasticsearch_health"],
+        "fields": { "health": "集群状态", "timedOut": "查询超时", "nodes": "节点", "dataNodes": "数据节点", "activeShards": "活跃分片", "unassignedShards": "未分配分片" }
+      }
     }
   },
   {
     "id": "mongodb", "name": "MongoDB",
     "ssh": { "program": "mongosh", "port": 27017 },
     "tools": {
-      "mongodb_status": { "label": "当前连接、可用连接和常驻内存", "facts": ["mongodb_status"] }
+      "mongodb_status": { "label": "当前连接、可用连接和常驻内存", "facts": ["mongodb_status"], "fields": { "connections": "当前连接", "availableConnections": "可用连接", "residentMiB": "常驻内存" } }
     }
   }
 ]

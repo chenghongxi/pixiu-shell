@@ -1,17 +1,3 @@
-export function hasDiagnosticPrompt(raw: string): boolean {
-  /* oxlint-disable eslint/no-control-regex */
-  const text = raw
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\r\n?/g, "\n");
-  /* oxlint-enable eslint/no-control-regex */
-  const line = text.slice(text.lastIndexOf("\n") + 1).trimEnd();
-  return (
-    /(?:^|\s)[\w.-]+@[\w.-]+:\s*(?:\/|~)[^\s]*?[#$%]\s*$/.test(line) ||
-    /(?:^|\s)(?:\/|~)[^\s]*?\s*[#$%]\s*$/.test(line) ||
-    /(?:^|\s)(?:➜|❯)\s+[~/.][^\s]*\s*$/u.test(line)
-  );
-}
 const processSorts = ["sort -k3nr", "sort -k4nr"];
 export function isAutomaticReadOnly(value: string): boolean {
   if (value === "docker ps -a --format '{{.Names}} {{.State}} {{.Ports}}'")

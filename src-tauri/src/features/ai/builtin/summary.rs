@@ -29,6 +29,9 @@ fn cluster(name: &str, data: &Value, view: &mut Value) -> Option<(String, Vec<St
     view["completed"] = json!(data["completed"].as_u64());
     view["morePages"] = json!(data["morePages"].as_bool()?);
     view["truncated"] = json!(data["detailsTruncated"].as_bool()?);
+    if sampled == 0 && view["morePages"] == false && view["truncated"] == false {
+        view["completeList"] = json!(true);
+    }
     if data["morePages"].as_bool()? {
         lines[0].push_str("（仅当前页，不代表全部资源）");
     } else if data["detailsTruncated"].as_bool()? {
@@ -65,6 +68,15 @@ fn cluster(name: &str, data: &Value, view: &mut Value) -> Option<(String, Vec<St
         "details"
     };
     let mut rows = Vec::new();
+    let mut events = Vec::new();
+    fn binding(row: &Value) -> Option<&str> {
+        if row["node"].is_null() {
+            return Some("未知");
+        }
+        row["node"]
+            .as_str()
+            .filter(|s| super::resources::object_name(s))
+    }
     for row in data[key].as_array()? {
         let list = |key: &str| -> Option<String> {
             Some(
@@ -100,20 +112,26 @@ fn cluster(name: &str, data: &Value, view: &mut Value) -> Option<(String, Vec<St
             }
             "k8s_pods" => {
                 let id = object(row, "pod")?;
+                let node = binding(row)?;
                 let phase = identifier(&row["phase"])?;
                 let ready = row["ready"].as_bool()?;
                 let waiting = list("waiting")?;
                 rows.push(json!([
-                    id,
+                    format!("{id}\n节点：{node}"),
                     format!("{phase} · {}", if ready { "就绪" } else { "未就绪" }),
                     waiting
                 ]));
-                format!("{id} {phase} Ready={ready} 等待={waiting}")
+                format!("{id} 绑定节点={node} {phase} Ready={ready} 等待={waiting}")
             }
             _ => {
                 let id = object(row, "object")?;
                 let reason = identifier(&row["reason"])?;
                 let at = timestamp(&row["at"])?;
+                if at != "时间未知" {
+                    events.push(
+                        json!({"eventAt":at,"object":id,"detail":format!("Warning · {reason}")}),
+                    );
+                }
                 rows.push(json!([id, reason, at]));
                 format!("{id} {reason} {at}")
             }
@@ -136,6 +154,7 @@ fn cluster(name: &str, data: &Value, view: &mut Value) -> Option<(String, Vec<St
         let mut restarts = Vec::new();
         for row in data["restarts"].as_array()? {
             let pod = object(row, "pod")?;
+            let node = binding(row)?;
             let container = identifier(&row["container"])?;
             let count = row["count"].as_u64()?;
             let reason = identifier(&row["lastReason"])?;
@@ -143,18 +162,24 @@ fn cluster(name: &str, data: &Value, view: &mut Value) -> Option<(String, Vec<St
                 .as_i64()
                 .map_or_else(|| "未知".into(), |n| n.to_string());
             let at = timestamp(&row["finishedAt"])?;
+            if at != "时间未知" {
+                events.push(json!({"eventAt":at,"object":format!("{pod}/{container}"),"detail":format!("上次退出 · {reason} (exit {code})")}));
+            }
             restarts.push(json!([
-                format!("{pod}\n{container}"),
+                format!("{pod}\n{container}\n节点：{node}"),
                 format!("{count} 次 · {reason} (exit {code})"),
                 at
             ]));
             lines.push(format!(
-                "{pod} {container} 重启 {count} 次，上次 {reason} exit={code} {at}"
+                "{pod} {container} 绑定节点={node} 重启 {count} 次，上次 {reason} exit={code} {at}"
             ));
         }
         view["restarts"] = json!(restarts);
         view["restartedContainers"] = json!(containers);
         view["restartTotal"] = json!(total);
+    }
+    if !events.is_empty() {
+        view["events"] = json!(events);
     }
     Some((lines.join("\n"), subjects))
 }
@@ -166,7 +191,7 @@ pub(in crate::features::ai) fn share(step: &mut Value, output: &str) -> Option<(
         return None;
     }
     let data: Value = serde_json::from_str(output).ok()?;
-    let mut view = json!({"tool":name,"at":step["observedAt"]});
+    let mut view = json!({"tool":name,"at":step["observedAt"],"origin":source.id()});
     let prefix = match source {
         Source::Cluster(target) => Some(format!("Kubernetes · {target}")),
         Source::Host if call.tool.host().program.as_deref() == Some("curl") => {
@@ -179,9 +204,105 @@ pub(in crate::features::ai) fn share(step: &mut Value, output: &str) -> Option<(
         _ => None,
     };
     let mut text = match name {
+        _ if call.read.is_some() => {
+            let read = call.read?;
+            let columns = data["columns"].as_array()?;
+            let rows = data["rows"].as_array()?;
+            if rows.len() > 20
+                || columns.is_empty()
+                || columns.len() > 5
+                || !columns
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| s.len() <= 128))
+                || !rows.iter().all(|r| {
+                    r.as_array().is_some_and(|values| {
+                        values.len() == columns.len()
+                            && values.iter().all(|v| {
+                                v.as_str().is_some_and(|s| {
+                                    s.len() <= 320 && !s.chars().any(char::is_control)
+                                })
+                            })
+                    })
+                })
+            {
+                return None;
+            }
+            let title = format!("{} · {}", call.tool.provider.name, call.label());
+            view["title"] = json!(title);
+            view["columns"] = json!(columns);
+            view["rows"] = json!(rows);
+            view["scope"] = json!(call.scope());
+            let truncated = data["truncated"].as_bool()?;
+            view["truncated"] = json!(truncated);
+            let mut trends = Vec::new();
+            if name == "prometheus_query" && read.args["range"].is_u64() {
+                view["metric"] = json!(call.label());
+                view["step"] = json!(data["step"].as_u64()?);
+                for row in rows.iter().take(5) {
+                    let id = row[0].as_str()?;
+                    let points = &data["series"][id];
+                    trends.push(super::metrics::trend(
+                        id,
+                        points,
+                        row[1].as_str()?.parse().ok()?,
+                    )?);
+                    view["series"][id] = points.clone();
+                }
+                if rows.len() > 5 {
+                    trends.push("仅前 5 组展示趋势，其余仅列末值。".into());
+                }
+            }
+            let note = if truncated {
+                "结果不完整，仅供参考"
+            } else if rows.is_empty() && name == "k8s_inventory" && !read.get("resource").is_empty()
+            {
+                view["completeList"] = json!(true);
+                "当前查询范围完整返回，匹配对象为 0 个，无需补查无关资源。"
+            } else if rows.is_empty()
+                && name == "redis_inspect"
+                && read.get("section") == "keyspace"
+                && read.get("prefix").is_empty()
+            {
+                view["completeList"] = json!(true);
+                "当前实例完整返回 Keyspace 分区，未报告非空数据库。不能据此推断配置的数据库数量。"
+            } else if rows.is_empty() {
+                "没有返回可用样本，不代表数值为零"
+            } else {
+                ""
+            };
+            format!(
+                "{title} {note}\n{}列：{}；数据：{}",
+                trends
+                    .into_iter()
+                    .map(|s| format!("{s}\n"))
+                    .collect::<String>(),
+                data["columns"],
+                data["rows"],
+            )
+        }
+        _ if call.resources.is_some() => {
+            let (text, subjects) = call.resources?.share(&data, &mut view)?;
+            step["links"] = view.as_object_mut()?.remove("links")?;
+            step["objects"] = subjects;
+            text
+        }
+        _ if call.ranking.is_some() => {
+            let text = call.ranking?.share(&data, &mut view)?;
+            step["objects"] = json!(
+                view["rows"]
+                    .as_array()?
+                    .iter()
+                    .map(|r| &r[0])
+                    .collect::<Vec<_>>()
+            );
+            text
+        }
         "k8s_nodes" | "k8s_pods" | "k8s_warnings" | "k8s_services" => {
             let (text, subjects) = cluster(name, &data, &mut view)?;
             step["objects"] = json!(subjects);
+            if let Some(events) = view.as_object_mut()?.remove("events") {
+                step["events"] = events;
+            }
             text
         }
         "prometheus_targets" | "prometheus_alerts" => {
@@ -264,10 +385,6 @@ pub(in crate::features::ai) fn share(step: &mut Value, output: &str) -> Option<(
                 summary
             }
         }
-        "grafana_health" => {
-            view["report"] = json!({"database":identifier(&data["database"])?,"version":identifier(&data["version"])?});
-            view["report"].to_string()
-        }
         "grafana_dashboards" => {
             let sampled = data["sampled"].as_u64()?;
             let truncated = data["truncated"].as_bool()?;
@@ -275,17 +392,28 @@ pub(in crate::features::ai) fn share(step: &mut Value, output: &str) -> Option<(
             view["truncated"] = json!(truncated);
             format!("可见仪表盘采样 {sampled} 个，截断={truncated}，标题未发送")
         }
-        "redis_memory" | "redis_stats" | "mysql_status" | "mysql_innodb" | "kafka_metadata" => {
-            let fields = data.as_object()?;
-            if fields.is_empty() || !fields.values().all(|v| v.is_number() || v.is_boolean()) {
+        _ => {
+            let report = call.select(data)?;
+            if !report
+                .as_object()?
+                .iter()
+                .all(|(key, value)| super::diagnostics::valid_field(key, value))
+            {
                 return None;
             }
-            view["report"] = data;
-            output.to_owned()
-        }
-        _ => {
-            let report = super::diagnostics::report(name, &data).ok()?;
-            let text = format!("{} · {}：{report}", call.tool.provider.name, call.label());
+            let missing = call.missing_fields(&report);
+            if call.section.is_some() {
+                view["title"] = json!(format!("{} · {}", call.tool.provider.name, call.label()));
+            }
+            let mut text = format!("{} · {}：{report}", call.tool.provider.name, call.label());
+            if !missing.is_empty() {
+                text.push_str(&format!("；未返回字段：{}", missing.join("、")));
+                view["missing"] = json!(missing);
+            }
+            view["scope"] = json!(call.scope());
+            if let Some(lines) = report["sampleLines"].as_u64() {
+                step["sampleLines"] = json!(lines);
+            }
             view["report"] = report;
             text
         }

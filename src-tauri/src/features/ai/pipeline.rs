@@ -90,6 +90,27 @@ fn filter(tokens: &[&str]) -> bool {
     }
 }
 
+// This only checks transport syntax. A program's effects require human review.
+pub(super) fn review(line: &str) -> Result<String> {
+    let mut tokens = line.split(' ');
+    let program = tokens.next().unwrap_or_default();
+    ensure!(
+        line.len() <= 2000
+            && program
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && word(program, 64, b"_.+-")
+            && tokens.all(|arg| !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.,:/@%+=-".contains(&b)))
+            && super::policy::redact(line) == line,
+        "只接受单个程序名和简单参数，禁止特殊字符或敏感内容"
+    );
+    Ok(line.to_owned())
+}
+
 pub(super) fn compile(line: &str) -> Result<String> {
     ensure!(
         line.len() <= 2000 && line.is_ascii() && !line.bytes().any(|b| b.is_ascii_control()),

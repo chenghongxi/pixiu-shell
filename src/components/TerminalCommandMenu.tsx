@@ -96,8 +96,10 @@ export function TerminalCommandMenu({
     }
   }
   async function paste(id: string | null, source?: HTMLElement) {
+    if (!valid(id)) return;
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await command<string>("terminal_clipboard_text");
+      if (!document.hasFocus()) return;
       if (source && !source.contains(document.activeElement)) return;
       if (text && valid(id)) onPaste(text);
     } catch (error) {
@@ -161,6 +163,7 @@ export function TerminalCommandMenu({
             </ContextMenu.Item>
             <ContextMenu.Item
               className="dropdown-menu-item"
+              disabled={!connected}
               {...shortcutProps(terminalPaste)}
               onSelect={() => void paste(opened.current)}
             >

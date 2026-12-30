@@ -37,14 +37,19 @@ const OPTIONS: &str =
     "-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog";
 
 pub(super) fn psql(name: &str) -> Result<String> {
-    let sql = sql(name)?.replace('\'', "'\\''");
-    Ok(format!(
-        "env -i PATH=\"$PATH\" PGCONNECT_TIMEOUT=5 PGOPTIONS='{OPTIONS}' psql -X -w -qAt -h /var/run/postgresql -p 5432 -d postgres -c '{sql}'"
-    ))
+    Ok(psql_query(sql(name)?))
+}
+
+pub(super) fn psql_query(sql: &str) -> String {
+    format!(
+        "env -i PATH=\"$PATH\" PGCONNECT_TIMEOUT=5 PGOPTIONS='{OPTIONS}' psql -X -w -qAt -F '\t' -h /var/run/postgresql -p 5432 -d postgres -c {}",
+        shell_words::quote(sql)
+    )
 }
 
 impl Handler {
-    pub(super) async fn postgres(&self, name: &str) -> Result<Value> {
+    pub(super) async fn postgres(&self, query: super::Query<'_>) -> Result<Value> {
+        let name = query.tool.name;
         use tokio_postgres::{Config, config::SslMode};
         let mut cfg = Config::new();
         let db = self.url.path().trim_start_matches('/');
@@ -69,6 +74,18 @@ impl Handler {
         }
         let tls = postgres_native_tls::MakeTlsConnector::new(native_tls::TlsConnector::new()?);
         let (client, connection) = cfg.connect(tls).await?;
+        if let Some(read) = query.read {
+            let statement = read.sql().context("invalid query")?;
+            let rows = tokio::select! {
+                result=client.query(&statement,&[])=>result?,
+                _=connection=>bail!("connection closed"),
+            };
+            return read.sql_report(
+                rows.iter()
+                    .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+                    .collect::<Result<_>>()?,
+            );
+        }
         let result = tokio::select! {
             result = client.query_one(sql(name)?, &[]) => result?,
             _ = connection => bail!("connection closed"),
@@ -79,68 +96,42 @@ impl Handler {
     }
 }
 
-// Apply the same whitelist again at the evidence boundary.
 pub(super) fn report(name: &str, data: &Value) -> Result<Value> {
-    let keys: &[&str] = match name {
-        "postgresql_activity" => &[
-            "clientSessions",
-            "hiddenSessions",
-            "activeSessions",
-            "longRunning",
-            "lockWaiters",
-        ],
-        "postgresql_database" => &["deadlocks", "blockHits", "blockReads"],
-        "postgresql_replication" => &["replicaLinks", "streamingLinks", "lagSamples"],
-        "nginx_status" => &[
-            "active", "accepted", "handled", "requests", "reading", "writing", "waiting",
-        ],
-        "nginx_access" => &[
-            "sampleLines",
-            "parsedLines",
-            "http5xx",
-            "http502",
-            "http504",
-        ],
-        "nginx_upstream" => &[
-            "sampleLines",
-            "upstreamTimeouts",
-            "upstreamRefused",
-            "upstreamClosed",
-        ],
-        "nginx_config" => &["includes", "listeners", "proxies", "statusPages"],
-        "rabbitmq_overview" => &["queues", "connections", "consumers", "ready", "unacked"],
-        "elasticsearch_health" => &["nodes", "dataNodes", "activeShards", "unassignedShards"],
-        "mongodb_status" => &["connections", "availableConnections", "residentMiB"],
-        _ => bail!("unknown report"),
-    };
+    let tool = super::ServiceTool::find(name).context("unknown report")?;
+    let fields = &tool.operation.fields;
+    ensure!(!fields.is_empty(), "missing report schema");
     let mut out = json!({});
-    for key in keys {
-        out[*key] = json!(data[*key].as_u64().context("invalid counter")?);
+    for key in fields.keys() {
+        if key == "maxReplayLagMs" && data["lagSamples"] == 0 {
+            continue;
+        }
+        let value = &data[key];
+        ensure!(valid_field(key, value), "invalid field");
+        out[key] = value.clone();
     }
-    match name {
-        "postgresql_replication" => {
-            out["inRecovery"] = json!(data["inRecovery"].as_bool().context("missing role")?);
-            if data["lagSamples"] != 0 {
-                out["maxReplayLagMs"] =
-                    json!(data["maxReplayLagMs"].as_u64().context("missing lag")?);
-            }
-        }
-        "elasticsearch_health" => {
-            ensure!(
-                matches!(data["health"].as_str(), Some("green" | "yellow" | "red")),
-                "invalid health"
-            );
-            out["health"] = data["health"].clone();
-            out["timedOut"] = json!(data["timedOut"].as_bool().context("missing timeout")?);
-        }
-        "nginx_access" => {
-            ensure!(
-                data["parsedLines"].as_u64() <= data["sampleLines"].as_u64()
-                    && data["http5xx"].as_u64() <= data["parsedLines"].as_u64(),
-                "invalid log counts"
-            );
-        }
-        _ => {}
+    if name == "nginx_access" {
+        ensure!(
+            data["parsedLines"].as_u64() <= data["sampleLines"].as_u64()
+                && data["http5xx"].as_u64() <= data["parsedLines"].as_u64(),
+            "invalid log counts"
+        );
     }
     Ok(out)
+}
+
+pub(super) fn valid_field(key: &str, value: &Value) -> bool {
+    match key {
+        "inRecovery" | "timedOut" | "controllerKnown" => value.is_boolean(),
+        "health" => matches!(value.as_str(), Some("green" | "yellow" | "red")),
+        "mem_fragmentation_ratio" | "used_cpu_sys" | "used_cpu_user" => {
+            value.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
+        }
+        "database" | "version" => value.as_str().is_some_and(|s| {
+            !s.is_empty()
+                && s.len() <= 80
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }),
+        _ => value.is_u64(),
+    }
 }

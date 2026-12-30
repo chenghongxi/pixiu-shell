@@ -27,8 +27,6 @@ export function AiContextReview({
 }) {
   const [draft, setDraft] = useState(initial);
   const [notice, setNotice] = useState("");
-  const returning = initial.include.evidence;
-  const explain = draft.action === "explain";
   const recent = draft.scope === "recent";
   const selection = draft.scope === "selection";
   const texts =
@@ -45,8 +43,7 @@ export function AiContextReview({
     texts.some((text) => !text.trim()) ||
     !draft.prompt.trim() ||
     (selection && !draft.selectedText.trim()) ||
-    (recent && !draft.recentOutput.trim()) ||
-    (returning && !draft.evidence.trim());
+    (recent && !draft.recentOutput.trim());
 
   function field(
     key:
@@ -57,8 +54,7 @@ export function AiContextReview({
       | "hostIp"
       | "currentCommand"
       | "cwd"
-      | "history"
-      | "evidence",
+      | "history",
     label: string,
   ) {
     return (
@@ -132,13 +128,7 @@ export function AiContextReview({
     >
       <DialogContent className="flex max-h-[85vh] flex-col gap-4 sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>
-            {explain
-              ? "确认发送执行计划"
-              : returning
-                ? "确认回传排查结果"
-                : "发送前预览"}
-          </DialogTitle>
+          <DialogTitle>发送前预览</DialogTitle>
           <DialogDescription className="break-all text-xs">
             网关：{draft.gatewayUrl} · 模型：{draft.model}
             <br />
@@ -147,92 +137,72 @@ export function AiContextReview({
           </DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-3 overflow-y-auto pr-1">
-          {returning &&
-            field("evidence", explain ? "MySQL 执行计划" : "待授权的排查结果")}
-          {(!returning || explain) && (
-            <>
-              {field(
-                "prompt",
-                explain
-                  ? "SQL"
-                  : draft.action === "diagnose"
-                    ? "排查目标"
-                    : "问题",
-              )}
-              {draft.attachments?.map((file, index) =>
-                "text" in file ? (
-                  <label key={index} className="grid min-w-0 gap-1.5 text-xs">
-                    {draft.commandIntent
-                      ? "命令库原文"
-                      : `文本附件 ${index + 1}`}
-                    <Textarea
-                      className="max-h-44 resize-y font-mono md:text-xs"
-                      value={file.text}
-                      spellCheck={false}
-                      onChange={(event) => {
-                        setDraft({
-                          ...draft,
-                          attachments: draft.attachments?.map((entry, i) =>
-                            i === index ? { text: event.target.value } : entry,
-                          ),
-                        });
-                        setNotice("");
-                      }}
-                    />
-                  </label>
-                ) : (
-                  <img
-                    key={index}
-                    src={file.image}
-                    alt={`图片附件 ${index + 1}`}
-                    className="max-h-32 max-w-full object-contain"
-                  />
-                ),
-              )}
-              {tooLarge && (
-                <p role="alert" className="text-xs text-destructive">
-                  文本附件合计不能超过 48 KiB
-                </p>
-              )}
-              {selection && field("selectedText", "选中文本")}
-              {recent && field("recentOutput", "最近输出")}
-              {overflow && (
-                <p role="alert" className="text-xs text-destructive">
-                  问题或选区过长，请删减后再确认
-                </p>
-              )}
-              {!explain && !selection && (recent || !!initial.history) && (
-                <div className="flex flex-wrap gap-x-4 gap-y-2">
-                  {draft.action !== "chat" && (
-                    <>
-                      {option("host", "主机标识", recent)}
-                      {option("cwd", "当前目录", recent && !!initial.cwd)}
-                      {option(
-                        "currentCommand",
-                        "当前命令",
-                        recent && !!initial.currentCommand,
-                      )}
-                    </>
-                  )}
-                  {option(
-                    "history",
-                    "历史对话",
-                    !!initial.history && !selection,
-                  )}
-                </div>
-              )}
-              {draft.include.host && (
+          {field("prompt", draft.action === "diagnose" ? "排查目标" : "问题")}
+          {draft.attachments?.map((file, index) =>
+            "text" in file ? (
+              <label key={index} className="grid min-w-0 gap-1.5 text-xs">
+                {draft.commandIntent ? "命令库原文" : `文本附件 ${index + 1}`}
+                <Textarea
+                  className="max-h-44 resize-y font-mono md:text-xs"
+                  value={file.text}
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setDraft({
+                      ...draft,
+                      attachments: draft.attachments?.map((entry, i) =>
+                        i === index ? { text: event.target.value } : entry,
+                      ),
+                    });
+                    setNotice("");
+                  }}
+                />
+              </label>
+            ) : (
+              <img
+                key={index}
+                src={file.image}
+                alt={`图片附件 ${index + 1}`}
+                className="max-h-32 max-w-full object-contain"
+              />
+            ),
+          )}
+          {tooLarge && (
+            <p role="alert" className="text-xs text-destructive">
+              文本附件合计不能超过 48 KiB
+            </p>
+          )}
+          {selection && field("selectedText", "选中文本")}
+          {recent && field("recentOutput", "最近输出")}
+          {overflow && (
+            <p role="alert" className="text-xs text-destructive">
+              问题或选区过长，请删减后再确认
+            </p>
+          )}
+          {!selection && (recent || !!initial.history) && (
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {draft.action !== "chat" && (
                 <>
-                  {field("hostName", "主机名")}
-                  {field("hostIp", "主机地址")}
+                  {option("host", "主机标识", recent)}
+                  {option("cwd", "当前目录", recent && !!initial.cwd)}
+                  {option(
+                    "currentCommand",
+                    "当前命令",
+                    recent && !!initial.currentCommand,
+                  )}
                 </>
               )}
-              {draft.include.cwd && field("cwd", "当前目录内容")}
-              {draft.include.currentCommand &&
-                field("currentCommand", "命令内容")}
-              {draft.include.history && field("history", "对话内容")}
+              {option("history", "历史对话", !!initial.history && !selection)}
+            </div>
+          )}
+          {draft.include.host && (
+            <>
+              {field("hostName", "主机名")}
+              {field("hostIp", "主机地址")}
             </>
           )}
+          {draft.include.cwd && field("cwd", "当前目录内容")}
+          {draft.include.currentCommand && field("currentCommand", "命令内容")}
+          {draft.include.history && field("history", "对话内容")}
           {notice && (
             <p className="text-xs text-destructive" role="alert">
               {notice}
@@ -241,11 +211,11 @@ export function AiContextReview({
         </div>
         <DialogFooter>
           <Button size="sm" variant="ghost" onClick={() => finish(null)}>
-            {returning ? "拒绝并停止" : "取消"}
+            取消
           </Button>
           <Button size="sm" disabled={invalid} onClick={confirm}>
             <Send />
-            {returning ? "允许回传" : "确认发送"}
+            确认发送
           </Button>
         </DialogFooter>
       </DialogContent>

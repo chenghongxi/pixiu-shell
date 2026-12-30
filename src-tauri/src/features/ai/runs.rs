@@ -3,13 +3,20 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 struct ActiveRun {
     terminal: Uuid,
     cancel: watch::Sender<bool>,
     token: Arc<()>,
+    steer: Option<mpsc::Sender<Instruction>>,
+    additions: usize,
+}
+
+pub(super) struct Instruction {
+    pub text: String,
+    pub applied: oneshot::Sender<()>,
 }
 
 #[derive(Default)]
@@ -26,10 +33,11 @@ pub(super) struct Run<'a> {
     id: Uuid,
     token: Arc<()>,
     pub(super) receiver: watch::Receiver<bool>,
+    pub(super) instructions: mpsc::Receiver<Instruction>,
 }
 
 impl AiRuns {
-    pub(super) fn begin(&self, id: Uuid, terminal: Uuid) -> Result<Run<'_>> {
+    pub(super) fn begin(&self, id: Uuid, terminal: Uuid, steerable: bool) -> Result<Run<'_>> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             !state.active.contains_key(&id)
@@ -38,6 +46,7 @@ impl AiRuns {
         );
         let stopped = state.pending.remove(&id);
         let (cancel, receiver) = watch::channel(stopped);
+        let (steer, instructions) = mpsc::channel(1);
         let token = Arc::new(());
         state.active.insert(
             id,
@@ -45,6 +54,8 @@ impl AiRuns {
                 terminal,
                 cancel,
                 token: token.clone(),
+                steer: steerable.then_some(steer),
+                additions: 0,
             },
         );
         Ok(Run {
@@ -52,7 +63,33 @@ impl AiRuns {
             id,
             token,
             receiver,
+            instructions,
         })
+    }
+
+    pub fn steer(&self, id: Uuid, terminal: Uuid, text: String) -> Result<oneshot::Receiver<()>> {
+        ensure!(
+            !text.trim().is_empty()
+                && text.chars().count() <= 1000
+                && !text.contains('\0')
+                && super::policy::redact(&text) == text,
+            "追加内容为空、含敏感信息或超过 1000 字"
+        );
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let run = state
+            .active
+            .get_mut(&id)
+            .filter(|r| r.terminal == terminal && !*r.cancel.borrow())
+            .ok_or_else(|| anyhow::anyhow!("任务已结束或终端已变化"))?;
+        ensure!(run.additions < 4, "本轮最多追加 4 次要求");
+        let (applied, ack) = oneshot::channel();
+        run.steer
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("此任务不支持追加"))?
+            .try_send(Instruction { text, applied })
+            .map_err(|_| anyhow::anyhow!("上一条追加要求仍在处理中"))?;
+        run.additions += 1;
+        Ok(ack)
     }
 
     pub(super) fn cancel(&self, id: Uuid) {
@@ -91,10 +128,9 @@ impl Drop for Run<'_> {
             .active
             .get(&self.id)
             .is_some_and(|run| Arc::ptr_eq(&run.token, &self.token))
+            && let Some(run) = state.active.remove(&self.id)
         {
-            if let Some(run) = state.active.remove(&self.id) {
-                let _ = run.cancel.send(true);
-            }
+            let _ = run.cancel.send(true);
         }
     }
 }
@@ -108,12 +144,12 @@ mod tests {
         let runs = AiRuns::default();
         let id = Uuid::new_v4();
         let terminal = Uuid::new_v4();
-        let old = runs.begin(id, terminal)?;
+        let old = runs.begin(id, terminal, true)?;
         runs.cancel_all();
         assert!(*old.receiver.borrow());
-        let current = runs.begin(id, terminal)?;
+        let current = runs.begin(id, terminal, true)?;
         drop(old);
-        assert!(runs.begin(id, terminal).is_err());
+        assert!(runs.begin(id, terminal, true).is_err());
         assert!(!*current.receiver.borrow());
         Ok(())
     }

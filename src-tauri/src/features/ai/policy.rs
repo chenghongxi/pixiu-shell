@@ -1,35 +1,118 @@
-use super::builtin::{Query, Source, cluster::Services};
+use super::{builtin::Query, service::Output, tools::Registry};
 pub(super) use crate::features::security::redact;
 use anyhow::{Result, ensure};
 use regex::Regex;
 use serde_json::Value;
 use std::{collections::HashSet, sync::LazyLock};
 
+pub(super) const PLAN_LIMIT: usize = 12;
+pub(super) const SSH_BATCH: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Execution {
+    Read,
+    Watch,
+    Directory,
+    Service,
+    Command,
+    Confirm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Disclosure {
+    Summary,
+    SummaryWithPrivateSource,
+    Log,
+    Redacted,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Permission {
+    pub execution: Execution,
+    pub result: Disclosure,
+}
+
+impl Permission {
+    pub const READ: Self = Self::new(Execution::Read, Disclosure::Summary);
+    pub const WATCH: Self = Self::new(Execution::Watch, Disclosure::Summary);
+    pub const LOG: Self = Self::new(Execution::Read, Disclosure::Log);
+    pub const REVIEW: Self = Self::new(Execution::Confirm, Disclosure::Redacted);
+
+    pub const fn new(execution: Execution, result: Disclosure) -> Self {
+        Self { execution, result }
+    }
+}
+
+pub(super) fn observation(step: &Value, registry: &Registry) -> Option<u64> {
+    let seconds = step["arguments"]["observeSeconds"].as_u64()?;
+    (registry.permission(step)?.execution == Execution::Watch && (10..=600).contains(&seconds))
+        .then_some(seconds)
+}
+
 pub(super) fn automatic(
     step: &Value,
     prefs: &crate::features::settings::Preferences,
-    services: &Services,
+    registry: &Registry,
 ) -> bool {
-    prefs.ai_agent_enabled
-        && prefs.ai_agent_auto_run
-        && match step["kind"].as_str() {
-            Some("builtin")
-                if step.get("sshService").is_some() || step.get("clusterSource").is_some() =>
-            {
-                match Query::bound(step) {
-                    Some((_, Source::Host)) => step.get("clusterSource").is_none(),
-                    Some((_, Source::Cluster(_))) => services.route(step).is_some(),
-                    _ => false,
-                }
-            }
-            Some("builtin" | "snapshot") => true,
-            Some("freeform") => {
-                prefs.ai_agent_commands
-                    && prefs.ai_agent_auto_commands
-                    && step["command"].as_str().is_some_and(read_only)
-            }
-            _ => false,
+    if !prefs.ai_agent_enabled
+        || !prefs.ai_agent_auto_run
+        || step["identityChanged"] == true
+        || step["arguments"].get("observeSeconds").is_some()
+    {
+        return false;
+    }
+    let Some(permission) = registry.permission(step) else {
+        return false;
+    };
+    if permission.result == Disclosure::SummaryWithPrivateSource
+        && step["arguments"]["container"].is_string()
+        && step["arguments"]["configOnly"] != true
+    {
+        return false;
+    }
+    match permission.execution {
+        Execution::Read | Execution::Watch => true,
+        Execution::Directory => step["arguments"]["path"]
+            .as_str()
+            .is_some_and(|path| path != "/"),
+        Execution::Service => {
+            step.get("clusterSource").is_none() || registry.services.route(step).is_some()
         }
+        Execution::Command => {
+            prefs.ai_agent_commands
+                && prefs.ai_agent_auto_commands
+                && step["command"].as_str().is_some_and(read_only)
+        }
+        Execution::Confirm => false,
+    }
+}
+
+pub(super) enum Release {
+    Project,
+    Log { excerpts: bool },
+    Redacted,
+    Withhold,
+}
+
+pub(super) fn release(
+    step: &Value,
+    output: &Output,
+    registry: &Registry,
+    allow_logs: bool,
+) -> Release {
+    match (registry.permission(step).map(|p| p.result), output) {
+        (_, Output::Blocked(_) | Output::Unavailable(_) | Output::Failed(_)) => Release::Project,
+        (Some(Disclosure::SummaryWithPrivateSource), Output::Profile(_)) => Release::Project,
+        (Some(Disclosure::Log), Output::Data(_)) => Release::Log {
+            excerpts: allow_logs,
+        },
+        (Some(Disclosure::Redacted), Output::Data(_)) => Release::Redacted,
+        (
+            Some(Disclosure::Summary),
+            Output::Data(_) | Output::Threads(_) | Output::Summary { .. } | Output::Services(..),
+        ) => Release::Project,
+        _ => Release::Withhold,
+    }
 }
 
 // Freeform input never inherits a built-in tool's trust. Restrict the grammar,
@@ -40,9 +123,11 @@ pub(super) fn read_only(line: &str) -> bool {
 
 pub(super) fn mask_log(text: &str) -> String {
     static IDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]+|[\w.+-]+@[\w.-]+|\buser(?:name)?[=: ]+\S+"
-    ).unwrap()
+        Regex::new(concat!(
+            r"(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){3,}[a-f0-9:]*|[a-f0-9]{0,4}::[a-f0-9:]*",
+            r"|[\w.+-]+@[\w.-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]+",
+            r#"|\b(?:user(?:name)?|session[_-]?id|client[_-]?secret|id[_-]?token)["']?[ \t:=]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)"#,
+        )).unwrap()
     });
     IDS.replace_all(text, "[已隐藏]").into_owned()
 }
@@ -51,16 +136,12 @@ pub(super) fn mask_log(text: &str) -> String {
 pub(super) struct Budget {
     dispatched: HashSet<String>,
     rejected: HashSet<String>,
+    repeats: usize,
 }
 
 fn key(step: &Value) -> String {
-    if let Some((query, source)) = super::builtin::Query::bound(step) {
-        format!(
-            "service:{}:{}:{}",
-            source.id(),
-            query.tool.name,
-            query.group.unwrap_or_default()
-        )
+    if let Some((query, source)) = Query::bound(step) {
+        query.execution_key(source)
     } else if step["kind"] == "mcp" {
         format!("{}:{}", step["name"], step["arguments"])
     } else {
@@ -70,17 +151,37 @@ fn key(step: &Value) -> String {
 
 impl Budget {
     pub fn propose(&self, steps: &[Value], limit: u8) -> Result<Vec<Value>> {
-        ensure!((1..=3).contains(&steps.len()), "每轮需调用 1 到 3 个工具");
-        let mut fresh = Vec::new();
+        ensure!((1..=PLAN_LIMIT).contains(&steps.len()), "工具计划长度无效");
+        let mut fresh: Vec<Value> = Vec::new();
+        let mut selected = std::collections::HashMap::<String, usize>::new();
         for step in steps {
-            if self.dispatched.len() + fresh.len() >= usize::from(limit) {
-                break;
-            }
             let id = key(step);
-            if !self.dispatched.contains(&id)
-                && !self.rejected.contains(&id)
-                && !fresh.iter().any(|s| key(s) == id)
-            {
+            if self.dispatched.contains(&id) || self.rejected.contains(&id) {
+                continue;
+            }
+            let shared = selected.get(&id).copied().or_else(|| {
+                if step["kind"] != "builtin" || step["identityChanged"] == true {
+                    return None;
+                }
+                let (next, source) = Query::bound(step)?;
+                fresh.iter().position(|s| {
+                    s["kind"] == "builtin"
+                        && s["identityChanged"] != true
+                        && Query::bound(s)
+                            .is_some_and(|(prior, from)| source == from && prior.covers(next))
+                })
+            });
+            if let Some(index) = shared {
+                if let (Some(sources), Some(shared)) = (
+                    fresh[index]["sources"].as_array_mut(),
+                    step["sources"].as_array(),
+                ) {
+                    sources.extend(shared.iter().cloned());
+                }
+                continue;
+            }
+            if self.remaining(limit) > fresh.len() {
+                selected.insert(id, fresh.len());
                 let mut call = step.clone();
                 call["callId"] = Value::String(uuid::Uuid::new_v4().to_string());
                 fresh.push(call);
@@ -95,6 +196,12 @@ impl Budget {
         self.dispatched.extend(steps.iter().map(key));
     }
     pub fn exhausted(&self, limit: u8) -> bool {
-        self.dispatched.len() >= usize::from(limit)
+        self.remaining(limit) == 0
+    }
+    pub fn remaining(&self, limit: u8) -> usize {
+        usize::from(limit).saturating_sub(self.dispatched.len() + self.repeats)
+    }
+    pub fn repeat(&mut self) {
+        self.repeats += 1;
     }
 }

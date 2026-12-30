@@ -7,6 +7,7 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConversationSummary {
     pub(super) id: Uuid,
+    pub(super) sequence: i64,
     pub(super) target: Option<Value>,
     pub(super) host_name: String,
     pub(super) title: String,

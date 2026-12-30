@@ -41,11 +41,23 @@ pub(crate) async fn ai_chat(
 }
 
 #[tauri::command]
+pub(crate) async fn ai_steer(
+    state: State<'_, AppState>,
+    request_id: Uuid,
+    terminal_id: Uuid,
+    text: String,
+) -> CommandResult<()> {
+    crate::features::ai::ai_steer(&state.ai, request_id, terminal_id, text)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
 pub(crate) fn ai_respond(
     state: State<'_, AppState>,
     request_id: Uuid,
     ticket: Uuid,
-    value: Value,
+    value: Vec<String>,
 ) -> CommandResult<()> {
     crate::features::ai::ai_respond(&state.ai, request_id, ticket, value).map_err(error)
 }

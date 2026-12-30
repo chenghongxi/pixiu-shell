@@ -1,11 +1,21 @@
 use crate::infra::events::EventSink;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub(super) struct InvalidPlan(pub &'static str);
+
+impl std::fmt::Display for InvalidPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
 
 #[derive(Default)]
 struct Reply {
     text: String,
-    calls: Vec<Value>,
+    calls: BTreeMap<u64, Value>,
     complete: bool,
 }
 
@@ -21,21 +31,41 @@ impl Reply {
         let delta = &choice["delta"];
         if let Some(calls) = delta["tool_calls"].as_array() {
             for part in calls {
-                let index = part["index"].as_u64().unwrap_or(0);
-                ensure!(index < 3, "单轮最多允许调用 3 个工具");
-                while self.calls.len() <= index as usize {
-                    self.calls
-                        .push(json!({"type":"function","function":{"name":"","arguments":""}}));
+                let index = match part.get("index") {
+                    Some(v) => v.as_u64(),
+                    None if calls.len() == 1 && self.calls.len() <= 1 => {
+                        Some(self.calls.keys().next().copied().unwrap_or(0))
+                    }
+                    None => None,
                 }
-                if let Some(id) = part["id"].as_str() {
-                    self.calls[index as usize]["id"] = json!(id);
+                .context(InvalidPlan("工具调用索引不明确，请分开调用"))?;
+                ensure!(
+                    self.calls.len() < super::policy::PLAN_LIMIT || self.calls.contains_key(&index),
+                    InvalidPlan("工具调用过多，请拆成较小的批次")
+                );
+                ensure!(
+                    part["type"].is_null() || part["type"] == "function",
+                    InvalidPlan("不支持的工具调用类型")
+                );
+                let call = self.calls.entry(index).or_insert_with(
+                    || json!({"type":"function","function":{"name":"","arguments":""}}),
+                );
+                if let Some(id) = part["id"].as_str().filter(|id| !id.is_empty()) {
+                    ensure!(
+                        call["id"].is_null() || call["id"] == id,
+                        InvalidPlan("工具调用索引冲突")
+                    );
+                    call["id"] = json!(id);
                 }
-                let target = &mut self.calls[index as usize]["function"];
+                let target = &mut call["function"];
                 for key in ["name", "arguments"] {
                     if let Some(fragment) = part["function"][key].as_str()
                         && let Value::String(combined) = &mut target[key]
                     {
-                        ensure!(combined.len() + fragment.len() <= 16384, "工具参数过长");
+                        ensure!(
+                            combined.len() + fragment.len() <= 16384,
+                            InvalidPlan("工具参数过长，请缩小范围")
+                        );
                         combined.push_str(fragment);
                     }
                 }
@@ -119,5 +149,6 @@ pub(super) async fn response(
         return serde_json::from_slice(&buffer).context("AI 网关响应格式错误");
     }
     ensure!(reply.complete, "AI 流式回复意外中断");
-    Ok(json!({"choices":[{"message":{"content":reply.text,"tool_calls":reply.calls}}]}))
+    let calls = reply.calls.into_values().collect::<Vec<_>>();
+    Ok(json!({"choices":[{"message":{"content":reply.text,"tool_calls":calls}}]}))
 }

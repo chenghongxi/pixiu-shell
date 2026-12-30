@@ -295,7 +295,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const shellNumber = useRef(1);
   const [active, setActive] = useState("home");
   const [batchOpen, setBatchOpen] = useState(false);
-  const [picker, setPicker] = useState<{ id: string; item?: LibraryCommand; sourceSession?: string } | null>(null);
+  const [picker, setPicker] = useState<{ id: string; item?: LibraryCommand } | null>(null);
   if (picker && (view !== "workspace" || picker.id !== active || lockStatus.locked)) {
     setPicker(null);
   }
@@ -824,16 +824,24 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     setSettingsOrigin(null);
     setSettingsTab("appearance");
   }
-  async function openCommand(id: string, item?: LibraryCommand) {
+  function openCommand(id: string, item?: LibraryCommand) {
     if (id !== active || lockStatus.locked || view !== "workspace") return;
     if (!item || commandAction(item) !== "填入") {
       setPicker({ id, item });
       return;
     }
-    const terminal = terminalHandles.current.get(id);
-    if (!terminal) return;
+    void fillTerminal(id, item.command);
+  }
+  async function fillTerminal(id: string, text: string, sourceSession?: string) {
+    if (id !== active || lockStatus.locked || view !== "workspace") return;
+    const terminal = getTerminal(id);
+    if (!terminal || (sourceSession && terminal.sessionId() !== sourceSession)) {
+      toast.error("来源会话已变化，请重新生成命令");
+      return;
+    }
     try {
-      const write = terminal.prepareLibraryInput(item.command, false);
+      const write = terminal.prepareLibraryInput(text, false);
+      terminal.focus();
       await write();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -2518,18 +2526,9 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                           commandTask={aiCommand?.destination === session.id ? aiCommand.task : undefined}
                           onTaskHandled={consumeAiCommand}
                           onSaveCommand={saveCandidate}
-                          onFillCommand={(text, sourceSession) => {
-                            if (active !== session.id || view !== "workspace" ||
-                                getTerminal(session.id)?.sessionId() !== sourceSession) {
-                              toast.error("来源会话已变化，请重新生成命令");
-                              return;
-                            }
-                            setPicker({
-                              id: session.id,
-                              sourceSession,
-                              item: { name: "AI 命令预览", command: text, group: "", tags: [], favorite: false },
-                            });
-                          }}
+                          onFillCommand={(text, sourceSession) =>
+                            void fillTerminal(session.id, text, sourceSession)
+                          }
                           onResumeHandled={consumeAiResume}
                           preferences={preferences}
                           onSelectModel={selectAiModel}
@@ -2542,6 +2541,12 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                           onContinue={continueAiConversation}
                           host={session.host}
                           target={session.target}
+                          comparisonTargets={() => sessions.flatMap((peer, index) => {
+                            if (peer.id === session.id || peer.target.mode === "shell") return [];
+                            const current = () => terminalHandles.current.get(peer.id)?.sessionId();
+                            const terminalId = current();
+                            return terminalId ? [{ terminalId, label: `${peer.host.name} · ${index + 1}`, current }] : [];
+                          })}
                           visible={
                             aiOpen &&
                             active === session.id &&
@@ -2607,7 +2612,6 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
           {picker && (
             <CommandPicker
               initial={picker.item}
-              sourceSession={picker.sourceSession}
               windows={sessions.map(reviewTarget)}
               active={active}
               getTerminal={getTerminal}

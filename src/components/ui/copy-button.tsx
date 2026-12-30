@@ -54,6 +54,7 @@ export function CopyButton({
       type="button"
       className={cn("copy-button", className)}
       aria-label={text}
+      title={text}
       data-copied={copied}
       disabled={disabled}
       onClick={() => void copy()}

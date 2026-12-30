@@ -213,16 +213,24 @@ fn cpu(
     Some(summary.join("\n"))
 }
 
-pub(super) fn process_usage(
+pub(super) fn process_sample(
     name: &str,
     output: &str,
     tables: &mut Vec<Value>,
+    container: bool,
+    targets: &mut Vec<super::profiling::Target>,
 ) -> Option<(String, bool)> {
     let mut lines = output.trim().lines();
-    let sample = re!(r"^sample ([1-9][0-9]{0,11}) ([1-9][0-9]{0,6})$").captures(lines.next()?)?;
+    let sample = re!(r"^sample ([1-9][0-9]{0,11}) (0|[1-9][0-9]{0,6})(?: ([1-9][0-9]{0,4}))?$")
+        .captures(lines.next()?)?;
+    let cores = match (container, sample.get(3)) {
+        (true, Some(n)) => n.as_str().parse::<f64>().ok()?,
+        (false, None) => 1.0,
+        _ => return None,
+    };
     let ticks = sample[1].parse::<u64>().ok()?;
     let page = sample[2].parse::<u64>().ok()?;
-    if !page.is_power_of_two() || page < 1024 {
+    if page != 0 && (!page.is_power_of_two() || page < 1024) {
         return None;
     }
     let count = lines
@@ -232,7 +240,7 @@ pub(super) fn process_usage(
         .ok()?;
     let mut rows = std::collections::BTreeMap::new();
     for line in lines {
-        let m = re!(r"^pid ([1-9][0-9]{0,6}) ([RSDTtZXIW]) ([0-9]{1,12}) ([0-9]{1,12})$")
+        let m = re!(r"^pid ([1-9][0-9]{0,6}) ([RSDTtZXIW]) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,18}) ([a-zA-Z0-9_.?-]{1,15})$")
             .captures(line)?;
         let pid = m[1].parse::<u32>().ok()?;
         let used = m[3].parse::<u64>().ok()?;
@@ -249,17 +257,35 @@ pub(super) fn process_usage(
             "X" => "退出",
             _ => "其他",
         };
-        let cpu = format!("{:.2}%", used as f64 * 100.0 / ticks as f64);
-        let rss = m[4].parse::<u64>().ok()?.checked_mul(page / 1024)?;
-        rows.insert(
+        let fraction = used as f64 / ticks as f64;
+        let (process, cpu) = match container {
+            true => (
+                format!("{pid} {}", &m[6]),
+                format!("{:.1}m", fraction * cores * 1000.0),
+            ),
+            false if &m[6] == name => (pid.to_string(), format!("{:.2}%", fraction * 100.0)),
+            _ => return None,
+        };
+        targets.push(super::profiling::Target {
             pid,
-            [pid.to_string(), state.to_owned(), cpu, format!("{rss} KiB")],
-        );
+            start: m[5].parse().ok()?,
+            name: m[6].to_owned(),
+        });
+        let pages = m[4].parse::<u64>().ok()?;
+        let rss = if page == 0 {
+            format!("{pages} 页")
+        } else {
+            format!("{} KiB", pages.checked_mul(page / 1024)?)
+        };
+        rows.insert(pid, [process, state.to_owned(), cpu, rss]);
     }
     if rows.len() != count.min(20) as usize {
         return None;
     }
     if count == 0 {
+        if container {
+            return None;
+        }
         return Some((
             format!(
                 "{name}：未取得两次均可见的同名进程样本，不能判断 CPU 和内存占用。请核对短名和运行范围。"
@@ -267,9 +293,15 @@ pub(super) fn process_usage(
             true,
         ));
     }
-    let mut text = format!(
-        "{name}：约 1 秒内两次均可见 {count} 个同名进程，CPU 为整机占比，RSS 含共享页；不代表服务内部或容器指标。"
-    );
+    let mut text = if container {
+        format!(
+            "{name}：按 Pod UID 和容器 ID 匹配，约 1 秒内两次可见 {count} 个进程，CPU 为估算毫核，RSS 含共享页。"
+        )
+    } else {
+        format!(
+            "{name}：约 1 秒内两次均可见 {count} 个同名进程，CPU 为整机占比，RSS 含共享页；不代表服务内部或容器指标。"
+        )
+    };
     if count > 20 {
         text.push_str("仅展示 20 个，不能推算总占用。");
     }
@@ -278,7 +310,7 @@ pub(super) fn process_usage(
     }
     tables.push(json!({
         "title":format!("{name} · 进程采样 {}/{count}",rows.len()),
-        "columns":["PID","状态","整机 CPU","RSS"],"rows":rows.into_values().collect::<Vec<_>>()
+        "columns":if container {["PID / 进程","状态","CPU","RSS"]} else {["PID","状态","整机 CPU","RSS"]},"rows":rows.into_values().collect::<Vec<_>>()
     }));
     Some((text, count > 20))
 }

@@ -3,15 +3,29 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 pub(super) fn path(call: Query) -> Result<String> {
+    if let Some(read) = call.read {
+        return Ok(match read.name {
+            "k8s_inventory" => super::inventory::discovery(read),
+            "prometheus_query" => super::metrics::path(read),
+            "elasticsearch_stats" => read.es_path(),
+            _ => bail!("unsupported transport"),
+        });
+    }
+    if let Some(resources) = call.resources {
+        return Ok(resources.path());
+    }
     let name = call.tool.name;
     let path = match name {
         "k8s_nodes" => "/api/v1/nodes?limit=500",
         "k8s_pods" => "/api/v1/pods?limit=500",
         "k8s_services" => "/api/v1/services?limit=500",
         "k8s_warnings" => "/api/v1/events?fieldSelector=type%3DWarning&limit=500",
-        "prometheus_targets" | "prometheus_alerts" => {
+        "k8s_metrics" => return Ok(call.ranking.context("missing query")?.path()),
+        "prometheus_targets" | "prometheus_alerts" | "prometheus_metrics" => {
             let dimension = call.group.map_or_else(String::new, |g| format!(",{g}"));
-            let expression = if name == "prometheus_targets" {
+            let expression = if let Some(ranking) = call.ranking {
+                ranking.expression()
+            } else if name == "prometheus_targets" {
                 format!("count_values by(job{dimension}) (\"up_value\", up)")
             } else {
                 format!("count by(alertstate{dimension}) (ALERTS)")
@@ -19,6 +33,13 @@ pub(super) fn path(call: Query) -> Result<String> {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("query", &expression)
                 .finish();
+            if let Some((duration, step)) = call.ranking.and_then(|r| r.interval()) {
+                let end = chrono::Utc::now().timestamp();
+                let start = end - duration;
+                return Ok(format!(
+                    "/api/v1/query_range?{query}&start={start}&end={end}&step={step}"
+                ));
+            }
             return Ok(format!("/api/v1/query?{query}"));
         }
         "grafana_health" => "/api/health",
@@ -32,8 +53,20 @@ pub(super) fn path(call: Query) -> Result<String> {
 }
 
 impl Handler {
-    pub(super) async fn http_query(&self, call: Query) -> Result<Value> {
+    pub(super) async fn http_query(&self, call: Query<'_>) -> Result<Value> {
         let path = path(call)?;
+        let mut bytes = self.fetch(call, &path).await?;
+        if let Some(q) = call
+            .read
+            .filter(|r| r.name == "k8s_inventory" && !r.get("resource").is_empty())
+        {
+            let list = super::inventory::list_path(q, &serde_json::from_slice(&bytes)?)?;
+            bytes = self.fetch(call, &list).await?;
+        }
+        parse_http(call, &bytes)
+    }
+
+    async fn fetch(&self, call: Query<'_>, path: &str) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
@@ -55,7 +88,7 @@ impl Handler {
             );
             bytes.extend_from_slice(&chunk);
         }
-        parse_http(call, &bytes)
+        Ok(bytes)
     }
 }
 
@@ -108,17 +141,36 @@ pub(super) fn report(name: &str, data: &Value) -> Result<Value> {
 }
 
 pub(super) fn project(call: Query, data: &Value) -> Result<Value> {
+    if let Some(read) = call.read {
+        return match read.name {
+            "k8s_inventory" => super::inventory::project(read, data),
+            "prometheus_query" => super::metrics::project(read, data),
+            "elasticsearch_stats" => read.es_report(data),
+            _ => bail!("unsupported response"),
+        };
+    }
+    if let Some(resources) = call.resources {
+        return resources.project(data);
+    }
     let name = call.tool.name;
-    let mut report = summarize_by(name, data, call.group)?;
+    let mut report = match call.ranking {
+        Some(ranking) => ranking.project(call.tool.service(), data)?,
+        None => summarize_by(name, data, call.group)?,
+    };
+    if report["series"].is_object() {
+        return Ok(report);
+    }
     // Fit the evidence preview without cutting a JSON record in half.
     while report.to_string().chars().count() > 1900 {
-        let key = ["titles", "groups", "details", "restarts", "services"]
-            .into_iter()
-            .filter(|k| report[*k].as_array().is_some_and(|a| !a.is_empty()))
-            .max_by_key(|k| report[*k].as_array().map_or(0, Vec::len))
-            .context("summary too large")?;
+        let key = [
+            "titles", "groups", "details", "restarts", "services", "rows",
+        ]
+        .into_iter()
+        .filter(|k| report[*k].as_array().is_some_and(|a| !a.is_empty()))
+        .max_by_key(|k| report[*k].as_array().map_or(0, Vec::len))
+        .context("summary too large")?;
         report[key].as_array_mut().unwrap().pop();
-        let flag = if name.starts_with("k8s_") {
+        let flag = if name.starts_with("k8s_") && call.ranking.is_none() {
             "detailsTruncated"
         } else {
             "truncated"
@@ -276,6 +328,11 @@ fn kubernetes(name: &str, data: &Value) -> Result<Value> {
                 }
             }
             "k8s_pods" => {
+                let node = obj["spec"]["nodeName"].as_str().filter(|s| !s.is_empty());
+                ensure!(
+                    node.is_none_or(super::resources::object_name),
+                    "invalid node binding"
+                );
                 if status["phase"] == "Succeeded" {
                     completed += 1;
                     continue;
@@ -301,12 +358,12 @@ fn kubernetes(name: &str, data: &Value) -> Result<Value> {
                         restart_total = restart_total
                             .checked_add(count)
                             .context("invalid restart total")?;
-                        restarts.push(json!({"pod":id,"namespace":ns,"container":field(&c["name"]),"count":count,
+                        restarts.push(json!({"pod":id,"namespace":ns,"node":node,"container":field(&c["name"]),"count":count,
                             "lastReason":field(&last["reason"]),"finishedAt":field(&last["finishedAt"]),"exitCode":last["exitCode"].as_i64()}));
                     }
                 }
                 if !ready || status["phase"] != "Running" || !reasons.is_empty() {
-                    anomalies.push(json!({"pod":id,"namespace":ns,"phase":field(&status["phase"]),"ready":ready,"waiting":reasons}));
+                    anomalies.push(json!({"pod":id,"namespace":ns,"node":node,"phase":field(&status["phase"]),"ready":ready,"waiting":reasons}));
                 }
             }
             "k8s_warnings" => {
@@ -315,10 +372,9 @@ fn kubernetes(name: &str, data: &Value) -> Result<Value> {
                     &obj["series"]["lastObservedTime"],
                     &obj["lastTimestamp"],
                     &obj["eventTime"],
-                    &meta["creationTimestamp"],
                 ]
                 .into_iter()
-                .find(|v| v.is_string())
+                .find(|v| v.as_str().is_some_and(|s| !s.is_empty()))
                 .map(field);
                 anomalies.push(
                     json!({"namespace":ns,"object":field(&obj["involvedObject"]["name"]),

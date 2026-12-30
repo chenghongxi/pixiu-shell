@@ -17,7 +17,7 @@ pub(in crate::features::ai) struct Route {
     target: String,
 }
 
-fn dns(s: &str) -> bool {
+pub(in crate::features::ai) fn dns(s: &str) -> bool {
     (1..=63).contains(&s.len())
         && !s.starts_with('-')
         && !s.ends_with('-')
@@ -48,6 +48,38 @@ pub(in crate::features::ai) struct Services {
     routes: Vec<Route>,
 }
 
+// Not a route: a prior selection may only identify a freshly discovered Service.
+#[derive(Clone, PartialEq)]
+pub(in crate::features::ai) struct Candidate {
+    pub target: String,
+    provider: &'static str,
+    context: String,
+    uid: String,
+}
+
+pub(in crate::features::ai) fn discovery_hint() -> String {
+    let capabilities = PROVIDERS
+        .iter()
+        .filter(|p| p.proxy.is_some())
+        .map(|p| {
+            let operations = p
+                .tools
+                .values()
+                .map(|op| op.label.as_str())
+                .collect::<Vec<_>>();
+            format!("{}：{}", p.name, operations.join("；"))
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "集群内服务的查询入口，不依赖本机监听。先单独调用 ssh_k8s_services，下一轮按已发现的目标选择新注册的工具。可发现的能力：{}",
+        capabilities.join("。")
+    )
+}
+
+pub(in crate::features::ai) fn supports(tool: ServiceTool) -> bool {
+    tool.provider.proxy.is_some()
+}
+
 impl Services {
     pub(in crate::features::ai) fn parse(text: &str) -> Result<(Self, Value)> {
         let mut lines = text.lines();
@@ -76,6 +108,7 @@ impl Services {
             });
             let server = token(ctx)
                 && token(uid)
+                && !uid.contains(':')
                 && token(rv)
                 && matches!(kind, "ClusterIP" | "NodePort" | "LoadBalancer");
             let mut numbers = Vec::new();
@@ -148,20 +181,41 @@ impl Services {
             .collect()
     }
 
-    fn tools(&self) -> impl Iterator<Item = (ServiceTool, Vec<&str>)> {
-        ServiceTool::all()
-            .filter(|t| t.provider.proxy.is_some())
-            .filter_map(|t| {
-                let targets = self.targets(t.service());
-                (1..=16).contains(&targets.len()).then_some((t, targets))
-            })
+    pub(in crate::features::ai) fn identity(&self, target: &str) -> Option<Candidate> {
+        let mut matches = self.routes.iter().filter(|r| r.target == target);
+        let r = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(Candidate {
+            target: r.target.clone(),
+            provider: r.provider,
+            context: r.context.clone(),
+            uid: r.revision.split_once(':')?.0.to_owned(),
+        })
+    }
+
+    pub(in crate::features::ai) fn changed(&self, prior: &Candidate) -> bool {
+        self.identity(&prior.target).as_ref() != Some(prior)
+    }
+
+    pub(in crate::features::ai) fn tools(&self) -> impl Iterator<Item = (ServiceTool, Vec<&str>)> {
+        ServiceTool::all().filter(|t| supports(*t)).filter_map(|t| {
+            let targets = self.targets(t.service());
+            (1..=16).contains(&targets.len()).then_some((t, targets))
+        })
     }
 
     pub(in crate::features::ai) fn definitions(&self) -> impl Iterator<Item = Value> + '_ {
         self.tools().map(|(tool, targets)| {
             let mut params = tool.schema();
             params["properties"]["target"] = json!({"type":"string","enum":targets});
-            if targets.len() > 1 { params["required"] = json!(["target"]); }
+            if targets.len() > 1 {
+                if params["required"].is_null() {
+                    params["required"] = json!([]);
+                }
+                params["required"].as_array_mut().unwrap().push(json!("target"));
+            }
             json!({"type":"function","function":{
                 "name":format!("ssh_cluster_{}",tool.name),
                 "description":format!("Kubernetes Service Proxy · {}：{}。仅查用户指定或唯一候选。",tool.provider.name,tool.description()),

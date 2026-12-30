@@ -3,6 +3,7 @@ use super::{
     model::{Action, AiRequest},
     policy::{self, Budget},
     projection::Views,
+    runs::Instruction,
     service::{self, AiService, Output},
     tools::Registry,
 };
@@ -15,11 +16,13 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
+type Approval = (Uuid, oneshot::Sender<Vec<String>>);
+
 #[derive(Default)]
-pub(super) struct Pending(Mutex<HashMap<Uuid, (Uuid, oneshot::Sender<Value>)>>);
+pub(super) struct Pending(Mutex<HashMap<Uuid, Approval>>);
 
 impl Pending {
     pub fn clear(&self, id: Uuid) {
@@ -29,18 +32,17 @@ impl Pending {
         &self,
         id: Uuid,
         channel: &EventSink<Value>,
-        event: &str,
         payload: Value,
-    ) -> Result<Value> {
+    ) -> Result<Vec<String>> {
         let (tx, rx) = oneshot::channel();
         let ticket = Uuid::new_v4();
         self.0.lock().unwrap().insert(id, (ticket, tx));
-        channel.send(json!({"eventType":event,"ticket":ticket,"payload":payload}))?;
+        channel.send(json!({"eventType":"approval_required","ticket":ticket,"payload":payload}))?;
         Ok(tokio::time::timeout(Duration::from_secs(600), rx)
             .await
             .context("审批已超时")??)
     }
-    fn answer(&self, id: Uuid, ticket: Uuid, value: Value) -> Result<()> {
+    fn answer(&self, id: Uuid, ticket: Uuid, value: Vec<String>) -> Result<()> {
         let mut pending = self.0.lock().unwrap();
         ensure!(
             pending.get(&id).is_some_and(|(token, _)| *token == ticket),
@@ -55,7 +57,7 @@ pub(crate) fn ai_respond(
     state: &AiService,
     request_id: Uuid,
     ticket: Uuid,
-    value: Value,
+    value: Vec<String>,
 ) -> Result<()> {
     state.pending.answer(request_id, ticket, value)
 }
@@ -77,6 +79,7 @@ async fn recheck(
             && initial.ai_agent_text == current.ai_agent_text
             && initial.ai_agent_commands == current.ai_agent_commands
             && initial.ai_agent_auto_commands == current.ai_agent_auto_commands
+            && initial.ai_agent_review_commands == current.ai_agent_review_commands
             && initial.ai_agent_compatibility == current.ai_agent_compatibility
             && initial.ai_mcp_servers == current.ai_mcp_servers
             && initial.ai_agent_limit == current.ai_agent_limit,
@@ -90,15 +93,65 @@ async fn recheck(
     Ok(current)
 }
 
+fn publish(
+    channel: &EventSink<Value>,
+    payload: Value,
+    status: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    channel.send(json!({"eventType":"assistant_message","payload":payload}))?;
+    channel.send(json!({"eventType":"run_finished","payload":{"status":status,"reason":reason}}))
+}
+
 fn finish(channel: &EventSink<Value>, content: &str, stopped: bool) -> Result<()> {
-    channel.send(json!({"eventType":"assistant_message","payload":{"content":content}}))?;
-    channel.send(json!({"eventType":"run_finished","payload":{"status":if stopped {"stopped"} else {"completed"}}}))
+    publish(
+        channel,
+        json!({"content":content}),
+        if stopped { "stopped" } else { "completed" },
+        None,
+    )
 }
 
 fn partial(channel: &EventSink<Value>, request: &AiRequest, reason: &str) -> Result<()> {
     let text = request.context.partial_report(reason);
-    channel.send(json!({"eventType":"assistant_message","payload":{"content":text}}))?;
-    channel.send(json!({"eventType":"run_finished","payload":{"status":"partial"}}))
+    publish(channel, json!({"content":text}), "partial", None)
+}
+
+struct RunClock {
+    started: Instant,
+    paused: Duration,
+    explore_until: Duration,
+}
+
+impl RunClock {
+    const INITIAL: Duration = Duration::from_secs(60);
+    const MAX_EXPLORE: Duration = Duration::from_secs(120);
+    const SUMMARY: Duration = Duration::from_secs(40);
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed().saturating_sub(self.paused)
+    }
+
+    fn summarizing(&self) -> bool {
+        self.elapsed() >= self.explore_until
+    }
+
+    fn progressed(&mut self) {
+        self.explore_until = self
+            .explore_until
+            .max(self.elapsed() + Duration::from_secs(35))
+            .min(Self::MAX_EXPLORE);
+    }
+
+    fn allowance(&self, final_only: bool) -> Duration {
+        // Accept a conclusion already in flight without spending the entire summary window.
+        let grace = if final_only {
+            Self::SUMMARY
+        } else {
+            Duration::from_secs(10)
+        };
+        (self.explore_until + grace).saturating_sub(self.elapsed())
+    }
 }
 
 pub(super) async fn run(
@@ -107,6 +160,7 @@ pub(super) async fn run(
     mut request: AiRequest,
     channel: &EventSink<Value>,
     cancelled: watch::Receiver<bool>,
+    instructions: &mut mpsc::Receiver<Instruction>,
 ) -> Result<()> {
     let initial = settings(state).await?;
     if !matches!(request.action, Action::Diagnose) {
@@ -117,8 +171,12 @@ pub(super) async fn run(
             false,
         );
     }
-    let id = request.request_id;
     ensure!(initial.ai_agent_enabled, "Agent 已关闭");
+    ensure!(
+        !request.comparison || initial.ai_agent_auto_run,
+        "多主机对比需要开启只读自动采集"
+    );
+    request.prepare_pages();
     let host_id = if request.mcp_only {
         None
     } else {
@@ -128,234 +186,606 @@ pub(super) async fn run(
     let mut registry = if request.mcp_only {
         Registry::external()
     } else {
-        let mut registry = Registry::host(initial.ai_agent_commands);
+        let mut registry = Registry::host(initial.ai_agent_commands && !request.comparison);
+        if !request.comparison && initial.ai_agent_commands && initial.ai_agent_review_commands {
+            registry.enable_review();
+        }
         if monitor().is_some() {
             registry.enable_monitor();
         }
         registry.environment = state.environments.read(&request);
         registry
     };
-    registry
-        .directory
-        .configure(!request.mcp_only, host_id, &initial.ai_mcp_servers);
+    registry.directory.configure(
+        !request.mcp_only,
+        host_id,
+        if request.comparison {
+            &[]
+        } else {
+            &initial.ai_mcp_servers
+        },
+    );
     ensure!(
         !request.mcp_only || !registry.definitions().is_empty(),
         "暂无可用的 MCP 工具，请检查服务与授权"
     );
-    let mut budget = Budget::default();
-    let mut ssh = None;
-    let mut views = Views::default();
+    request.context.previous = state.evidence.restore(&request, &mut registry.prior);
+    let mut gateway = Gateway {
+        state,
+        initial: &initial,
+        channel,
+        known_hosts,
+        cancelled,
+        instructions,
+        budget: Budget::default(),
+        restricted: false,
+        clock: RunClock {
+            started: Instant::now(),
+            paused: Duration::ZERO,
+            explore_until: RunClock::INITIAL,
+        },
+        ssh: None,
+        views: Views::default(),
+    };
     let mut turns = 0u32;
-    let mut shortcut = request
-        .shortcut_question()
-        .and_then(|question| registry.shortcut(question, initial.ai_agent_limit));
-    if shortcut.is_some() {
-        let (gateway_id, _) = service::chat_endpoint(&initial, &request)?;
-        ensure!(
-            service::ai_key_configured(gateway_id).await?,
-            "请先在设置 > AI 中配置 API Key"
-        );
-    }
+    let mut recovered = false;
+    let mut followups = 0;
     loop {
         turns += 1;
         if turns > u32::from(initial.ai_agent_limit) * 2 + 6 {
             return partial(channel, &request, "达到分析轮次上限。");
         }
-        // Shortcuts bypass planning, not authorization or evidence checks.
-        let proposed = match shortcut.take() {
-            Some(plan) => Ok(plan),
-            None if turns == 1 => {
-                service::run_local_chat(&initial, &request, channel, Some(&registry)).await
+        let current;
+        let prefs = if turns == 1 {
+            &initial
+        } else {
+            current = recheck(state, &request, &initial).await?;
+            &current
+        };
+        let has_samples = request.context.has_results();
+        if gateway.clock.summarizing() && has_samples && !request.final_only {
+            request.final_only = true;
+            request
+                .context
+                .guidance
+                .push_str("排查时间已到，仅汇总已取得的证据，明确尚未核实的部分。");
+            channel.send(
+                json!({"eventType":"status","payload":{"message":"正在汇总已采集的证据…"}}),
+            )?;
+        }
+        let allowance = gateway.clock.allowance(request.final_only);
+        if allowance.is_zero() {
+            return partial(channel, &request, "已到分析时限，以下仅保留已核实的采样。");
+        }
+        request.context.remaining = Some(gateway.budget.remaining(initial.ai_agent_limit));
+        let proposed = tokio::select! {
+            biased;
+            Some(instruction) = gateway.instructions.recv() => {
+                request.context.steer(instruction.text);
+                channel.send(json!({"eventType":"status","payload":{"message":"已收到追加要求，正在调整计划…"}}))?;
+                let _ = instruction.applied.send(());
+                continue;
             }
-            None => {
-                let current = recheck(state, &request, &initial).await?;
-                service::run_local_chat(&current, &request, channel, Some(&registry)).await
-            }
+            result = tokio::time::timeout(allowance,service::run_local_chat(prefs, &request, channel, Some(&registry))) => match result {
+                Ok(reply) => reply,
+                Err(_) if has_samples && !request.final_only => continue,
+                Err(_) => return partial(channel,&request,"模型未在时限内返回，以下仅保留已核实的采样。"),
+            },
         };
         let plan = match proposed {
             Ok(plan) => plan,
-            Err(_) if request.context.has_results() => {
+            Err(error) if !recovered && service::transient_model_failure(&error) => {
+                recovered = true;
+                channel.send(json!({"eventType":"status","payload":{"message":"模型连接暂时不可用，正在重试…","detail":"仅重试本次模型请求，保留已采集证据"}}))?;
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                continue;
+            }
+            Err(error) if request.context.has_results() => {
                 recheck(state, &request, &initial).await?;
-                return partial(channel, &request, "模型未能完成分析，以下为本地采集结果。");
+                let reason = service::failure_reason(&error);
+                let stage = if request.context.entries().all(|o| {
+                    matches!(
+                        o.step["name"].as_str(),
+                        Some("get_system_info" | "ssh_k8s_services")
+                    )
+                }) {
+                    "仅尝试了环境或入口探测，未采集业务指标。"
+                } else {
+                    "未完成分析，已采集的结果可在工具记录中查看。"
+                };
+                return partial(channel, &request, &format!("{reason}。{stage}"));
             }
             Err(error) => return Err(error),
         };
         request.context.compatibility = plan["compatibility"] == true;
         if request.final_only && !plan["conclusion"].is_string() {
-            return partial(channel, &request, "未收到可核验的结论。");
+            return partial(channel, &request, "模型未返回完整结论，已保留可用采样。");
         }
-        if let Some(entry) = plan["discover"].as_str() {
-            recheck(state, &request, &initial).await?;
-            let message = if entry.starts_with("external_") {
-                "正在连接所选 MCP 服务…"
-            } else {
-                "正在加载排查参考…"
-            };
-            channel.send(json!({"eventType":"status","payload":{"message":message}}))?;
-            let skill = registry.directory.skill_title(entry);
-            let guide = registry.directory.load(entry, &mut registry.mcp).await;
-            if let Some(title) = skill {
-                channel.send(json!({"eventType":"skill_loaded","payload":{"title":title}}))?;
+        if gateway.clock.summarizing() && !plan["conclusion"].is_string() {
+            if has_samples {
+                continue;
             }
+            return partial(channel, &request, "本次未取得有效采样，请稍后重试。");
+        }
+        if let Some(args) = plan.get("read") {
+            if let Err(error) = request.context.pages.read(args) {
+                if request
+                    .context
+                    .retry(&format!("{error}，请使用已读材料或核对本轮编号。"))
+                {
+                    continue;
+                }
+                return partial(channel, &request, "无法读取指定片段，已停止重复请求。");
+            }
+            request.context.guidance.clear();
+            channel.send(
+                json!({"eventType":"status","payload":{"message":"正在分析本轮材料片段…"}}),
+            )?;
+            continue;
+        }
+        for entry in plan["discover"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            recheck(state, &request, &initial).await?;
+            channel.send(
+                json!({"eventType":"status","payload":{"message":"正在连接所选 MCP 服务…"}}),
+            )?;
+            let guide = registry.directory.load(entry, &mut registry.mcp).await;
             request.context.discovery.push(guide);
+        }
+        if plan["steps"].as_array().is_some_and(Vec::is_empty) {
             continue;
         }
         if let Some(text) = plan["conclusion"].as_str() {
             ensure!(!text.trim().is_empty(), "AI 未返回排查结论");
-            let gaps = request.context.verify(&plan);
-            if gaps.is_empty() && request.context.has_results() {
+            if request.context.has_results() {
+                let missing = request.context.investigation_gap(&plan);
+                if let Some(reason) = missing
+                    && plan["finding"] != "blocked"
+                    && !request.final_only && !gateway.restricted && !request.comparison
+                    && !gateway.clock.summarizing() && !request.context.correcting()
+                    && followups < 2
+                    && request.context.retry(&format!("{reason} 仅在原目标、时间和授权范围内补查未尝试的直接证据；没有新路径时用 partial 和 blocked 说明限制，不重复采集。"))
+                {
+                    followups += 1;
+                    channel.send(json!({"eventType":"status","payload":{"message":"正在补查原因…","detail":reason}}))?;
+                    continue;
+                }
+                let (metrics, rejected) = request.context.metrics(&plan);
+                let note = (rejected > 0).then(|| {
+                    format!(
+                        "已略去 {rejected} 项无法核实的指标。正文为模型分析，请以采样记录为准。"
+                    )
+                });
+                let gap = if gateway.restricted {
+                    Some("部分采集或回传受限")
+                } else if rejected > 0 {
+                    Some("部分指标引用未通过校验")
+                } else {
+                    request.context.evidence_gap(&plan).or(missing)
+                };
+                publish(
+                    channel,
+                    json!({"content":text,"metrics":metrics,"note":note}),
+                    if gap.is_some() {
+                        "partial"
+                    } else {
+                        "completed"
+                    },
+                    gap,
+                )?;
+                if !gateway.restricted {
+                    state.evidence.conclude(&request, &plan, gap.is_some());
+                }
+                return Ok(());
+            }
+            if plan["source"].is_string() {
+                if plan["source"] == "unavailable" {
+                    return partial(channel, &request, text);
+                }
+                if plan["source"] == "history" && request.history.trim().is_empty() {
+                    return partial(channel, &request, "当前上下文没有可用的历史记录。");
+                }
+                if !plan["chart"].is_null() {
+                    if let Some(chart) = request.context.chart(&plan["chart"]) {
+                        return publish(
+                            channel,
+                            json!({"content":text,"chart":chart}),
+                            "completed",
+                            None,
+                        );
+                    }
+                    if request.context.retry("未匹配到历史曲线。仅引用已提供的 chartId 和对应 chartNames 的完整名称，不重采；无匹配时请澄清。") {
+                        continue;
+                    }
+                    return partial(
+                        channel,
+                        &request,
+                        "无法匹配历史曲线，请确认对象和时间范围。",
+                    );
+                }
                 return finish(channel, text, false);
             }
-            if !request.context.has_results() {
-                if plan["source"].is_string() {
-                    if plan["source"] == "history" && request.history.trim().is_empty() {
-                        return finish(channel, "当前上下文没有可用的历史记录。", false);
-                    }
-                    return finish(channel, text, false);
-                }
-                if request.context.retry("尚未开始采集。按语义选择：无需采集请用 answer_from_context（含 source），查询实时状态请先调用所需工具。") {
+            if request.context.pages.has_reads() {
+                return finish(channel, text, false);
+            }
+            if request.context.retry("尚未开始采集。按语义选择：无需采集请用 answer_from_context（含 source），查询实时状态请先调用所需工具。") {
                     channel.send(
                         json!({"eventType":"status","payload":{"message":"正在核对采集需求…"}}),
                     )?;
                     continue;
                 }
-                return finish(
-                    channel,
-                    "模型未能区分历史回答和实时查询，本轮没有执行工具。",
-                    false,
-                );
-            }
-            let unresolved: Vec<_> = gaps.iter().filter(|g| g.blocked.is_none()).collect();
-            let citations_only = unresolved.iter().all(|g| g.covered);
-            let reason = unresolved
-                .iter()
-                .map(|g| format!("目标 {}：{}", g.goal, g.reason))
-                .collect::<Vec<_>>()
-                .join("；");
-            if !unresolved.is_empty() && (!request.final_only || citations_only)
-                && request.context.retry(&format!("{reason}。仅引用各自 candidate_ids 内覆盖 needs 的编号，缺少采样才补查，无法完成请标明 blocked。")) {
-                // Correct citations without giving the model another chance to collect.
-                request.final_only |= citations_only;
-                channel.send(
-                    json!({"eventType":"status","payload":{"message":"正在核对未完成项目…"}}),
-                )?;
-                continue;
-            }
-            let details = gaps
-                .iter()
-                .map(|g| format!("{}：{}", g.label, g.blocked.as_deref().unwrap_or(g.reason)))
-                .collect::<Vec<_>>()
-                .join("；");
-            return partial(channel, &request, &details);
+            return partial(
+                channel,
+                &request,
+                "模型未能区分历史回答和实时查询，本轮没有执行工具。",
+            );
         }
         if plan["invalid"] == true {
-            if request
-                .context
-                .retry("调用格式、参数或权限无效，本轮没有执行。请核对工具定义，勿请求未授权操作。")
-            {
-                channel.send(
-                    json!({"eventType":"status","payload":{"message":"正在校正工具参数…"}}),
-                )?;
+            let reason = plan["reason"].as_str().unwrap_or("工具调用无效");
+            channel.send(json!({"eventType":"status","payload":{
+                "message":"正在校正工具参数…","detail":reason
+            }}))?;
+            if request.context.retry(&format!(
+                "{reason}，本轮没有执行。请核对已注册工具及参数，勿请求未授权操作。"
+            )) {
                 continue;
             }
             if !request.context.has_results() {
+                return partial(channel, &request, &format!("{reason}，本轮未执行工具。"));
+            }
+            if request.context.pending_discovery()
+                && request
+                    .context
+                    .entries()
+                    .all(|o| o.step["name"] == "get_system_info")
+            {
                 return partial(
                     channel,
                     &request,
-                    "模型未能生成有效的查询，本轮未执行工具。",
+                    "仅完成环境探测，后续工具调用未通过校验，未采集到服务数据。",
                 );
             }
             request.final_only = true;
             continue;
         }
-        let proposed = plan["steps"].as_array().context("工具计划无效")?;
-        if !request.context.accept_query(&plan, proposed) {
-            if request.context.retry("整机指标或排行无法证明指定对象的占用，本轮未执行。重新提交本轮目标，按范围选择定向进程采样、容器或服务工具。若用户还要求整机采样，单独声明无 subject 的整机目标。") {
-                channel.send(json!({"eventType":"status","payload":{"message":"正在核对采样范围…"}}))?;
-                continue;
-            }
+        if request.context.goal.is_none() && !plan["goal"].is_null() {
+            request.context.goal = Some(serde_json::from_value(plan["goal"].clone())?);
+        }
+        request.context.investigate |= plan["investigate"] == true;
+        if !request.context.has_results()
+            && request.context.correcting()
+            && let Some(goal) = request.context.goal
+            && plan["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(|s| !goal.allows(s)))
+        {
             return partial(
                 channel,
                 &request,
-                "未能确认目标的采样范围，未使用整机数据代替。",
+                "本次计划只有当前状态查询，无法核实历史情况。未执行采集。",
             );
         }
-        let eligible: Vec<_> = proposed
+        if !gateway.execute(&mut request, &mut registry, &plan).await? {
+            return finish(channel, "排查已停止。", true);
+        }
+        if let Some(name) = plan["follow"]["name"].as_str()
+            && gateway.instructions.is_empty()
+            && !gateway.clock.summarizing()
+            && !request.final_only
+            && registry.environment.is_some()
+            && request
+                .context
+                .entries()
+                .last()
+                .is_some_and(|o| o.step["name"] == "get_system_info" && o.usable())
+            && let Some(next) = registry.builtin_plan(name, plan["follow"]["arguments"].clone())
+            && request
+                .context
+                .goal
+                .is_none_or(|g| g.allows(&next["steps"][0]))
+        {
+            recheck(state, &request, &initial).await?;
+            if !gateway.execute(&mut request, &mut registry, &next).await? {
+                return finish(channel, "排查已停止。", true);
+            }
+        }
+    }
+}
+
+struct Gateway<'a> {
+    state: &'a AiService,
+    initial: &'a Preferences,
+    channel: &'a EventSink<Value>,
+    known_hosts: PathBuf,
+    cancelled: watch::Receiver<bool>,
+    instructions: &'a mut mpsc::Receiver<Instruction>,
+    budget: Budget,
+    restricted: bool,
+    clock: RunClock,
+    ssh: Option<crate::infra::ssh::Connection>,
+    views: Views,
+}
+
+impl Gateway<'_> {
+    async fn observe(
+        &mut self,
+        request: &mut AiRequest,
+        step: &Value,
+        seconds: u64,
+    ) -> Result<service::Sample> {
+        let intervals = (seconds / 10)
+            .min(10)
+            .min(self.budget.remaining(self.initial.ai_agent_limit) as u64);
+        ensure!(intervals > 0, "观察需要至少两次采集");
+        let begin = tokio::time::Instant::now();
+        let mut lines = Vec::new();
+        let mut rows = Vec::new();
+        for index in 0..=intervals {
+            let mut call = step.clone();
+            if index > 0 {
+                let due = begin + Duration::from_secs(seconds * index / intervals);
+                if due <= tokio::time::Instant::now() {
+                    continue;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(due) => (),
+                    Some(instruction) = self.instructions.recv() => {
+                        // Keep the samples collected before the change of direction.
+                        request.context.steer(instruction.text);
+                        let _ = instruction.applied.send(());
+                        break;
+                    }
+                }
+                recheck(self.state, request, self.initial).await?;
+                self.budget.repeat();
+                call["callId"] = json!(Uuid::new_v4());
+                self.channel
+                    .send(json!({"eventType":"tool_batch","payload":{"count":1}}))?;
+            }
+            let sample = service::collect(
+                self.state,
+                self.known_hosts.clone(),
+                request.terminal_id,
+                self.cancelled.clone(),
+                vec![(call, None)],
+                self.channel.clone(),
+                &mut self.ssh,
+            )
+            .await?
+            .into_iter()
+            .next()
+            .context("缺少观察采样")?;
+            let summary = match sample.output {
+                Output::Data(data) => metrics::summary(
+                    step,
+                    &policy::redact(&data),
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                ),
+                Output::Blocked(reason) if rows.is_empty() => {
+                    return Ok(service::Sample::new(Output::Blocked(reason)));
+                }
+                Output::Failed(reason) if rows.is_empty() => {
+                    return Ok(service::Sample::new(Output::Failed(reason)));
+                }
+                Output::Unavailable(reason) if rows.is_empty() => {
+                    return Ok(service::Sample::new(Output::Unavailable(reason)));
+                }
+                Output::Failed(reason) | Output::Blocked(reason) | Output::Unavailable(reason) => {
+                    lines.push(reason);
+                    break;
+                }
+                _ => None,
+            };
+            let Some(text) = summary else { break };
+            let elapsed = begin.elapsed().as_secs();
+            lines.push(format!("+{elapsed}s {text}"));
+            rows.push(json!([format!("+{elapsed}s"), text]));
+            self.channel.send(json!({"eventType":"status","payload":{
+                "message":format!("正在观察 · {elapsed}/{seconds} 秒 · 已采集 {} 次",rows.len())
+            }}))?;
+        }
+        if rows.is_empty() {
+            return Ok(service::Sample::new(Output::Failed(
+                "观察未获得有效样本，已停止。".into(),
+            )));
+        }
+        let partial = rows.len() != intervals as usize + 1;
+        if partial {
+            lines.push("部分采样点缺失，不能推断缺失时段的状态。".into());
+        }
+        let result = service::Sample::new(Output::Summary {
+            text: lines.join("\n"),
+            partial,
+            local: None,
+        });
+        self.views.tables.push(json!({"title":step["label"],"at":result.at,"columns":["经过时间","采样结果"],"rows":rows}));
+        Ok(result)
+    }
+
+    async fn execute(
+        &mut self,
+        request: &mut AiRequest,
+        registry: &mut Registry,
+        plan: &Value,
+    ) -> Result<bool> {
+        let (state, initial, channel) = (self.state, self.initial, self.channel);
+        let budget = &mut self.budget;
+        let id = request.request_id;
+        let proposed = plan["steps"].as_array().context("工具计划无效")?;
+        let mut reused = std::collections::BTreeSet::new();
+        let mut excluded = 0;
+        let mut eligible: Vec<_> = proposed
             .iter()
+            .filter(|step| {
+                let keep = request.context.goal.is_none_or(|g| g.allows(step));
+                excluded += usize::from(!keep);
+                keep
+            })
             .filter(|step| !request.context.failed_operation(step))
+            .filter(|step| {
+                if let Some(id) = request.context.covered_by(step) {
+                    reused.insert(id);
+                    return false;
+                }
+                true
+            })
             .cloned()
             .collect();
         if eligible.is_empty() && !proposed.is_empty() {
-            return partial(
-                channel,
-                &request,
-                "此入口的查询已失败，未改用其他分组重复请求。",
-            );
+            if !budget.exhausted(initial.ai_agent_limit)
+                && !request.context.correcting()
+                && !request.context.stalled()
+                && (excluded > 0 || reused.is_empty())
+                && !request.context.entries().any(|o| o.step["blocked"] == true)
+            {
+                request.context.retry("当前计划无法补齐证据。仅在同一目标和权限范围内，选择另一种能直接核验缺项的只读查询；没有可行入口就说明限制。");
+                return Ok(true);
+            }
+            if excluded > 0 {
+                let gap = "当前快照不覆盖历史目标，已跳过。仅选择有对应记录的入口；没有适用入口请说明缺失证据。";
+                if request.context.has_results() {
+                    request.context.guidance = gap.into();
+                    request.final_only = true;
+                    return Ok(true);
+                }
+                request.context.retry(gap);
+                return Ok(true);
+            }
+            if reused.is_empty() {
+                request.context.guidance =
+                    "此入口的查询已失败。请根据已有证据作答，说明缺失项。".into();
+                request.final_only = true;
+            } else {
+                request.context.guidance =
+                    format!("已由本轮结果 {reused:?} 覆盖，请按原样本作答并说明缺口。");
+                request.final_only = true;
+            }
+            return Ok(true);
+        }
+        let before = eligible.len();
+        if registry.environment.is_none()
+            && eligible.iter().any(|s| {
+                s["name"] == "get_system_info"
+                    && s["sources"].as_array().is_some_and(|calls| {
+                        calls.iter().any(|c| c["arguments"]["service"].is_string())
+                    })
+            })
+        {
+            eligible.retain(|s| s["name"] == "get_system_info");
+        }
+        let automatic = |step: &Value| policy::automatic(step, initial, registry);
+        if eligible.iter().all(automatic) {
+            request.context.prioritize(&mut eligible);
+        }
+        if request.comparison {
+            let count = eligible.len();
+            eligible.retain(|s| {
+                matches!(s["kind"].as_str(), Some("builtin" | "snapshot")) && automatic(s)
+            });
+            self.restricted |= count != eligible.len();
+            if eligible.is_empty() {
+                let reason = "对比仅允许自动授权的内置只读采集，不能执行该计划。请说明证据缺口。";
+                if !request.context.retry(reason) {
+                    ensure!(request.context.has_results(), "{reason}");
+                    request.final_only = true;
+                }
+                return Ok(true);
+            }
         }
         let mut steps = budget.propose(&eligible, initial.ai_agent_limit)?;
+        let deferred =
+            before - eligible.len() + request.context.focus(&mut steps, initial.ai_agent_limit);
+        if steps.is_empty() && deferred > 0 && request.context.has_results() {
+            request.context.guidance.push_str(
+                "探索预算已用完，未执行无直接证据关联的新方向。请说明原问题中哪些部分无法核实。",
+            );
+            request.final_only = true;
+            return Ok(true);
+        }
         if steps.is_empty() {
             if request
                 .context
                 .retry("请求的查询均已执行。请使用已有结果，或针对缺口选择不同的已授权查询。")
             {
                 channel.send(
-                    json!({"eventType":"status","payload":{"message":"正在检查其他采集方式…"}}),
+                    json!({"eventType":"status","payload":{"message":"正在检查其他采集方式…","detail":"查询已执行或被拒绝，未重复调用"}}),
                 )?;
-                continue;
+                return Ok(true);
             }
             request.final_only = true;
-            continue;
+            return Ok(true);
         }
-        request.context.infer_missing_goals(&steps);
-        let automatic = |step: &Value| policy::automatic(step, &initial, &registry.services);
-        let pending: Vec<_> = steps.iter().filter(|step| !automatic(step)).collect();
-        if !pending.is_empty() {
-            let auto: Vec<_> = steps
-                .iter()
-                .filter(|step| automatic(step))
-                .map(|step| &step["label"])
-                .collect();
-            let decision = state
+        let observation = steps
+            .first()
+            .and_then(|step| policy::observation(step, registry));
+        if observation.is_some() && budget.remaining(initial.ai_agent_limit) < 2 {
+            request.context.guidance =
+                "本轮采集预算不足以持续观察，请说明限制，未启动任务。".into();
+            request.final_only = true;
+            return Ok(true);
+        }
+        let (auto, pending): (Vec<_>, Vec<_>) = steps.iter().partition(|step| automatic(step));
+        let execution_approved = !pending.is_empty();
+        if execution_approved {
+            let labels = auto.iter().map(|step| &step["label"]).collect::<Vec<_>>();
+            let waiting = Instant::now();
+            let mut selected = state
                 .pending
                 .ask(
                     id,
                     channel,
-                    "approval_required",
-                    json!({"steps":pending,"automatic":auto,"reason":plan["reason"]}),
+                    json!({"steps":pending,"automatic":labels,"reason":plan["reason"]}),
                 )
                 .await?;
-            let selected = decision.as_array().context("审批响应无效")?;
+            self.clock.paused += waiting.elapsed();
+            if selected.is_empty() {
+                return Ok(false);
+            }
             ensure!(
                 selected
                     .iter()
-                    .all(|id| id.is_string() && pending.iter().any(|s| id == &s["callId"])),
+                    .all(|id| pending.iter().any(|s| s["callId"] == *id)),
                 "审批调用已失效"
             );
-            if selected.is_empty() {
-                return finish(channel, "排查已停止。", true);
-            }
+            selected.extend(
+                auto.into_iter()
+                    .filter_map(|s| s["callId"].as_str().map(str::to_owned)),
+            );
             steps.retain(|step| {
-                let keep = automatic(step) || selected.contains(&step["callId"]);
+                let keep = selected.iter().any(|id| step["callId"] == *id);
                 if !keep {
                     budget.reject(step);
+                    self.restricted = true;
                 }
                 keep
             });
         }
         // Planning or approval can outlive the idle discovery connection.
         if steps.iter().any(|s| s["clusterSource"].is_string()) {
-            ssh = None;
+            self.ssh = None;
         }
         let mut results = Vec::new();
         let mut i = 0;
         while i < steps.len() {
-            recheck(state, &request, &initial).await?;
+            recheck(state, request, initial).await?;
+            if self.clock.summarizing() || !self.instructions.is_empty() {
+                if results.is_empty() {
+                    return Ok(true);
+                }
+                break;
+            }
             let start = i;
             let external = steps[i]["kind"] == "mcp";
             let snapshot = steps[i]["kind"] == "snapshot";
             i += 1;
             while !external
                 && !snapshot
+                && i - start < policy::SSH_BATCH
                 && i < steps.len()
                 && steps[i]["kind"] != "mcp"
                 && steps[i]["kind"] != "snapshot"
@@ -363,26 +793,33 @@ pub(super) async fn run(
                 i += 1;
             }
             let batch = &steps[start..i];
-            budget.dispatch(batch);
+            channel.send(json!({"eventType":"tool_batch","payload":{"count":batch.len()}}))?;
+            self.budget.dispatch(batch);
             let started = Instant::now();
-            let outputs = if snapshot {
+            let outputs = if let Some(seconds) = observation {
+                let sample = self.observe(request, &batch[0], seconds).await?;
+                self.clock.paused += started.elapsed().min(Duration::from_secs(seconds));
+                vec![sample]
+            } else if snapshot {
                 channel.send(json!({"eventType":"tool_start","payload":batch[0]}))?;
-                let sample = match monitor() {
-                    Some(s) => {
-                        let usage = s.values["memTotalKiB"]
-                            .as_u64()
-                            .zip(s.values["memAvailableKiB"].as_u64())
-                            .and_then(|(t, a)| metrics::memory(t, a, &mut views.meters))
-                            .unwrap_or_else(|| "内存数据不可用".into());
-                        service::Sample {
-                            at: s.at,
-                            output: Output::Data(format!("监控快照：{usage}；{}", s.values)),
+                let host = state.sessions.ssh_host(request.terminal_id)?.id;
+                let sample =
+                    match host.and_then(|host| state.samples.read(request.terminal_id, host)) {
+                        Some(s) => {
+                            let usage = s.values["memTotalKiB"]
+                                .as_u64()
+                                .zip(s.values["memAvailableKiB"].as_u64())
+                                .and_then(|(t, a)| metrics::memory(t, a, &mut self.views.meters))
+                                .unwrap_or_else(|| "内存数据不可用".into());
+                            service::Sample {
+                                at: s.at,
+                                output: Output::Data(format!("监控快照：{usage}；{}", s.values)),
+                            }
                         }
-                    }
-                    None => service::Sample::new(Output::Failed(
-                        "监控快照已过期，请按需实时采集".into(),
-                    )),
-                };
+                        None => service::Sample::new(Output::Failed(
+                            "监控快照已过期，请按需实时采集".into(),
+                        )),
+                    };
                 sample.output.report(channel, &batch[0])?;
                 vec![sample]
             } else if external {
@@ -392,24 +829,66 @@ pub(super) async fn run(
                         Output::Failed("MCP 工具报告执行失败".into())
                     }
                     Ok(super::mcp::Reply::Text(text)) => Output::Data(text),
-                    Err(_) => Output::Failed(
+                    Err(_) => Output::Blocked(
                         "MCP 调用失败或超时，实际执行状态未知，不要重试该操作".into(),
                     ),
                 };
                 output.report(channel, &batch[0])?;
                 vec![service::Sample::new(output)]
+            } else if batch.len() > 1
+                && batch.iter().all(|step| {
+                    step["kind"] == "builtin" && automatic(step) && step["sshService"].is_string()
+                })
+            {
+                // Independent service reads use isolated sessions; never clone a live SSH channel.
+                let reads: Vec<_> = batch
+                    .iter()
+                    .map(|step| {
+                        let task = (step.clone(), registry.services.route(step));
+                        let hosts = self.known_hosts.clone();
+                        let terminal = request.terminal_id;
+                        let stop = self.cancelled.clone();
+                        async move {
+                            let mut connection = None;
+                            match service::collect(
+                                state,
+                                hosts,
+                                terminal,
+                                stop,
+                                vec![task],
+                                channel.clone(),
+                                &mut connection,
+                            )
+                            .await
+                            {
+                                Ok(mut result) if result.len() == 1 => result.remove(0),
+                                _ => {
+                                    let output =
+                                        Output::Failed("独立采集未完成，无法判断目标状态".into());
+                                    let _ = output.report(channel, step);
+                                    service::Sample::new(output)
+                                }
+                            }
+                        }
+                    })
+                    .collect();
+                use futures_util::StreamExt;
+                futures_util::stream::iter(reads)
+                    .buffered(policy::SSH_BATCH)
+                    .collect()
+                    .await
             } else {
                 service::collect(
                     state,
-                    known_hosts.clone(),
+                    self.known_hosts.clone(),
                     request.terminal_id,
-                    cancelled.clone(),
+                    self.cancelled.clone(),
                     batch
                         .iter()
                         .map(|s| (s.clone(), registry.services.route(s)))
                         .collect(),
                     channel.clone(),
-                    &mut ssh,
+                    &mut self.ssh,
                 )
                 .await?
             };
@@ -417,33 +896,98 @@ pub(super) async fn run(
             ensure!(outputs.len() == batch.len(), "采集结果不完整");
             results.extend(outputs);
         }
-        let batch = views.collect(
-            &mut registry,
+        let views = &mut self.views;
+        let first_service = views.services.len();
+        let mut batch = views.collect(
+            registry,
             steps.into_iter().zip(results),
             initial.ai_agent_text,
-            |env| state.environments.save(&request, env),
+            |env| state.environments.save(request, env),
         );
-        let (observations, reviewed) = if let Some(preview) = batch.preview() {
-            let decision = state
-                .pending
-                .ask(id, channel, "evidence_required", json!({"text":preview}))
-                .await?;
-            let Some(text) = decision.as_str().filter(|s| !s.trim().is_empty()) else {
-                return finish(channel, "排查已停止。", true);
-            };
-            (batch.finish(Some(text))?, true)
+        if request.comparison {
+            self.restricted |= batch.withhold_private();
         } else {
-            (batch.finish(None)?, false)
-        };
+            batch.stage(&mut request.context.pages);
+        }
+        let observations = batch.entries;
+        recheck(state, request, initial).await?;
+        for (title, guide) in registry.directory.guides(&observations) {
+            request.context.discovery.push(format!("排查参考：{guide}"));
+            channel.send(json!({"eventType":"skill_loaded","payload":{"title":title}}))?;
+        }
+        if observations
+            .iter()
+            .any(|o| o.trusted() && !o.discovered_routes() && o.step["name"] != "get_system_info")
+        {
+            self.clock.progressed();
+        }
         request.context.record(observations);
-        request.final_only = budget.exhausted(initial.ai_agent_limit);
+        if self.restricted && request.comparison {
+            request.context.guidance.push_str(
+                "对比仅允许自动授权的内置只读采集。需审批的操作和正文未纳入，请标明缺失项。",
+            );
+        } else if self.restricted {
+            request
+                .context
+                .guidance
+                .push_str("部分操作未授权，未执行。不得重试或绕过，请说明证据缺口。");
+        }
+        if excluded > 0 {
+            request
+                .context
+                .guidance
+                .push_str("已跳过不能核实历史目标的当前快照，不得当作已采集。");
+        }
+        if !reused.is_empty() {
+            request.context.guidance.push_str(&format!(
+                "部分查询已由本轮结果 {reused:?} 覆盖，请直接引用。"
+            ));
+        }
+        if deferred > 0 {
+            request.context.guidance.push_str(&format!("本批另有 {deferred} 项尚未执行。根据已获证据重新判断：只补能直接验证原目标的缺项，无法验证时说明限制，不继续枚举外围状态。"));
+        }
+        if request
+            .context
+            .entries()
+            .any(|o| o.step["identityChanged"] == true)
+        {
+            request.context.previous = None;
+            state.evidence.forget(Some(request.terminal_id));
+        } else {
+            let selection = request
+                .context
+                .selected_service()
+                .and_then(|target| registry.services.identity(target));
+            state
+                .evidence
+                .save(request, &views.services[first_service..], selection);
+        }
+        let derived = super::evidence::derive(
+            request.context.entries(),
+            request.context.previous.as_ref(),
+            &views.rankings,
+        );
+        request.context.derived = derived;
+        request.final_only = self.budget.exhausted(initial.ai_agent_limit);
         if request.final_only {
-            request.context.guidance = "已达到工具调用上限，明确列出未确认项目。".into();
+            request.context.guidance.push_str("采集预算已用完。结合本轮和同一对象的历史证据回答，分清采样时间，只列与问题相关的缺口。");
+        } else if let Some(reason) = registry.missing_route(&request.context) {
+            request.context.guidance = reason;
+            request.final_only = true;
+        } else if request.context.stalled() {
+            request.final_only = true;
+            request
+                .context
+                .guidance
+                .push_str("连续两批未取得可用样本，停止扩展查询，按原问题说明已知事实与证据缺口。");
         }
         channel.send(json!({"eventType":"approved","payload":{
-            "text":request.context.evidence(),"reviewed":reviewed,"meters":views.visible_meters(),
-            "tables":views.tables,"services":views.services,"memory":request.context.memory(),"references":request.context.references(),
+            "executionApproved":execution_approved,
+            "evidence":request.context.evidence(),"meters":views.visible_meters(),
+            "tables":views.tables,"services":views.services,"relations":request.context.derived,"memory":request.context.memory(),"references":request.context.references(),
+            "summaryOnly":request.context.summary_only(),
             "selectedService":request.context.selected_service()
         }}))?;
+        Ok(true)
     }
 }

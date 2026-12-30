@@ -1,5 +1,6 @@
 import type { AiAttachment } from "./ai-attachments";
 import { redactContext } from "./credentials";
+import { isAutomaticReadOnly } from "./diagnosis";
 export { redactContext, unsafeTemplate } from "./credentials";
 
 export type AiAction = "custom" | "chat" | "diagnose" | "explain";
@@ -44,7 +45,7 @@ export interface AiSnapshot extends TerminalContext {
   commandIntent?: (typeof commandIntent)[CommandTask["intent"]];
   attachments?: AiAttachment[];
   mcpOnly?: boolean;
-  hostShortcut?: boolean;
+  comparison?: boolean;
   environmentId?: string;
   action: AiAction;
   scope: ContextScope;
@@ -72,7 +73,6 @@ export function approvedSnapshot(draft: AiSnapshot): AiSnapshot {
     (draft.action !== "custom" ||
       draft.attachments?.length ||
       draft.environmentId ||
-      draft.hostShortcut ||
       draft.mcpOnly)
   )
     throw new Error("仅选区只能使用 Ask，不能附加文件");
@@ -85,9 +85,7 @@ export function approvedSnapshot(draft: AiSnapshot): AiSnapshot {
       draft.action !== "explain" &&
       draft.scope !== "selection" &&
       draft.include.history,
-    evidence:
-      (draft.action === "diagnose" || draft.action === "explain") &&
-      draft.include.evidence,
+    evidence: draft.action === "explain" && draft.include.evidence,
     attachments: draft.action !== "explain" && !!draft.include.attachments,
   };
   return {
@@ -136,7 +134,6 @@ export interface TerminalHandle {
   focus: () => void;
   context: (scope: ContextScope) => TerminalContext;
   execute: (command: string) => Promise<void>;
-  executeSuggestion: (command: string, signal: AbortSignal) => Promise<void>;
   send: (text: string) => Promise<void>;
 }
 export function hasControlCharacters(value: string): boolean {
@@ -162,5 +159,29 @@ export function commandBlock(raw: string) {
       .some((line) => line.trim() && !line.trimStart().startsWith("#"))
   )
     return null;
-  return { shell, text };
+  return splitCommandList(shell, text);
+}
+
+// Only separate simple pipelines after a known read-only query. Keep scripts intact.
+function splitCommandList(shell: string, text: string): string[] {
+  if (
+    !/^(bash|sh|shell|zsh)$/i.test(shell) ||
+    !text.includes(";") ||
+    text.length > 2000 ||
+    /[^a-zA-Z0-9_.,:/@%=+ \t|;-]/.test(text)
+  )
+    return [text];
+  const commands = text.split(";").map((part) => part.trim());
+  if (
+    commands.length > 10 ||
+    commands.some(
+      (part, index) =>
+        !part
+          .split("|")
+          .every((stage) => /^[a-zA-Z][\w.-]*(?:\s|$)/.test(stage.trim())) ||
+        (index < commands.length - 1 && !isAutomaticReadOnly(part)),
+    )
+  )
+    return [text];
+  return commands;
 }

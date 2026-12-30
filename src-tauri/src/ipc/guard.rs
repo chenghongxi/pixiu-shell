@@ -29,6 +29,7 @@ mod tests {
     fn locked_commands_only_allow_unlock_cleanup_and_resize() {
         for name in [
             "terminal_open",
+            "terminal_clipboard_text",
             "terminal_input",
             "local_hosts",
             "save_host",

@@ -295,6 +295,18 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn permission(&self, step: &Value) -> Option<super::policy::Permission> {
+        use super::policy::{Disclosure, Execution, Permission};
+        let route = self.routes.get(step["name"].as_str()?)?;
+        if !route.builtin {
+            return Some(Permission::REVIEW);
+        }
+        (step["builtinMcp"] == true
+            && step["serviceTool"] == route.tool
+            && step["serviceSource"] == route.index)
+            .then_some(Permission::new(Execution::Confirm, Disclosure::Summary))
+    }
+
     pub fn resolve(&self, alias: &str, args: &Value) -> Result<Value> {
         let route = self.routes.get(alias).context("未授权的 MCP 工具")?;
         let label = format!("{} / {}", route.server, route.tool);

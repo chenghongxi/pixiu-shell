@@ -37,6 +37,18 @@ function conversationSource(item: AiConversationSummary) {
   return `${item.target.mode === "mysql" ? "数据库 AI" : "主机 AI"} · ${item.hostName}`;
 }
 
+function ConversationNumber({ item }: { item: AiConversationSummary }) {
+  if (item.sequence == null) return null;
+  return (
+    <b
+      className="shrink-0 font-medium text-primary tabular-nums"
+      title="会话编号"
+    >
+      #{item.sequence}
+    </b>
+  );
+}
+
 function useAiHistory(initialPage?: number) {
   const [result, setResult] = useState<
     Awaited<ReturnType<typeof listAiHistory>>
@@ -149,6 +161,7 @@ export function AiHistoryView({
           >
             <span className="grid min-w-0 flex-1 gap-1">
               <span className="flex min-w-0 items-center gap-2">
+                <ConversationNumber item={item} />
                 <span className="truncate font-semibold">{item.title}</span>
                 {item.id === currentId && (
                   <span className="shrink-0 text-primary">当前</span>
@@ -261,7 +274,9 @@ export function AiHistoryManager({
         {items.map((item) => (
           <div className="identity-list__row ai-history-row" key={item.id}>
             <div className="identity-list__detail">
-              <strong title={item.title}>{item.title}</strong>
+              <strong title={item.title}>
+                <ConversationNumber item={item} /> {item.title}
+              </strong>
               <span>
                 {conversationSource(item)} ·{" "}
                 {new Date(item.updatedAt * 1000).toLocaleString()}
@@ -319,7 +334,10 @@ export function AiHistoryManager({
       >
         <DialogContent className="ai-history-dialog">
           <DialogHeader>
-            <DialogTitle>{preview?.title}</DialogTitle>
+            <DialogTitle>
+              {preview && <ConversationNumber item={preview} />}{" "}
+              {preview?.title}
+            </DialogTitle>
             <DialogDescription>
               {preview && conversationSource(preview)}
             </DialogDescription>

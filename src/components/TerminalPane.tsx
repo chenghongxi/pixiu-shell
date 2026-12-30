@@ -12,10 +12,6 @@ import type { LibraryCommand } from "@/lib/command-library";
 import { inspectInput, normalizeInput, type InputTarget } from "@/lib/terminal-input";
 import { recordVisit } from "@/lib/recent-connections";
 import {
-  isAutomaticReadOnly,
-  hasDiagnosticPrompt,
-} from "@/lib/diagnosis";
-import {
   cleanTerminalTitle,
   extractShellInputState,
   visibleShellCommand,
@@ -259,12 +255,6 @@ export function TerminalPane({
   const commandTitleRevision = useRef(0);
   const commandTitleActive = useRef(false);
   const activeRef = useRef(active);
-  const commandCapture = useRef<{
-    text: string;
-    decoder: TextDecoder;
-    updatedAt: number;
-    failure?: string;
-  } | null>(null);
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
@@ -443,8 +433,7 @@ export function TerminalPane({
       document.hidden ||
       statusRef.current !== "connected" ||
       searchOpenRef.current ||
-      libraryPending.current ||
-      commandCapture.current
+      libraryPending.current
     ) {
       clearSuggestions();
       return;
@@ -681,8 +670,8 @@ export function TerminalPane({
       const session = id.current;
       if (!session || !instance || statusRef.current !== "connected")
         throw new Error("终端未连接");
-      if (commandCapture.current || instance.buffer.active.type !== "normal")
-        throw new Error("终端正在自动排查或运行交互式程序");
+      if (instance.buffer.active.type !== "normal")
+        throw new Error("终端正在运行交互式程序");
       const buffer = instance.buffer.active;
       const line = buffer
         .getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
@@ -767,8 +756,8 @@ export function TerminalPane({
       };
     },
     async execute(commandText) {
-      if (!id.current || status !== "connected" || commandCapture.current || libraryPending.current)
-        throw new Error("终端未连接或正在自动排查");
+      if (!id.current || status !== "connected" || libraryPending.current)
+        throw new Error("终端未连接或存在未提交的输入");
       if (
         !commandText.trim() ||
         commandText.length > 4000 ||
@@ -797,78 +786,6 @@ export function TerminalPane({
       inputNeedsSnapshot.current = false;
       recordCommand(commandText);
       terminal.current?.focus();
-    },
-    async executeSuggestion(commandText, signal) {
-      if (target.mode === "shell")
-        throw new Error("自动排查需要已连接的 SSH 终端");
-      const sessionId = id.current;
-      if (!sessionId || statusRef.current !== "connected")
-        throw new Error("自动排查需要已连接的 SSH 终端");
-      if (!isAutomaticReadOnly(commandText))
-        throw new Error("该命令不符合自动排查的只读规则");
-      if (inputBuffer.current.trim() || commandCapture.current || libraryPending.current)
-        throw new Error("终端存在未完成的输入或排查命令，请等待完成");
-      if (terminal.current?.buffer.active.type !== "normal")
-        throw new Error("请退出交互式程序后再自动排查");
-      if (!terminal.current || !visibleShellPrompt(terminal.current))
-        throw new Error(
-          "无法确认终端处于空闲的 Shell 提示符，请等待命令结束后重试",
-        );
-      signal.throwIfAborted();
-      const capture = {
-        text: "",
-        decoder: new TextDecoder(),
-        updatedAt: 0,
-        failure: undefined as string | undefined,
-      };
-      commandCapture.current = capture;
-      commandTitleActive.current = true;
-      commandTitleRevision.current = shellTitleRevision.current;
-      titleUpdateRef.current?.(cleanTerminalTitle(commandText));
-      const started = Date.now();
-      let sent = false;
-      try {
-        await command("terminal_input", {
-          id: sessionId,
-          input: {
-            type: "input",
-            data: commandText + "\r",
-            command: commandText,
-          },
-        });
-        sent = true;
-        while (Date.now() - started < 30_000) {
-          signal.throwIfAborted();
-          if (id.current !== sessionId || statusRef.current !== "connected")
-            throw new Error("排查终端已断开或重连");
-          if (capture.failure) throw new Error(capture.failure);
-          if (
-            capture.text &&
-            Date.now() - started >= 1200 &&
-            Date.now() - capture.updatedAt >= 900 &&
-            hasDiagnosticPrompt(capture.text) &&
-            terminal.current &&
-            visibleShellPrompt(terminal.current)
-          )
-            return;
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        throw new Error("排查命令输出等待超时，已停止继续采集");
-      } catch (error) {
-        if (
-          sent &&
-          id.current === sessionId &&
-          statusRef.current === "connected" &&
-          !capture.failure
-        )
-          await command("terminal_input", {
-            id: sessionId,
-            input: { type: "input", data: "\u0003" },
-          }).catch(() => {});
-        throw error;
-      } finally {
-        if (commandCapture.current === capture) commandCapture.current = null;
-      }
     },
     async send(text) {
       const instance = terminal.current;
@@ -1067,12 +984,6 @@ export function TerminalPane({
       // No live session (connecting, reconnecting or disconnected): swallow
       // the keystroke instead of queueing it for a connection that is gone.
       if (!id.current) return;
-      if (commandCapture.current) {
-        toast.info("自动排查采集中，请等待或在 AI 面板中停止", {
-          id: "diagnosis-input",
-        });
-        return;
-      }
       if (libraryPending.current) {
         if (["\r", "\n", "\u0003", "\u0015"].includes(data)) {
           libraryPending.current = false;
@@ -1194,16 +1105,6 @@ export function TerminalPane({
     function handleEvent(event: TerminalEvent) {
       if (disposed) return;
       if (event.type === "output") {
-        const capture = commandCapture.current;
-        if (capture) {
-          capture.text = (
-            capture.text +
-            capture.decoder.decode(new Uint8Array(event.data), {
-              stream: true,
-            })
-          ).slice(-4096);
-          capture.updatedAt = Date.now();
-        }
         instance.write(new Uint8Array(event.data));
       } else if (event.type === "recording") {
         setRecording(event.data);
@@ -1232,7 +1133,6 @@ export function TerminalPane({
         )
           setStatus("connected");
       } else {
-        if (commandCapture.current) commandCapture.current.failure = event.data;
         instance.writeln(`\x1b[31m${event.data}\x1b[0m`);
         // Stop input immediately, before the session thread reports closure.
         disconnectReason = event.data;
@@ -1502,11 +1402,10 @@ export function TerminalPane({
             if (
               !active ||
               review.session !== id.current ||
-              statusRef.current !== "connected" ||
-              commandCapture.current
+              statusRef.current !== "connected"
             ) {
               setReview(null);
-              toast.error("终端会话已变化或正在自动排查，未发送内容");
+              toast.error("终端会话已变化，未发送内容");
               return;
             }
             // The foreground program can change modes while the dialog is open.

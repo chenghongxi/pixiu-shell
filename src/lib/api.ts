@@ -189,6 +189,7 @@ export interface Preferences {
   aiAgentAutoRun: boolean;
   aiAgentCommands: boolean;
   aiAgentAutoCommands: boolean;
+  aiAgentReviewCommands: boolean;
   aiAgentCompatibility: boolean;
   aiAgentText: boolean;
   aiAgentLimit: number;
@@ -228,8 +229,9 @@ export const defaultPreferences: Preferences = {
   aiAgentAutoRun: false,
   aiAgentCommands: false,
   aiAgentAutoCommands: false,
+  aiAgentReviewCommands: false,
   aiAgentCompatibility: false,
-  aiAgentText: false,
+  aiAgentText: true,
   aiAgentLimit: 12,
   aiMcpServers: [],
   aiMysqlExplain: true,

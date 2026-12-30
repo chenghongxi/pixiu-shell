@@ -20,7 +20,7 @@ pub(super) fn list(db: &mut Connection, page: Option<usize>) -> Result<HistoryPa
     };
     let page = page.unwrap_or(1).clamp(1, total.div_ceil(limit).max(1));
     let mut statement = tx.prepare(
-        "SELECT id,target,host_name,title,updated_at FROM ai_conversations
+        "SELECT id,target,host_name,title,updated_at,rowid FROM ai_conversations
          ORDER BY updated_at DESC,id LIMIT ?1 OFFSET ?2",
     )?;
     let rows = statement.query_map(params![limit, (page - 1) * limit], |row| {
@@ -30,13 +30,15 @@ pub(super) fn list(db: &mut Connection, page: Option<usize>) -> Result<HistoryPa
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
         ))
     })?;
     let mut items = Vec::new();
     for row in rows {
-        let (id, target, host_name, title, updated_at) = row?;
+        let (id, target, host_name, title, updated_at, sequence) = row?;
         items.push(ConversationSummary {
             id: Uuid::parse_str(&id)?,
+            sequence,
             target: target.map(|v| serde_json::from_str(&v)).transpose()?,
             host_name,
             title,

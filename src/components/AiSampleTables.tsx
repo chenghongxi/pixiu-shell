@@ -1,6 +1,13 @@
 import type { AgentResult } from "@/lib/ai-agent";
+import { memo } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
-import { serviceViews, type SampleView } from "@/lib/ai-service-samples";
+import { Metric, MetricChart } from "./MetricChart";
+import {
+  relationViews,
+  serviceViews,
+  trendChart,
+  type SampleView,
+} from "@/lib/ai-service-samples";
 
 function SampleTime({ at }: { at: number }) {
   const date = new Date(at);
@@ -104,7 +111,21 @@ function SampleTable({
   );
 }
 
-export function AiServiceResults({ result }: { result?: AgentResult }) {
+export const AiTrends = memo(function AiTrends({
+  services,
+}: Pick<AgentResult, "services">) {
+  return services?.map((sample, i) => {
+    const chart = trendChart(sample);
+    if (!chart) return null;
+    return (
+      <div key={`${sample.at}-${i}`} className="w-full min-w-0">
+        <MetricChart {...chart} height={174} legend />
+      </div>
+    );
+  });
+});
+
+function AiServiceResults({ result }: { result: AgentResult }) {
   if (!result?.services?.length) return null;
   return (
     <div
@@ -141,7 +162,10 @@ export function AiServiceResults({ result }: { result?: AgentResult }) {
               key={`${sample.at}-${i}-${title}`}
             >
               {rows.length ? (
-                <details className="group/sample" open={attention}>
+                <details
+                  className="group/sample"
+                  open={sample.tool !== "k8s_services"}
+                >
                   <summary className="flex cursor-pointer list-none items-center gap-1.5 hover:text-primary">
                     <ChevronRight className="size-3.5 shrink-0 group-open/sample:rotate-90" />
                     {header}
@@ -164,8 +188,7 @@ export function AiServiceResults({ result }: { result?: AgentResult }) {
   );
 }
 
-export function AiSampleTables({ result }: { result?: AgentResult }) {
-  if (!result) return null;
+function HostSamples({ result }: { result: AgentResult }) {
   if (!result.tables?.length) {
     const times = [
       ...new Set(
@@ -193,4 +216,38 @@ export function AiSampleTables({ result }: { result?: AgentResult }) {
       <SampleTable title={title} columns={columns} rows={rows} />
     </section>
   ));
+}
+
+export function AiSampleTables({ result }: { result: AgentResult }) {
+  return (
+    <>
+      <HostSamples result={result} />
+      {relationViews(result.relations ?? []).map((view, i) => (
+        <details key={`${view.title}-${i}`} className="min-w-0 py-1.5 text-xs">
+          <summary className="cursor-pointer hover:text-primary">
+            {view.title} · {view.summary}
+          </summary>
+          {view.note && (
+            <div className="wrap-anywhere text-muted-foreground">
+              {view.note}
+            </div>
+          )}
+          <SampleTable {...view} />
+        </details>
+      ))}
+      {!!result.meters.length && (
+        <div className="monitor-summary w-full" aria-label="本次采样">
+          {result.meters.map(({ label, percent }) => (
+            <Metric
+              key={label}
+              label={label}
+              value={`${percent}%`}
+              percent={percent}
+            />
+          ))}
+        </div>
+      )}
+      <AiServiceResults result={result} />
+    </>
+  );
 }

@@ -4667,10 +4667,6 @@ body,
   padding-left: 10px;
   color: var(--muted-foreground);
 }
-.ai-thinking {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
 .ai-error {
   display: flex;
   align-items: flex-start;
@@ -4722,9 +4718,31 @@ body,
     pointer-events: auto;
   }
 }
-.ai-command-actions {
-  flex-wrap: wrap;
-  gap: 2px 4px;
+.ai-code-block {
+  margin: 10px 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.ai-code-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.ai-code-block pre {
+  margin: 0;
+  border-radius: 0;
+  overflow-x: auto;
+}
+.ai-code-block pre[data-wrap="false"] {
+  white-space: pre;
+}
+.ai-context-menu .dropdown-menu-item {
+  justify-content: flex-start;
+  gap: 8px;
 }
 .ai-composer {
   flex-shrink: 0;
@@ -8764,8 +8782,8 @@ body .host-search-dialog > .host-search-results {
   min-width: 0;
   max-width: 100%;
 }
-.ai-conversation [data-slot="bubble"][data-variant="ghost"]:has(.ai-markdown-table),
-.ai-conversation [data-variant="ghost"] > [data-slot="bubble-content"]:has(.ai-markdown-table) {
+.ai-conversation [data-slot="bubble"][data-variant="ghost"]:has(.ai-markdown-table, .ai-code-block),
+.ai-conversation [data-variant="ghost"] > [data-slot="bubble-content"]:has(.ai-markdown-table, .ai-code-block) {
   width: 100%;
 }
 .ai-markdown-table {
@@ -8779,6 +8797,23 @@ body .host-search-dialog > .host-search-results {
 .ai-markdown-table .data-table.mysql-table th {
   position: sticky;
   top: 0;
+  min-width: 10ch;
+  white-space: normal;
+  word-break: keep-all;
+}
+.ai-markdown-table .data-table.mysql-table td {
+  overflow-wrap: break-word;
+}
+.ai-markdown-table:not(:has(tbody tr:nth-child(5))) {
+  max-height: min(32rem, 65vh);
+}
+.ai-markdown-table .data-table.mysql-table td:has(> code:only-child) {
+  min-width: 12ch;
+}
+.ai-markdown .ai-markdown-table td > code {
+  overflow-wrap: anywhere;
+  padding: 0;
+  background: transparent;
 }
 .ai-markdown-table:focus-visible {
   outline: 2px solid var(--ring);
@@ -9111,6 +9146,193 @@ body .host-search-dialog > .host-search-results {
 }
 .metric-card__area {
   stroke: none;
+}
+.metric-card--trend,
+.metric-trend-tooltip {
+  --trend-blue: #2878d4;
+  --trend-green: #2e9b62;
+  --trend-amber: #d99a2b;
+  --trend-purple: #8c62c7;
+  --trend-rose: #d45f75;
+}
+.metric-card--trend {
+  --chart-axis: #edf0f3;
+  --trend-text: #5c6370;
+  border-radius: 0;
+  background: var(--card-solid);
+  padding: 0 6px 6px;
+}
+.dark .metric-card--trend {
+  --chart-axis: #30343b;
+  --trend-text: #c8ccd4;
+}
+.metric-card--trend .metric-card__header {
+  align-items: center;
+  justify-content: flex-start;
+  margin: 0 -6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.metric-card--trend .metric-card__title {
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.metric-card__info {
+  color: var(--muted-foreground);
+  cursor: help;
+}
+.metric-card__info:is(:hover, :focus-visible) {
+  color: var(--foreground);
+}
+.metric-card--trend .metric-card__expand {
+  margin-left: auto;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.metric-card--trend .metric-card__expand:is(:hover, :focus-visible) {
+  color: var(--foreground);
+  background: var(--active);
+}
+.metric-card--trend.metric-card--expanded .metric-card__expand:hover {
+  color: var(--primary);
+}
+.metric-card--trend .metric-card__expand svg {
+  width: 14px;
+  height: 14px;
+}
+.metric-card--trend .metric-card__axis {
+  font-size: 10px;
+  fill: var(--trend-text);
+}
+.metric-card--trend .metric-card__line {
+  stroke-width: 1;
+}
+.metric-card__hint {
+  z-index: 303;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: #303133;
+  color: #fff;
+  fill: #303133;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.metric-trend-tooltip {
+  position: fixed;
+  z-index: 302;
+  width: max-content;
+  max-width: min(600px, calc(100vw - 24px));
+  padding: 10px 10px 6px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 90%);
+  color: #575757;
+  box-shadow: 0 0 10px #aeaeae;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.dark .metric-trend-tooltip {
+  background: rgb(0 0 0 / 80%);
+  border: 1px solid #333;
+  color: #fff;
+  box-shadow: 0 0 10px rgb(0 0 0 / 35%);
+}
+.metric-trend-tooltip__header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.dark .metric-trend-tooltip__header {
+  color: rgb(255 255 255 / 65%);
+}
+.metric-trend-tooltip__row {
+  display: grid;
+  grid-template-columns: 5px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  margin-top: 2px;
+}
+.metric-trend-tooltip__row i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.metric-trend-tooltip__row[data-focused="true"] {
+  background: rgb(40 120 212 / 10%);
+  border-radius: 3px;
+}
+.dark .metric-trend-tooltip__row[data-focused="true"] {
+  background: rgb(64 158 255 / 18%);
+}
+.metric-trend-tooltip__row[data-focused="true"] span:first-of-type {
+  font-weight: 600;
+}
+.metric-trend-tooltip__row[data-focused="false"] {
+  opacity: 0.45;
+}
+.metric-card__legends,
+.metric-card__pages {
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  gap: 6px;
+}
+.metric-card__legends {
+  margin-top: 2px;
+}
+.metric-card__pages {
+  gap: 2px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.metric-card__pages button {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+  padding: 3px;
+  cursor: pointer;
+}
+.metric-card__pages button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.metric-card__pages button:hover:enabled {
+  color: var(--primary);
+}
+.metric-card__pages svg {
+  width: 11px;
+  height: 11px;
+  fill: currentColor;
+}
+.metric-card__legend {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--trend-text);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.metric-card__legend[aria-pressed="false"] {
+  opacity: 0.45;
+}
+.metric-card__legend i {
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
 }
 .metric-card__cursor {
   stroke: var(--muted-foreground);

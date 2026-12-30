@@ -14,6 +14,7 @@ export interface AiHistoryMessage {
 
 export interface AiConversationSummary {
   id: string;
+  sequence?: number;
   target:
     | ((Target | { mode: "mysql"; id: string }) & {
         historyScope?: string;

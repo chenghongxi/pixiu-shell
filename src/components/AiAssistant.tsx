@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { Channel } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
@@ -47,11 +53,11 @@ import {
 import { CopyButton } from "@/components/ui/copy-button";
 import { AiContextReview } from "./AiContextReview";
 import { AiHistoryView } from "./AiHistoryManager";
-import { Metric } from "./MetricChart";
 import { AssistantIcon } from "./MonitorIcon";
 import {
   AiCommandApproval,
   AiToolCalls,
+  type EvidenceTarget,
   type CommandApproval,
 } from "./AiToolCalls";
 import { Choice } from "@/components/Choice";
@@ -72,14 +78,17 @@ import {
   MessageScrollerButton,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
-import { isAutomaticReadOnly } from "@/lib/diagnosis";
 import {
   runAgent,
+  runComparison,
+  type ComparisonTarget,
   type AgentResult,
   type ChatEvent,
   type TraceEvent,
 } from "@/lib/ai-agent";
+import { selectChart } from "@/lib/ai-service-samples";
 import { AiMarkdown } from "./AiMarkdown";
+import { AiTrends } from "./AiSampleTables";
 import {
   command,
   errorMessage,
@@ -93,8 +102,6 @@ import {
   type AiHistoryMessage,
 } from "@/lib/ai-history";
 import { AgentMemory } from "@/lib/ai-memory";
-import hostShortcuts from "@/lib/ai-host-shortcuts.json";
-import { AiSampleTables, AiServiceResults } from "./AiSampleTables";
 import {
   redactContext,
   commandIntent,
@@ -114,7 +121,13 @@ type Attachment = { scope: "selection" | "recent" } & (
 const welcome = {
   host: {
     description: "这台主机运行得怎么样？",
-    questions: hostShortcuts.map((item) => item.question),
+    questions: [
+      "CPU 和内存够用吗？",
+      "当前负载高吗？哪些进程占用最多？",
+      "磁盘空间或 inode 快用完了吗？",
+      "当前有哪些服务处于失败状态？",
+      "当前有哪些端口在监听？",
+    ],
   },
   database: {
     description: "从一条 SQL 开始，看看查询为什么慢，索引是否合适。",
@@ -135,7 +148,7 @@ const welcome = {
     ],
   },
 };
-function AgentProgress({ status }: { status: string }) {
+function ReplyProgress({ status }: { status: string }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const start = performance.now();
@@ -185,6 +198,7 @@ export function AiAssistant({
   target,
   visible,
   getTerminal,
+  comparisonTargets,
   onClose,
   onContinue,
   database,
@@ -203,6 +217,7 @@ export function AiAssistant({
   target?: Target;
   visible: boolean;
   getTerminal: () => TerminalHandle | undefined;
+  comparisonTargets?: () => ComparisonTarget[];
   onClose: () => void;
   onContinue: (item: AiConversation) => boolean;
   database?: DatabaseConnection;
@@ -278,6 +293,7 @@ export function AiAssistant({
     items: string[];
   }>();
   const [status, setStatus] = useState("");
+  const [evidenceTarget, setEvidenceTarget] = useState<EvidenceTarget>();
   const [error, setError] = useState("");
   const [review, setReview] = useState<{
     initial: AiSnapshot;
@@ -286,7 +302,14 @@ export function AiAssistant({
   const cancelReview = useRef<(() => void) | null>(null);
   const [approval, setApproval] = useState<CommandApproval | null>(null);
   const diagnosis = useRef<AbortController | null>(null);
-  const suggestion = useRef<AbortController | null>(null);
+  const [peers, setPeers] = useState<ComparisonTarget[]>([]);
+  const [comparison, setComparison] = useState<ComparisonTarget[]>([]);
+  const [steering, setSteering] = useState(false);
+  const [running, setRunning] = useState<{
+    requestId: string;
+    terminalId: string;
+    append: (text: string) => void;
+  } | null>(null);
   const activeRequest = useRef<string | null>(null);
   const mounted = useRef(false);
   useEffect(() => {
@@ -296,7 +319,6 @@ export function AiAssistant({
       busy ||
       activeRequest.current ||
       diagnosis.current ||
-      suggestion.current ||
       cancelReview.current
     ) {
       toast.error("当前 AI 任务正在运行，请先停止后再切换会话");
@@ -309,6 +331,7 @@ export function AiAssistant({
     setMessages(resume.messages);
     setCommandSources({});
     setApprovedResults({});
+    setEvidenceTarget(undefined);
     setPreferAgent(
       !!agentAction && resume.messages.at(-1)?.action === agentAction,
     );
@@ -362,6 +385,7 @@ export function AiAssistant({
     setMessages([]);
     setCommandSources({});
     setApprovedResults({});
+    setEvidenceTarget(undefined);
     clearAttachments();
     setPreferAgent(true);
     setPrompt("");
@@ -370,13 +394,7 @@ export function AiAssistant({
   }, [memory]);
   const openCommandTask = useEffectEvent((incoming: CommandTask) => {
     onTaskHandled?.();
-    if (
-      !visible ||
-      busy ||
-      activeRequest.current ||
-      suggestion.current ||
-      cancelReview.current
-    ) {
+    if (!visible || busy || activeRequest.current || cancelReview.current) {
       toast.error("请先结束当前任务，再打开命令助手");
       return;
     }
@@ -414,7 +432,6 @@ export function AiAssistant({
       cancelReview.current?.();
       diagnosis.current?.abort();
       diagnosis.current = null;
-      suggestion.current?.abort();
       const requestId = activeRequest.current;
       activeRequest.current = null;
       if (requestId) void command("ai_cancel", { requestId }).catch(() => {});
@@ -425,6 +442,7 @@ export function AiAssistant({
     return () => window.removeEventListener("ai-history-deleted", onDeleted);
   }, [resetConversation]);
   function clearAttachments() {
+    setComparison([]);
     setTask(undefined);
     setReviewResumedChat(false);
     fileBatch.current++;
@@ -480,7 +498,6 @@ export function AiAssistant({
       busy ||
       activeRequest.current ||
       diagnosis.current ||
-      suggestion.current ||
       cancelReview.current
     )
       return;
@@ -574,6 +591,7 @@ export function AiAssistant({
     preferences.aiAgentAutoRun,
     preferences.aiAgentCommands,
     preferences.aiAgentAutoCommands,
+    preferences.aiAgentReviewCommands,
     preferences.aiAgentCompatibility,
     mysqlAgent,
     database?.id,
@@ -630,7 +648,6 @@ export function AiAssistant({
   async function stop() {
     cancelReview.current?.();
     diagnosis.current?.abort();
-    suggestion.current?.abort();
     const requestId = activeRequest.current;
     if (!requestId) return;
     setStatus("正在停止 AI…");
@@ -645,16 +662,12 @@ export function AiAssistant({
     return () => {
       mounted.current = false;
       diagnosis.current?.abort();
-      suggestion.current?.abort();
       const requestId = activeRequest.current;
       if (requestId) void command("ai_cancel", { requestId }).catch(() => {});
     };
   }, []);
   useEffect(() => {
-    if (!visible) {
-      cancelReview.current?.();
-      suggestion.current?.abort();
-    }
+    if (!visible) cancelReview.current?.();
   }, [visible]);
   function returnToChat(selected = false) {
     setFromHistory(selected);
@@ -684,12 +697,18 @@ export function AiAssistant({
     setStatus("等待确认执行计划");
     try {
       const step = {
+        callId: crypto.randomUUID(),
         name: "mysql_explain",
         label: "MySQL 执行计划",
         command: `EXPLAIN ${sql}`,
       };
-      const selected = await confirmCommands([step], controller.signal);
+      const selected = await confirmCommands(
+        [step],
+        controller.signal,
+        `确认后，将脱敏的 SQL 和执行计划发送给 ${draft.model}（${draft.gatewayUrl}）。`,
+      );
       if (!selected.length || controller.signal.aborted) return null;
+      checkSource(draft);
       setStatus("正在读取执行计划…");
       const result = await command<MysqlResult>("mysql_inspect", {
         id: database.id,
@@ -699,7 +718,7 @@ export function AiAssistant({
       const evidence = [result.columns, ...result.rows]
         .map((row) => row.join("\t"))
         .join("\n");
-      return await reviewSnapshot({
+      return approvedSnapshot({
         ...draft,
         evidence: redactContext(evidence).slice(0, 10000),
         include: { ...draft.include, evidence: true },
@@ -714,14 +733,38 @@ export function AiAssistant({
       }
     }
   }
+  async function steer() {
+    if (!running || steering || approval || review || !prompt.trim()) return;
+    const text = redactContext(prompt.trim());
+    const controller = diagnosis.current;
+    if (!controller || controller.signal.aborted) return;
+    if (running.terminalId !== getTerminal()?.sessionId()) {
+      setError("来源会话已变化，不能追加要求");
+      return;
+    }
+    setSteering(true);
+    setError("");
+    try {
+      await command("ai_steer", {
+        requestId: running.requestId, terminalId: running.terminalId, text,
+      });
+      if (controller.signal.aborted || !mounted.current) return;
+      running.append(text);
+      setPrompt((current) => current === prompt ? "" : current);
+    } catch (error) {
+      if (!controller.signal.aborted && mounted.current) setError(errorMessage(error));
+    } finally {
+      if (mounted.current) setSteering(false);
+    }
+  }
   async function send(quickQuestion?: string) {
+    if (busy && !quickQuestion) return steer();
     const started = performance.now();
     const action = mode;
     if (
       switchingModel ||
       busy ||
       reading ||
-      suggestion.current ||
       activeRequest.current ||
       cancelReview.current ||
       !visible
@@ -741,10 +784,15 @@ export function AiAssistant({
     }
     let snapshot: AiSnapshot;
     try {
+      if (comparison.length && (action !== "diagnose" || needsReview || !preferences.aiAgentAutoRun)) {
+        throw new Error("对比仅支持开启只读自动采集的 Agent，请移除附件和终端上下文");
+      }
       if (invalidAttachment) throw new Error(attachment.error);
       const range = attachment?.scope ?? "none";
       const terminalId = host ? getTerminal()?.sessionId() : chatId.current;
       if (!terminalId) throw new Error("请先建立 SSH 连接");
+      if (comparison.some(t => t.current() !== t.terminalId))
+        throw new Error("对比会话已变化，请重新选择");
       if (
         (attachment && attachment.terminalId !== terminalId) ||
         (task?.terminalId && task.terminalId !== terminalId)
@@ -757,13 +805,12 @@ export function AiAssistant({
           : files.map(({ content }) => content);
       setError("");
       const linkHistory =
-        action === "diagnose" && hostAgent && !needsReview && !files.length;
+        action === "diagnose" && hostAgent && !needsReview && !files.length && !comparison.length;
       const automaticHistory = linkHistory
         ? memory.read(memorySource(terminalId), quickQuestion ?? questionText)
         : "";
       const draft: AiSnapshot = {
         terminalId,
-        hostShortcut: action === "diagnose" && hostAgent && !!quickQuestion,
         mcpOnly: action === "diagnose" && mcpAgent,
         environmentId: linkHistory ? memory.environmentId : undefined,
         selectedText: attachment?.selectedText ?? "",
@@ -845,7 +892,10 @@ export function AiAssistant({
           event.eventType === "assistant_delta"
             ? length + text.length
             : text.length;
-        received = received || !!text;
+        if (!received && text) {
+          received = true;
+          setStatus("");
+        }
         setMessages((current) =>
           current.map((message) =>
             message.id === assistantId
@@ -860,12 +910,12 @@ export function AiAssistant({
           ),
         );
       } else if (event.eventType === "status") {
-        setStatus(event.payload?.message || "正在分析…");
+        if (!received) setStatus(event.payload?.message || "正在分析…");
       } else if (event.eventType === "run_finished") {
         completed = event.payload?.status === "completed";
         if (["failed", "cancelled"].includes(event.payload?.status || ""))
           setError(event.payload?.errorMessage || "AI 任务已停止或失败");
-        setStatus("分析完成");
+        setStatus("");
       } else if (event.eventType === "error") {
         failed = true;
         setError(event.payload?.message || "AI 请求失败");
@@ -889,7 +939,6 @@ export function AiAssistant({
             [assistantId]: snapshot.terminalId,
           }));
         }
-        setStatus(completed ? "分析完成" : "已停止");
         if (!received)
           setMessages((current) =>
             current.map((message) =>
@@ -911,7 +960,6 @@ export function AiAssistant({
             current.filter((message) => message.id !== assistantId),
           );
         setError(errorMessage(error));
-        setStatus("请求失败");
       }
     } finally {
       if (activeRequest.current === requestId) {
@@ -925,8 +973,10 @@ export function AiAssistant({
     const controller = new AbortController();
     diagnosis.current = controller;
     const conversationId = chatId.current;
-    const goal = snapshot.prompt,
-      assistantId = crypto.randomUUID();
+    let goal = snapshot.prompt;
+    const assistantId = crypto.randomUUID();
+    const questionId = crypto.randomUUID();
+    const requestId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
     setPrompt("");
     setBusy(true);
@@ -935,7 +985,7 @@ export function AiAssistant({
     setMessages((current) => [
       ...current,
       {
-        id: crypto.randomUUID(),
+        id: questionId,
         role: "user",
         content: goal,
         action: "diagnose",
@@ -952,8 +1002,16 @@ export function AiAssistant({
         );
     };
     const trace: TraceEvent[] = [];
+    function updateCall(callId: string, apply: (item: TraceEvent) => TraceEvent) {
+      const index = trace.findLastIndex(item => item.callId === callId && item.type === "tool_start");
+      if (index < 0) return false;
+      trace[index] = apply(trace[index]);
+      updateReply({ trace: [...trace] });
+      return true;
+    }
     const source = memorySource(snapshot.terminalId);
     let safeSummary: string | null = "";
+    let summaryOnly = false;
     let references: AgentResult["references"];
     let selectedService: string | undefined;
     const canRemember =
@@ -963,21 +1021,74 @@ export function AiAssistant({
       snapshot.scope === "none" &&
       !snapshot.attachments?.length;
     try {
+      if (comparison.length) {
+        memory.clear();
+        const content = await runComparison(snapshot, comparison, {
+          signal: controller.signal,
+          onStatus: setStatus,
+          onEvent(event) {
+            trace.push(event);
+            updateReply({ trace: [...trace] });
+          },
+        });
+        updateReply({ content });
+        return;
+      }
+      if (hostAgent && !snapshot.mcpOnly) {
+        setRunning({
+          requestId, terminalId: snapshot.terminalId,
+          append(text) {
+            goal += `\n\n追加：${text}`;
+            setMessages(current => current.map(message =>
+              message.id === questionId ? { ...message, content: goal } : message,
+            ));
+          },
+        });
+      }
       const content = await runAgent(
         snapshot,
         {
+          requestId,
           signal: controller.signal,
           checkSource,
-          onText: (content) => updateReply({ content }),
+          onText: (content, answer, chart) => {
+            updateReply({ content });
+            if ((!answer && !chart) || !mounted.current || chatId.current !== conversationId) return;
+            setApprovedResults((current) => {
+              const sample = chart && selectChart(
+                Object.values(current).flatMap((result) => result.services ?? []),
+                chart,
+              );
+              const result = current[assistantId];
+              if (!sample && !(answer && result)) return current;
+              return {
+                ...current,
+                [assistantId]: {
+                  ...(result ?? { evidence: [], meters: [] }),
+                  ...(sample && { services: [sample] }),
+                  ...(answer && { answer }),
+                },
+              };
+            });
+          },
           onStatus: setStatus,
           confirm: confirmCommands,
-          review: reviewSnapshot,
+          onExecution(callId, command) {
+            if (!mounted.current || chatId.current !== conversationId) return;
+            updateCall(callId, item => ({
+              ...item, execution: [...(item.execution ?? []), command],
+            }));
+          },
           onEvent(event, result) {
             if (!mounted.current || chatId.current !== conversationId) return;
+            if (event.type === "tool_result" && event.callId &&
+              updateCall(event.callId, item => ({ ...item, endedAt: event.at, error: event.error }))
+            ) return;
             trace.push(event);
             updateReply({ trace: [...trace] });
             if (result) {
               if (safeSummary !== null) safeSummary = result.memory ?? null;
+              summaryOnly ||= !!result.summaryOnly;
               references = result.references;
               selectedService = result.selectedService;
               setApprovedResults((current) => ({
@@ -985,13 +1096,20 @@ export function AiAssistant({
                 [assistantId]: result,
               }));
             }
-            setStatus(event.message);
           },
         },
         started,
       );
       const outcome = trace.at(-1)?.type;
       if (
+        canRemember &&
+        ((safeSummary === null && outcome === "finished") ||
+          (!safeSummary && outcome === "partial")) &&
+        !controller.signal.aborted &&
+        conversationId === chatId.current
+      ) {
+        memory.rememberRequest(source, goal, createdAt, safeSummary === null ? undefined : selectedService);
+      } else if (
         canRemember &&
         safeSummary !== null &&
         (outcome === "finished" || (outcome === "partial" && safeSummary)) &&
@@ -1001,7 +1119,7 @@ export function AiAssistant({
         memory.remember(
           source,
           goal,
-          content,
+          summaryOnly ? "材料正文未保留，复盘请核对当时的诊断记录和采样摘要。" : content,
           safeSummary,
           createdAt,
           references,
@@ -1009,29 +1127,11 @@ export function AiAssistant({
           selectedService,
         );
       } else if (
-        canRemember &&
-        selectedService &&
-        outcome === "partial" &&
-        !controller.signal.aborted &&
-        conversationId === chatId.current
-      ) {
-        memory.remember(
-          source,
-          "",
-          "上次查询未完成。",
-          "",
-          createdAt,
-          undefined,
-          true,
-          selectedService,
-        );
-      } else if (
         hostAgent &&
         conversationId === chatId.current &&
         ["finished", "partial", "failed"].includes(trace.at(-1)?.type ?? "")
       ) {
-        // A private turn must not leave an older answer looking like the last one.
-        memory.clear();
+        memory.skip(source, createdAt);
       }
       updateReply({ content });
     } catch (error) {
@@ -1044,36 +1144,11 @@ export function AiAssistant({
         controller.abort();
         cancelReview.current?.();
         diagnosis.current = null;
-        if (mounted.current) setBusy(false);
+        if (mounted.current) {
+          setRunning(null);
+          setBusy(false);
+        }
       }
-    }
-  }
-  async function runSuggested(value: string, session: string) {
-    if (!visible || busy || approval || suggestion.current || !host) return;
-    if (!isAutomaticReadOnly(value)) {
-      toast.error("该命令不能代为执行，只能填入终端后自行确认");
-      return;
-    }
-    const controller = new AbortController();
-    suggestion.current = controller;
-    try {
-      if (getTerminal()?.sessionId() !== session)
-        throw new Error("来源会话已变化，请重新生成命令");
-      const approved = await confirmCommands(
-        [{ name: "suggestion", label: "", command: value }],
-        controller.signal,
-      );
-      if (!approved.length || !mounted.current) return;
-      const terminal = getTerminal();
-      if (terminal?.sessionId() !== session)
-        throw new Error("来源会话已变化，请重新确认");
-      await terminal.executeSuggestion(value, controller.signal);
-      if (mounted.current) toast.success("命令已在当前终端执行");
-    } catch (error) {
-      if (mounted.current && !controller.signal.aborted)
-        toast.error(errorMessage(error));
-    } finally {
-      if (suggestion.current === controller) suggestion.current = null;
     }
   }
   return (
@@ -1275,12 +1350,17 @@ export function AiAssistant({
                         )}
                         <AiToolCalls
                           message={message}
-                          approvedText={approvedResults[message.id]?.text}
-                          localDirectories={
-                            approvedResults[message.id]?.localDirectories
+                          result={approvedResults[message.id]}
+                          target={
+                            evidenceTarget?.messageId === message.id
+                              ? evidenceTarget
+                              : undefined
                           }
                         />
-                        {(message.content || message.action !== "diagnose") && (
+                        <AiTrends
+                          services={approvedResults[message.id]?.services}
+                        />
+                        {message.content && (
                           <Bubble
                             variant={
                               message.role === "user" ? "default" : "ghost"
@@ -1288,65 +1368,30 @@ export function AiAssistant({
                           >
                             <BubbleContent>
                               <div className="ai-markdown">
-                                {message.content ? (
-                                  <AiMarkdown
-                                    message={message}
-                                    commands={
-                                      onSaveCommand &&
-                                      commandSources[message.id]
-                                        ? {
-                                            content: message.content,
-                                            disabled: busy || !!approval,
-                                            save: onSaveCommand,
-                                            fill: onFillCommand
-                                              ? (text) =>
-                                                  onFillCommand(
-                                                    text,
-                                                    commandSources[message.id],
-                                                  )
-                                              : undefined,
-                                            run:
-                                              host && !localShell
-                                                ? (text) =>
-                                                    void runSuggested(
-                                                      text,
-                                                      commandSources[
-                                                        message.id
-                                                      ],
-                                                    )
-                                                : undefined,
-                                          }
-                                        : undefined
-                                    }
-                                  />
-                                ) : (
-                                  <span className="ai-thinking">正在分析…</span>
-                                )}
+                                <AiMarkdown
+                                  message={message}
+                                  answer={approvedResults[message.id]?.answer}
+                                  onLocate={setEvidenceTarget}
+                                  commands={
+                                    onSaveCommand && commandSources[message.id]
+                                      ? {
+                                          disabled: busy || !!approval,
+                                          save: onSaveCommand,
+                                          fill: onFillCommand
+                                            ? (text) =>
+                                                onFillCommand(
+                                                  text,
+                                                  commandSources[message.id],
+                                                )
+                                            : undefined,
+                                        }
+                                      : undefined
+                                  }
+                                />
                               </div>
                             </BubbleContent>
                           </Bubble>
                         )}
-                        <AiSampleTables result={approvedResults[message.id]} />
-                        {!!approvedResults[message.id]?.meters.length && (
-                          <div
-                            className="monitor-summary w-full"
-                            aria-label="本次采样"
-                          >
-                            {approvedResults[message.id].meters.map(
-                              ({ label, percent }) => (
-                                <Metric
-                                  key={label}
-                                  label={label}
-                                  value={`${percent}%`}
-                                  percent={percent}
-                                />
-                              ),
-                            )}
-                          </div>
-                        )}
-                        <AiServiceResults
-                          result={approvedResults[message.id]}
-                        />
                         {message.role === "user" ? (
                           <MessageFooter className="ai-user-actions">
                             {message.createdAt ? (
@@ -1406,9 +1451,9 @@ export function AiAssistant({
                     />
                   </MessageScrollerItem>
                 )}
-                {busy && mode === "diagnose" && !approval && (
+                {busy && status && !approval && (
                   <MessageScrollerItem messageId="ai-progress">
-                    <AgentProgress key={status} status={status} />
+                    <ReplyProgress status={status} />
                   </MessageScrollerItem>
                 )}
                 {error ? (
@@ -1522,7 +1567,9 @@ export function AiAssistant({
             (host || databaseName) && (
               <div className="flex h-8 items-center px-1.5 text-xs text-muted-foreground">
                 {host ? (
-                  <DropdownMenu>
+                  <DropdownMenu onOpenChange={open => {
+                    if (open) setPeers(comparisonTargets?.() ?? []);
+                  }}>
                     <DropdownMenuTrigger asChild>
                       <Button
                         type="button"
@@ -1539,6 +1586,7 @@ export function AiAssistant({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent
+                      className="ai-context-menu"
                       side="top"
                       align="start"
                       onCloseAutoFocus={(event) => {
@@ -1546,14 +1594,46 @@ export function AiAssistant({
                         promptInput.current?.focus();
                       }}
                     >
-                      <DropdownMenuItem onSelect={() => attach("selection")}>
-                        <TextSelect className="mr-2 size-4" />
+                      <DropdownMenuItem disabled={!!comparison.length} onSelect={() => attach("selection")}>
+                        <TextSelect className="size-4" />
                         仅选区
                       </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => attach("recent")}>
-                        <TerminalSquare className="mr-2 size-4" />
+                      <DropdownMenuItem disabled={!!comparison.length} onSelect={() => attach("recent")}>
+                        <TerminalSquare className="size-4" />
                         最近输出
                       </DropdownMenuItem>
+                      {hostAgent && mode === "diagnose" && peers.length > 0 && (
+                        <>
+                          <Menu.Separator className="my-1 h-px bg-border" />
+                          <Menu.Label className="px-2 py-1 text-xs text-muted-foreground">
+                            {preferences.aiAgentAutoRun ? "只读对比" : "对比需开启只读自动采集"}
+                          </Menu.Label>
+                          {peers.map(peer => {
+                            const selected = comparison.some(t => t.terminalId === peer.terminalId);
+                            return (
+                              <DropdownMenuItem
+                                key={peer.terminalId}
+                                disabled={!preferences.aiAgentAutoRun || needsReview || (!selected && comparison.length >= 3)}
+                                onSelect={event => {
+                                  event.preventDefault();
+                                  const current = () => getTerminal()?.sessionId();
+                                  const terminalId = current();
+                                  if (!terminalId) return;
+                                  if (selected) {
+                                    setComparison(comparison.length === 2 ? [] : comparison.filter(t => t.terminalId !== peer.terminalId));
+                                  } else {
+                                    const targets = comparison.length ? comparison : [{ terminalId, label: host.name, current }];
+                                    setComparison([...targets, peer]);
+                                  }
+                                }}
+                              >
+                                {selected ? <Check className="size-4" /> : <TerminalSquare className="size-4" />}
+                                <span className="truncate">{peer.label}</span>
+                              </DropdownMenuItem>
+                            );
+                          })}
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ) : (
@@ -1564,6 +1644,13 @@ export function AiAssistant({
                     <Database className="size-3.5 shrink-0" />
                     <span className="truncate">{databaseName}</span>
                   </span>
+                )}
+                {comparison.length > 0 && (
+                  <Button type="button" size="xs" variant="link"
+                    title={comparison.map(t => t.label).join("、")}
+                    aria-label="取消多主机对比" onClick={() => setComparison([])}>
+                    对比 {comparison.length} 台 <X />
+                  </Button>
                 )}
                 {attachment && (
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -1601,7 +1688,7 @@ export function AiAssistant({
               </div>
             )
           )}
-          {(!!files.length || (busy && mode !== "diagnose")) && (
+          {!!files.length && (
             <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto px-2 pt-2">
               {files.map(({ file, content }, index) => (
                 <Badge
@@ -1662,15 +1749,6 @@ export function AiAssistant({
                   </Button>
                 </Badge>
               ))}
-              {busy && mode !== "diagnose" && (
-                <span
-                  className="flex items-center gap-1 text-xs text-muted-foreground"
-                  role="status"
-                >
-                  <LoaderCircle className="size-3 animate-spin" />
-                  {status}
-                </span>
-              )}
             </div>
           )}
           <Textarea
@@ -1678,14 +1756,14 @@ export function AiAssistant({
             aria-label={`向${assistantTitle}提问`}
             rows={3}
             onPaste={(event) => {
-              if (mode === "explain" || !event.clipboardData.files.length)
+              if (busy || comparison.length || mode === "explain" || !event.clipboardData.files.length)
                 return;
               event.preventDefault();
               void addFiles(Array.from(event.clipboardData.files));
             }}
             style={{ height: composerHeight }}
             placeholder={
-              task?.intent === "按目标生成"
+              running ? "追加排查要求…" : task?.intent === "按目标生成"
                 ? "描述要完成的目标…"
                 : mode === "explain"
                   ? "输入一条 SELECT 语句…"
@@ -1697,7 +1775,7 @@ export function AiAssistant({
             }
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            maxLength={4000}
+            maxLength={running ? 1000 : 4000}
             onKeyDown={(event) => {
               if (
                 event.key === "Enter" &&
@@ -1734,7 +1812,7 @@ export function AiAssistant({
                   aria-label="添加附件"
                   className="text-foreground hover:text-primary"
                   title="添加图片或文本文件"
-                  disabled={busy || reading || files.length >= 3}
+                  disabled={busy || reading || !!comparison.length || files.length >= 3}
                   onClick={() => fileInput.current?.click()}
                 >
                   {reading ? (
@@ -1777,6 +1855,7 @@ export function AiAssistant({
                         toast.error("执行计划仅支持 SQL，请先移除附件");
                         return;
                       }
+                      setComparison([]);
                       setPreferAgent(next === "Agent");
                       setError("");
                     }}
@@ -1815,6 +1894,13 @@ export function AiAssistant({
               </span>
             )}
             <div className="ai-composer-buttons">
+              {running && !approval && !review && prompt.trim() && (
+                <Button type="submit" variant="link" size="xs" disabled={steering}
+                  title="追加到当前排查">
+                  {steering ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
+                  追加
+                </Button>
+              )}
               {busy ? (
                 <Button
                   type="button"

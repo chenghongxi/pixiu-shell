@@ -371,7 +371,7 @@ export function SettingsPage({
                         [
                           "aiAgentAutoRun",
                           "自动执行内置只读工具",
-                          "包括当前 Kubernetes 集群和监控指标。独立连接仍需确认。",
+                          "包括集群指标、短时 CPU 和 Python 栈采样。独立连接、JVM 附加、读取脚本和容器启动正文需在执行前确认。",
                         ],
                       ] as const
                     ).map(([key, title, description]) => (
@@ -405,7 +405,7 @@ export function SettingsPage({
                       <span className="identity-list__detail">
                         <strong>额外只读命令</strong>
                         <span>
-                          仅允许通过本地校验的查询。回传原始输出仍需确认。
+                          仅允许通过本地校验的查询，执行后自动回传脱敏结果。
                         </span>
                       </span>
                       <Choice
@@ -433,10 +433,36 @@ export function SettingsPage({
                           void saveAiSetting({
                             aiAgentCommands: value !== "off",
                             aiAgentAutoCommands: value === "auto",
+                            aiAgentReviewCommands:
+                              value !== "off" &&
+                              preferences.aiAgentReviewCommands,
                           })
                         }
                       />
                     </div>
+                    <label className="identity-list__row">
+                      <span className="identity-list__detail">
+                        <strong>允许申请执行未验证的命令</strong>
+                        <span>无法保证只读。逐条审批，确认后自动回传脱敏结果。</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={
+                          saving ||
+                          !preferences.aiAgentEnabled ||
+                          !preferences.aiAgentCommands
+                        }
+                        checked={
+                          preferences.aiAgentCommands &&
+                          preferences.aiAgentReviewCommands
+                        }
+                        onChange={(event) =>
+                          void saveAiSetting({
+                            aiAgentReviewCommands: event.target.checked,
+                          })
+                        }
+                      />
+                    </label>
                     <label className="identity-list__row">
                       <span className="identity-list__detail">
                         <strong>MySQL 执行计划</strong>
@@ -518,15 +544,14 @@ export function SettingsPage({
                   <div className="identity-list">
                     <label className="identity-list__row">
                       <span className="identity-list__detail">
-                        <strong>自动发送过滤后的服务日志</strong>
+                        <strong>按需发送脱敏日志</strong>
                         <span className="ai-gateway-meta">
-                          仅限内置服务日志。过滤常见
-                          IP、邮箱和用户标识，仍可能包含业务数据。检测到常见凭据时需预览。
+                          开启后，助手可直接读取脱敏后的服务和 Pod 日志片段，仍可能包含业务数据。关闭后仅发送统计。
                         </span>
                       </span>
                       <input
                         type="checkbox"
-                        aria-label="自动发送过滤后的服务日志"
+                        aria-label="按需发送脱敏日志"
                         checked={preferences.aiAgentText}
                         disabled={saving}
                         onChange={(e) =>

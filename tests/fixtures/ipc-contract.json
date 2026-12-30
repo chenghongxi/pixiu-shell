@@ -41,6 +41,7 @@
   ],
   "ai_mcp_discover": ["server", "token"],
   "ai_mcp_key": ["server", "token"],
+  "ai_steer": ["request_id", "terminal_id", "text"],
   "ai_respond": [
     "request_id",
     "ticket",
@@ -290,6 +291,7 @@
     "password"
   ],
   "system_shell_info": [],
+  "terminal_clipboard_text": [],
   "terminal_close": [
     "id"
   ],

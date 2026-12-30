@@ -4,7 +4,7 @@ use crate::infra::events::EventSink;
 
 use crate::app::AppState;
 use crate::ipc::{CommandResult, error};
-use tauri::{State, ipc::Channel};
+use tauri::{AppHandle, Manager, State, ipc::Channel};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -58,6 +58,24 @@ pub(crate) async fn terminal_open(
     )
     .await
     .map_err(error)
+}
+
+#[tauri::command]
+pub(crate) async fn terminal_clipboard_text(app: AppHandle) -> CommandResult<String> {
+    let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
+    if !window.is_focused().map_err(error)? {
+        return Err("请先聚焦终端窗口".into());
+    }
+    tokio::task::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new().map_err(error)?;
+        match clipboard.get_text() {
+            Ok(text) => Ok(text),
+            Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+            Err(err) => Err(error(err)),
+        }
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]

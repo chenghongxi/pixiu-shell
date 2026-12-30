@@ -3,11 +3,17 @@ mod api;
 mod catalog;
 pub(super) mod cluster;
 mod diagnostics;
+mod inspect;
+mod inventory;
+mod metrics;
+pub(super) mod pod;
+mod ranking;
+mod resources;
 pub(super) mod ssh;
 mod summary;
 mod wire;
+pub(super) use catalog::{Evidence, Query, Source, Tool as ServiceTool};
 use catalog::{PROVIDERS, Provider};
-pub(super) use catalog::{Query, Source, Tool as ServiceTool};
 pub(super) use summary::share;
 
 use crate::features::settings::McpServer;
@@ -110,14 +116,18 @@ impl Handler {
         })
     }
 
-    async fn query(&self, query: Query) -> Result<Value> {
-        let name = query.tool.name;
-        match self.provider.id.as_str() {
-            "mysql" => self.mysql(name).await,
-            "postgresql" => self.postgres(name).await,
-            "redis" => self.redis(name).await,
-            "kafka" => self.kafka().await,
+    async fn query(&self, query: Query<'_>) -> Result<Value> {
+        let report = match self.provider.id.as_str() {
+            "mysql" => self.mysql(query).await,
+            "postgresql" => self.postgres(query).await,
+            "redis" => self.redis(query).await,
+            "kafka" => self.kafka(query).await,
             _ => self.http_query(query).await,
+        }?;
+        if query.tool.operation.fields.is_empty() {
+            Ok(report)
+        } else {
+            query.select(report).context("missing fields")
         }
     }
 }
