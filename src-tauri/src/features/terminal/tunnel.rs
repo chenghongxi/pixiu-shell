@@ -1,13 +1,15 @@
 //! Host port forwards implemented on the builtin ssh2 transport.
 //!
-//! libssh2 sessions are not safe to use from several threads at once, so one
-//! session and one poll loop drive every forward configured on a host.
+//! One worker per direction: incoming remote channels must not compete with
+//! outbound direct-tcpip handshakes on the same libssh2 session.
 
-use crate::features::hosts::LocalHost;
-use crate::features::hosts::Tunnel;
+use super::Event;
+use crate::features::hosts::{LocalHost, Tunnel};
+use crate::infra::events::EventSink;
 use crate::infra::ssh::{self, Relay};
 use anyhow::{Context, Result, bail, ensure};
 use ssh2::{Channel, Listener, Session};
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -16,10 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// A SOCKS5 client that finished negotiating and is waiting for its channel.
-type Request = (TcpStream, String, u16);
+struct Request {
+    stream: TcpStream,
+    host: String,
+    port: u16,
+    origin: Option<u16>,
+}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PENDING: usize = 64;
 
 /// Guards the tunnel worker threads; dropping it stops every forward.
 pub(crate) struct TunnelSet {
@@ -32,44 +39,108 @@ impl Drop for TunnelSet {
     }
 }
 
-pub(crate) fn spawn(host: &LocalHost, known_hosts: &Path) -> Result<TunnelSet> {
+pub(crate) fn spawn(host: &LocalHost, known_hosts: &Path, events: EventSink<Event>) -> TunnelSet {
     let stop = Arc::new(AtomicBool::new(false));
-    if host.tunnels.is_empty() {
-        return Ok(TunnelSet { stop });
+    for remote in [false, true] {
+        if !host.tunnels.iter().any(|t| (t.kind == "remote") == remote) {
+            continue;
+        }
+        let worker_stop = Arc::clone(&stop);
+        let mut host = host.clone();
+        host.tunnels.retain(|t| (t.kind == "remote") == remote);
+        let known_hosts = known_hosts.to_path_buf();
+        let events = events.clone();
+        std::thread::spawn(move || {
+            let warn = |message| {
+                if !worker_stop.load(Ordering::Relaxed) {
+                    let _ = events.send(Event::TunnelError(message));
+                }
+            };
+            if let Err(error) = run(&worker_stop, &host, &known_hosts, &warn) {
+                warn(format!("SSH 隧道已退出：{error}"));
+            }
+        });
     }
-    let worker_stop = Arc::clone(&stop);
-    let host = host.clone();
-    let known_hosts = known_hosts.to_path_buf();
-    std::thread::spawn(move || {
-        // One session drives every forward. Giving each tunnel its own session
-        // used to cost N extra TCP + handshake + authentication round trips
-        // against the same host.
-        if let Err(error) = run(worker_stop, &host, &known_hosts) {
-            warn(&format!("隧道已退出：{error}"));
-        }
-    });
-    Ok(TunnelSet { stop })
+    TunnelSet { stop }
 }
 
-fn warn(message: &str) {
-    eprintln!("[pixiu-shell] {message}");
-}
-
-fn run(stop: Arc<AtomicBool>, host: &LocalHost, known_hosts: &Path) -> Result<()> {
+fn run(
+    stop: &AtomicBool,
+    host: &LocalHost,
+    known_hosts: &Path,
+    warn: &dyn Fn(String),
+) -> Result<()> {
     let session = ssh::connect_session(host, known_hosts, None, None, None)?;
-    session.set_blocking(false);
-    let mut forwards = host
-        .tunnels
-        .iter()
-        .map(|tunnel| Forward::open(&session, tunnel))
-        .collect::<Result<Vec<_>>>()?;
-    serve(stop, |pairs| {
-        for forward in &mut forwards {
-            forward.accept(&session, pairs)?;
+    // Wait for remote listener acknowledgements before starting nonblocking I/O.
+    let mut forwards = Vec::new();
+    for tunnel in &host.tunnels {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
-        Ok(())
-    })
+        match Forward::open(&session, tunnel) {
+            Ok(forward) => forwards.push(forward),
+            Err(error) => warn(format!("SSH 隧道启动失败：{error}")),
+        }
+    }
+    if forwards.is_empty() {
+        return Ok(());
+    }
+    session.set_blocking(false);
+    let mut direct = VecDeque::new();
+    let mut reverse = Vec::new();
+    let mut pairs = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        for forward in &mut forwards {
+            forward.accept(&mut direct, &mut reverse)?;
+        }
+        if let Some(mut request) = direct.pop_front() {
+            match request.open(&session) {
+                Ok(None) => direct.push_front(request),
+                Ok(Some(channel)) => bridge(&mut pairs, Relay::new(request.stream, channel), warn),
+                Err(error) => warn(format!("SSH 隧道连接失败：{error}")),
+            }
+        }
+        reverse.retain_mut(|(channel, result)| {
+            let stream = match result.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(_) => return false,
+            };
+            bridge(
+                &mut pairs,
+                stream.and_then(|stream| Relay::new(stream, channel.clone())),
+                warn,
+            );
+            false
+        });
+        if !pump(&mut pairs) {
+            std::thread::sleep(ssh::POLL);
+        }
+    }
+    Ok(())
 }
+
+impl Request {
+    // libssh2 keeps one in-flight direct-tcpip request per session. Retry the
+    // same request on the next poll while existing channels keep flowing.
+    fn open(&mut self, session: &Session) -> Result<Option<Channel>> {
+        let origin = self.origin.map(|port| ("127.0.0.1", port));
+        let result = session.channel_direct_tcpip(&self.host, self.port, origin);
+        if let Err(error) = &result
+            && error.code() == ssh2::ErrorCode::Session(libssh2_sys::LIBSSH2_ERROR_EAGAIN)
+        {
+            return Ok(None);
+        }
+        if self.origin.is_none() {
+            socks5_reply(&mut self.stream, if result.is_ok() { 0 } else { 1 })?;
+        }
+        result
+            .map(Some)
+            .with_context(|| format!("无法转发到 {}:{}", self.host, self.port))
+    }
+}
+
+type Reverse = (Channel, mpsc::Receiver<Result<TcpStream>>);
 
 /// One configured port forward. Every variant is polled from the single
 /// session thread, which is why they can share one SSH connection.
@@ -86,7 +157,7 @@ enum Forward {
     },
     Dynamic {
         listener: TcpListener,
-        sender: mpsc::Sender<Request>,
+        sender: mpsc::SyncSender<Request>,
         requests: mpsc::Receiver<Request>,
     },
 }
@@ -107,12 +178,11 @@ impl Forward {
                 let (listener, bound) = session
                     .channel_forward_listen(tunnel.listen_port, Some("127.0.0.1"), None)
                     .with_context(|| format!("无法请求远端监听端口 {}", tunnel.listen_port))?;
-                if bound != tunnel.listen_port {
-                    warn(&format!(
-                        "远端实际监听端口为 {bound}（请求 {}）",
-                        tunnel.listen_port
-                    ));
-                }
+                ensure!(
+                    bound == tunnel.listen_port,
+                    "远端实际监听端口为 {bound}（请求 {}）",
+                    tunnel.listen_port
+                );
                 Ok(Self::Remote {
                     listener,
                     target_host,
@@ -120,7 +190,7 @@ impl Forward {
                 })
             }
             "dynamic" => {
-                let (sender, requests) = mpsc::channel::<Request>();
+                let (sender, requests) = mpsc::sync_channel(MAX_PENDING);
                 Ok(Self::Dynamic {
                     listener: bind(tunnel.listen_port)?,
                     sender,
@@ -131,22 +201,22 @@ impl Forward {
         }
     }
 
-    fn accept(&mut self, session: &Session, pairs: &mut Vec<Relay>) -> Result<()> {
+    fn accept(&mut self, direct: &mut VecDeque<Request>, reverse: &mut Vec<Reverse>) -> Result<()> {
         match self {
             Self::Local {
                 listener,
                 target_host,
                 target_port,
             } => {
-                while let Ok((stream, peer)) = listener.accept() {
-                    let origin = Some(("127.0.0.1", peer.port()));
-                    bridge(
-                        pairs,
-                        Ok(stream),
-                        session
-                            .channel_direct_tcpip(target_host, *target_port, origin)
-                            .with_context(|| format!("转发到 {target_host}:{target_port} 失败")),
-                    );
+                if direct.len() < MAX_PENDING
+                    && let Ok((stream, peer)) = listener.accept()
+                {
+                    direct.push_back(Request {
+                        stream,
+                        host: target_host.clone(),
+                        port: *target_port,
+                        origin: Some(peer.port()),
+                    });
                 }
             }
             Self::Remote {
@@ -156,12 +226,19 @@ impl Forward {
             } => {
                 // WouldBlock is the ordinary "nothing pending" answer here,
                 // and one accept per poll keeps a busy tunnel from starving.
+                if reverse.len() >= MAX_PENDING {
+                    return Ok(());
+                }
                 match listener.accept() {
-                    Ok(channel) => bridge(
-                        pairs,
-                        connect_target(target_host, *target_port),
-                        Ok(channel),
-                    ),
+                    Ok(channel) => {
+                        let (tx, rx) = mpsc::channel();
+                        let host = target_host.clone();
+                        let port = *target_port;
+                        std::thread::spawn(move || {
+                            let _ = tx.send(connect_target(&host, port));
+                        });
+                        reverse.push((channel, rx));
+                    }
                     Err(error) => {
                         let error = std::io::Error::from(error);
                         if error.kind() != ErrorKind::WouldBlock {
@@ -175,22 +252,18 @@ impl Forward {
                 sender,
                 requests,
             } => {
-                while let Ok((stream, _)) = listener.accept() {
+                if let Ok((stream, _)) = listener.accept() {
                     let sender = sender.clone();
                     std::thread::spawn(move || {
                         if let Ok(Some(request)) = socks5_negotiate(stream) {
-                            let _ = sender.send(request);
+                            let _ = sender.try_send(request);
                         }
                     });
                 }
-                while let Ok((stream, target_host, target_port)) = requests.try_recv() {
-                    bridge(
-                        pairs,
-                        Ok(stream),
-                        session
-                            .channel_direct_tcpip(&target_host, target_port, None)
-                            .with_context(|| format!("转发到 {target_host}:{target_port} 失败")),
-                    );
+                if direct.len() < MAX_PENDING
+                    && let Ok(request) = requests.try_recv()
+                {
+                    direct.push_back(request);
                 }
             }
         }
@@ -205,33 +278,10 @@ fn bind(port: u16) -> Result<TcpListener> {
     Ok(listener)
 }
 
-/// Runs a forward until it stops: accepts new connections, then moves data
-/// for every live pair.
-fn serve(
-    stop: Arc<AtomicBool>,
-    mut accept: impl FnMut(&mut Vec<Relay>) -> Result<()>,
-) -> Result<()> {
-    let mut pairs = Vec::new();
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        accept(&mut pairs)?;
-        // Idle forwards sleep; a busy one keeps its throughput instead of
-        // being capped at one chunk per poll.
-        if !pump(&mut pairs) {
-            std::thread::sleep(ssh::POLL);
-        }
-    }
-}
-
-/// Bridges a TCP stream to an SSH channel. Either leg may fail independently;
-/// a failure drops just that connection and is logged, never the whole forward.
-fn bridge(pairs: &mut Vec<Relay>, stream: Result<TcpStream>, channel: Result<Channel>) {
-    let pair = stream.and_then(|stream| channel.and_then(|channel| Relay::new(stream, channel)));
+fn bridge(pairs: &mut Vec<Relay>, pair: Result<Relay>, warn: &dyn Fn(String)) {
     match pair {
         Ok(pair) => pairs.push(pair),
-        Err(error) => warn(&format!("隧道连接建立失败：{error}")),
+        Err(error) => warn(format!("SSH 隧道连接失败：{error}")),
     }
 }
 
@@ -265,12 +315,12 @@ fn connect_target(target_host: &str, target_port: u16) -> Result<TcpStream> {
             break;
         }
     }
-    stream.context("无法连接隧道本地目标")
+    stream.with_context(|| format!("无法连接本地目标 {target_host}:{target_port}"))
 }
 
 /// Minimal SOCKS5 server: CONNECT only, no authentication.
 /// Successful negotiations hand the raw stream back for tunneling.
-fn socks5_negotiate(mut stream: TcpStream) -> Result<Option<(TcpStream, String, u16)>> {
+fn socks5_negotiate(mut stream: TcpStream) -> Result<Option<Request>> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -301,9 +351,17 @@ fn socks5_negotiate(mut stream: TcpStream) -> Result<Option<(TcpStream, String, 
         _ => bail!("SOCKS5 地址类型无效"),
     };
     let port = u16::from_be_bytes(read_exact::<2>(&mut stream)?);
-    // Success reply with a dummy bound address, mirroring common clients.
-    stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
-    Ok(Some((stream, target_host, port)))
+    Ok(Some(Request {
+        stream,
+        host: target_host,
+        port,
+        origin: None,
+    }))
+}
+
+fn socks5_reply(stream: &mut TcpStream, status: u8) -> Result<()> {
+    stream.write_all(&[5, status, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    Ok(())
 }
 
 fn read_exact<const N: usize>(stream: &mut TcpStream) -> Result<[u8; N]> {
@@ -363,16 +421,16 @@ mod tests {
         client.write_all(&[5, 1, 0, 3, 11])?;
         client.write_all(b"example.org")?;
         client.write_all(&443_u16.to_be_bytes())?;
-        let mut status = [0_u8; 10];
-        client.read_exact(&mut status)?;
-        assert_eq!(&status[..2], &[5, 0]);
-        let (stream, host, port) = worker
+        let mut request = worker
             .join()
             .map_err(|_| anyhow::anyhow!("panicked"))??
             .context("negotiated")?;
-        assert_eq!(host, "example.org");
-        assert_eq!(port, 443);
-        drop(stream);
+        assert_eq!(request.host, "example.org");
+        assert_eq!(request.port, 443);
+        socks5_reply(&mut request.stream, 1)?;
+        let mut status = [0_u8; 10];
+        client.read_exact(&mut status)?;
+        assert_eq!(&status[..2], &[5, 1]);
         Ok(())
     }
 

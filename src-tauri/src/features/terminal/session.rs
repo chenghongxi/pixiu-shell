@@ -306,7 +306,7 @@ impl Sessions {
         // place that touches the session afterwards.
         ssh::configure_keepalive(&session);
         session.set_blocking(false);
-        let tunnels = super::tunnel::spawn(&host, known_hosts)?;
+        let tunnels = super::tunnel::spawn(&host, known_hosts, events.clone());
         let (commands, receiver) = std::sync::mpsc::channel::<SshCommand>();
         let closed = Arc::new(AtomicBool::new(false));
         self.entries

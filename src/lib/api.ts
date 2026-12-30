@@ -51,7 +51,7 @@ export type Target = {
 export type TerminalEvent =
   | { type: "output"; data: number[] }
   | { type: "recording"; data: boolean }
-  | { type: "recordingError"; data: string }
+  | { type: "recordingError" | "tunnelError"; data: string }
   | { type: "status" | "error"; data: string }
   | { type: "closed" };
 

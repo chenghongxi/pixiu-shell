@@ -15,6 +15,7 @@ pub(crate) enum Event {
     Output(Vec<u8>),
     Recording(bool),
     RecordingError(String),
+    TunnelError(String),
     Status(String),
     Error(String),
     Closed,

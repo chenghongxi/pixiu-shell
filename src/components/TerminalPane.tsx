@@ -1136,6 +1136,10 @@ export function TerminalPane({
       } else if (event.type === "recordingError") {
         setRecording(false);
         toast.error(`${baseTitle} · ${event.data}`);
+      } else if (event.type === "tunnelError") {
+        toast.error(`${baseTitle} · ${event.data}`, {
+          id: `tunnel-${id.current}-${event.data}`,
+        });
       } else if (event.type === "closed") {
         setRecording(false);
         closed = true;
