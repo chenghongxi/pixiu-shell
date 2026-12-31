@@ -71,7 +71,7 @@ import "@xterm/xterm/css/xterm.css";
 import {
   redactContext,
   hasControlCharacters,
-  type CommandTask,
+  type AssistantTask,
   type TerminalHandle,
 } from "@/lib/terminal-ai";
 import {
@@ -239,7 +239,7 @@ export function TerminalPane({
   hostName?: string;
   reviewTarget: InputTarget;
   onCommands: (item?: LibraryCommand) => void;
-  onAiCommand: (task: CommandTask) => void;
+  onAiCommand: (task: AssistantTask) => void;
   onTitleUpdate?: (title: string | null) => void;
   onDirectoryChange: (cwd?: string) => void;
   onConnectedChange: (connected: boolean) => void;

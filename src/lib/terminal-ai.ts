@@ -1,4 +1,5 @@
 import type { AiAttachment } from "./ai-attachments";
+import type { LogSource } from "./log-analysis";
 import { redactContext } from "./credentials";
 import { isAutomaticReadOnly } from "./diagnosis";
 export { redactContext, unsafeTemplate } from "./credentials";
@@ -15,6 +16,7 @@ export type CommandTask = {
   text: string;
   terminalId?: string;
 };
+export type AssistantTask = CommandTask | { logs: LogSource };
 export const commandIntents = Object.keys(
   commandIntent,
 ) as CommandTask["intent"][];
@@ -115,17 +117,19 @@ export function recentDialogue(
     action?: AiAction;
   }[],
   action: AiAction,
+  summary = "",
 ): string {
   if (action === "explain") return "";
-  return messages
+  const recent = messages
     .filter((message) => message.action === action && message.content.trim())
     .slice(-6)
     .map((message) => {
       const speaker = message.role === "user" ? "用户" : "助手";
       return `${speaker}：${redactContext(message.content.trim()).slice(0, 800)}`;
     })
-    .join("\n\n")
-    .slice(-4000);
+    .join("\n\n");
+  const prefix = summary && recent ? `${summary}\n\n` : summary;
+  return prefix + recent.slice(Math.max(0, prefix.length + recent.length - 4000));
 }
 
 export interface TerminalHandle {

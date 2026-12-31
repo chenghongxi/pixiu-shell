@@ -4683,6 +4683,15 @@ body,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.ai-user-message [data-slot="bubble"] {
+  --primary: #1677ff;
+}
+:root.dark .ai-user-message [data-slot="bubble"] {
+  --primary: #4096ff;
+}
+.ai-user-message .ai-markdown :is(pre, :not(pre) > code) {
+  color: var(--foreground);
+}
 .ai-user-actions {
   gap: 2px;
   padding-inline: 0;

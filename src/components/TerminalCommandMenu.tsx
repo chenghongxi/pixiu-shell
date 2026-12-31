@@ -12,6 +12,7 @@ import {
 import {
   commandIntents,
   redactContext,
+  type AssistantTask,
   type CommandTask,
 } from "@/lib/terminal-ai";
 import { useCommandLibrary, type LibraryCommand } from "@/lib/command-library";
@@ -19,12 +20,28 @@ import { AssistantIcon } from "./MonitorIcon";
 
 const menuClass = "dropdown-menu-content terminal-command-menu";
 
-function shortcutProps(binding: string) {
-  if (!binding) return {};
-  return {
-    "aria-keyshortcuts": binding.replace("Ctrl", "Control"),
-    title: shortcutLabel(binding),
-  };
+function ClipboardItem({
+  binding,
+  children,
+  ...props
+}: React.ComponentProps<typeof ContextMenu.Item> & { binding: string }) {
+  return (
+    <ContextMenu.Item
+      {...props}
+      className="dropdown-menu-item"
+      aria-keyshortcuts={binding.replace("Ctrl", "Control") || undefined}
+    >
+      {children}
+      {binding && (
+        <kbd
+          aria-hidden="true"
+          className="ml-auto pl-3 font-sans text-[11px] text-muted-foreground"
+        >
+          {shortcutLabel(binding)}
+        </kbd>
+      )}
+    </ContextMenu.Item>
+  );
 }
 
 export function TerminalCommandMenu({
@@ -46,7 +63,7 @@ export function TerminalCommandMenu({
   active: boolean;
   shortcuts: Record<string, string>;
   onCommands: (item?: LibraryCommand) => void;
-  onAiCommand: (task: CommandTask) => void;
+  onAiCommand: (task: AssistantTask) => void;
   onPaste: (text: string) => void;
   children: ReactElement;
 }) {
@@ -58,6 +75,20 @@ export function TerminalCommandMenu({
     if (active && id && id === session.current) return true;
     toast.error("终端未连接或会话已变化");
     return false;
+  }
+  function askAssistant(intent?: CommandTask["intent"]) {
+    const terminalId = opened.current;
+    if (!valid(terminalId) || !terminalId) return;
+    restore.current = false;
+    onAiCommand(
+      intent
+        ? {
+            intent,
+            terminalId,
+            text: selection.trim() ? redactContext(selection) : "",
+          }
+        : { logs: { terminalId, selection } },
+    );
   }
   async function copy(text: string) {
     if (!text) return;
@@ -152,24 +183,22 @@ export function TerminalCommandMenu({
                 terminal.current?.focus();
             }}
           >
-            <ContextMenu.Item
-              className="dropdown-menu-item"
+            <ClipboardItem
+              binding={terminalCopy}
               disabled={!selection}
-              {...shortcutProps(terminalCopy)}
               onSelect={() => void copy(selection)}
             >
               <Copy />
               复制
-            </ContextMenu.Item>
-            <ContextMenu.Item
-              className="dropdown-menu-item"
+            </ClipboardItem>
+            <ClipboardItem
+              binding={terminalPaste}
               disabled={!connected}
-              {...shortcutProps(terminalPaste)}
               onSelect={() => void paste(opened.current)}
             >
               <Clipboard />
               粘贴
-            </ContextMenu.Item>
+            </ClipboardItem>
             <ContextMenu.Separator className="mx-1 my-1 h-px bg-border" />
             <ContextMenu.Sub>
               <ContextMenu.SubTrigger className="dropdown-menu-item">
@@ -184,21 +213,18 @@ export function TerminalCommandMenu({
                       key={intent}
                       className="dropdown-menu-item"
                       disabled={intent !== "按目标生成" && !selection.trim()}
-                      onSelect={() => {
-                        if (!valid() || !opened.current) return;
-                        restore.current = false;
-                        onAiCommand({
-                          intent,
-                          text: selection.trim()
-                            ? redactContext(selection)
-                            : "",
-                          terminalId: opened.current,
-                        });
-                      }}
+                      onSelect={() => askAssistant(intent)}
                     >
                       {intent}
                     </ContextMenu.Item>
                   ))}
+                  <ContextMenu.Item
+                    className="dropdown-menu-item"
+                    disabled={!selection.trim() || !connected}
+                    onSelect={() => askAssistant()}
+                  >
+                    分析选区
+                  </ContextMenu.Item>
                 </ContextMenu.SubContent>
               </ContextMenu.Portal>
             </ContextMenu.Sub>
