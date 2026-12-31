@@ -28,7 +28,6 @@ import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
 import { downloadMysqlFile } from "@/lib/mysql-data";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/input";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -392,16 +391,6 @@ export function MysqlCatalogPanel({
               />
             </form>
           </div>
-          {entry?.error ? (
-            <Alert variant="destructive" className="mb-3">
-              <AlertDescription>
-                {entry.error}
-                <Button variant="ghost" size="sm" onClick={refresh}>
-                  重试
-                </Button>
-              </AlertDescription>
-            </Alert>
-          ) : null}
           {data?.truncated ? (
             <p role="status" className="mb-3 text-muted-foreground">
               对象列表已截断，当前仅显示已返回的资源。
@@ -767,6 +756,8 @@ export function MysqlCatalogPanel({
                                 <LoaderCircle className="size-3 animate-spin" />
                                 正在加载...
                               </span>
+                            ) : !data ? (
+                              "暂无数据"
                             ) : keyword.trim() ? (
                               "暂无匹配结果"
                             ) : isConnection ? (

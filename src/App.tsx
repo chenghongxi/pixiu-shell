@@ -1536,7 +1536,6 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
             )}
           </WorkspaceTabBar>
           <div className="window-actions">
-            <div className="contents" ref={setDatabaseActions} />
             <WorkspaceMenu
               ready={desktop && ready && hostsInitialized && databases.initialized && !lockStatus.locked}
               hosts={hosts}
@@ -1878,6 +1877,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
             </div>
           ) : null}
           <div className="terminal-workspace">
+            <Tooltip.Provider delayDuration={180} disableHoverableContent>
             <div className="session-layout">
               {view === "home" && !lockStatus.locked && (
                 <HomePage
@@ -2618,7 +2618,6 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
               </PanelDock>
             </div>
             <aside className="window-actions workspace-tools" aria-label="工作区工具">
-              <Tooltip.Provider delayDuration={180} disableHoverableContent>
               {mysqlConnection ? (
                 <div role="group" aria-label="数据库工具">
                   <WorkspaceTool
@@ -2636,6 +2635,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   >
                     <MonitorIcon />
                   </WorkspaceTool>
+                  <div className="contents" ref={setDatabaseActions} />
                 </div>
               ) : (
                 <>
@@ -2670,8 +2670,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   <AssistantIcon />
                 </WorkspaceTool>
               </div>
-              </Tooltip.Provider>
             </aside>
+            </Tooltip.Provider>
           </div>
           {picker && (
             <CommandPicker

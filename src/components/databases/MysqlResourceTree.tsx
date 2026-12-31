@@ -1,7 +1,6 @@
 import {
   Database,
   Eye,
-  FileCode2,
   FunctionSquare,
   LoaderCircle,
   Table2,
@@ -16,7 +15,6 @@ import {
   type DatabaseConnection,
   type DatabaseTarget,
 } from "@/lib/databases";
-import { Button } from "@/components/ui/button";
 import { MysqlTreeBranch as ResourceBranch } from "./MysqlTreeBranch";
 import { MysqlTableBranch } from "./MysqlTableBranch";
 
@@ -29,33 +27,12 @@ const categoryIcons = {
   event: Timer,
 };
 
-function CatalogStatus({
-  entry,
-  retry,
-}: {
-  entry: DatabaseConnectionsState["catalog"]["entries"][string] | undefined;
-  retry: () => void;
-}) {
+function CatalogLoading() {
   return (
-    <>
-      {entry?.loading ? (
-        <span
-          className="mysql-tree-status flex items-center gap-1"
-          role="status"
-        >
-          <LoaderCircle className="size-3 animate-spin" />
-          加载中
-        </span>
-      ) : null}
-      {entry?.error ? (
-        <div className="mysql-tree-status" role="alert">
-          {entry.error}
-          <Button variant="ghost" size="xs" onClick={retry}>
-            重试
-          </Button>
-        </div>
-      ) : null}
-    </>
+    <span className="mysql-tree-status flex items-center gap-1" role="status">
+      <LoaderCircle className="size-3 animate-spin" />
+      加载中
+    </span>
   );
 }
 
@@ -93,10 +70,7 @@ function DatabaseBranch({
       onSelect={() => open({ kind: "database", database })}
       onExpand={() => void state.catalog.load(connection.id, database)}
     >
-      <CatalogStatus
-        entry={entry}
-        retry={() => void state.catalog.load(connection.id, database, true)}
-      />
+      {entry?.loading && <CatalogLoading />}
       {entry?.data
         ? databaseObjectCategories.map(({ kind, label, type }) => {
             const Icon = categoryIcons[kind];
@@ -168,16 +142,6 @@ function DatabaseBranch({
             );
           })
         : null}
-      <button
-        className="host-row"
-        type="button"
-        onClick={() => open({ kind: "query", database })}
-      >
-        <FileCode2 />
-        <span>
-          <strong>SQL 控制台</strong>
-        </span>
-      </button>
     </ResourceBranch>
   );
 }
@@ -212,10 +176,7 @@ export function MysqlResourceTree({
       onSelect={() => open({ kind: "connection", database: "" })}
       onExpand={() => void state.catalog.load(connection.id)}
     >
-      <CatalogStatus
-        entry={entry}
-        retry={() => void state.catalog.load(connection.id, "", true)}
-      />
+      {entry?.loading && <CatalogLoading />}
       {state
         .databaseRows(connection.id)
         .map(([database]) =>

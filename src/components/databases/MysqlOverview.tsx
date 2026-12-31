@@ -88,7 +88,7 @@ export function MysqlOverview({
   const value = (key: string) =>
     (result && row?.[result.columns.indexOf(key)]) || "-";
   const mode = value("read_only");
-  const data = catalog?.error ? undefined : catalog?.data;
+  const data = catalog?.data;
   const summary = useMemo(() => summarize(data), [data]);
   const single = summary?.databases.length === 1 ? summary.databases[0] : null;
   const metrics = [
@@ -220,12 +220,11 @@ export function MysqlOverview({
                 </ol>
               ) : (
                 <p role="status" className="text-muted-foreground">
-                  {catalog?.error ||
-                    (summary
-                      ? "暂无用户库"
-                      : catalog?.loading
-                        ? "正在加载数据库…"
-                        : "暂无完整的容量数据")}
+                  {summary
+                    ? "暂无用户库"
+                    : catalog?.loading
+                      ? "正在加载数据库…"
+                      : "暂无完整的容量数据"}
                 </p>
               )}
             </section>

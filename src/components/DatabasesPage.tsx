@@ -173,7 +173,6 @@ export function DatabasesPage({
             tabSlot={tabSlot}
             actionSlot={actionSlot}
             onActivate={onActivate}
-            onClose={() => state.setActive(null)}
           />
         </Suspense>
       ) : null}

@@ -22,7 +22,6 @@ import {
 } from "@/lib/databases";
 import { downloadMysqlFile } from "@/lib/mysql-data";
 import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
-import { Button } from "@/components/ui/button";
 import { MysqlTreeBranch } from "./MysqlTreeBranch";
 
 const groups = [
@@ -60,7 +59,6 @@ function MetadataBranch({
   const [loaded, setLoaded] = useState<{
     key: string;
     result?: MysqlResult;
-    error?: string;
   }>();
   const key = JSON.stringify([
     connectionId,
@@ -79,7 +77,11 @@ function MetadataBranch({
         if (!cancelled) setLoaded({ key, result });
       },
       (error) => {
-        if (!cancelled) setLoaded({ key, error: errorMessage(error) });
+        if (cancelled) return;
+        setLoaded({ key });
+        toast.error(errorMessage(error), {
+          id: `mysql-metadata-${JSON.stringify([connectionId, database, table, group.kind])}`,
+        });
       },
     );
     return () => {
@@ -104,24 +106,16 @@ function MetadataBranch({
         result ? `${names.length}${result.truncated ? "+" : ""}` : undefined
       }
       onSelect={() => onOpen(group.kind)}
-      onExpand={() => setRequested(true)}
+      onExpand={() => {
+        if (current && !result) setAttempt((value) => value + 1);
+        else setRequested(true);
+      }}
     >
-      {current?.error ? (
-        <div className="mysql-tree-status" role="alert">
-          {current.error}
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
-            重试
-          </Button>
-        </div>
-      ) : !result ? (
+      {!current ? (
         <div className="mysql-tree-status" role="status">
           加载中...
         </div>
-      ) : !names.length ? (
+      ) : !result ? null : !names.length ? (
         <div className="mysql-tree-status">暂无{group.label}</div>
       ) : (
         names.map((name) => (

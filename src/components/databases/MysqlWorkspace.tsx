@@ -9,7 +9,6 @@ import {
 import { createPortal } from "react-dom";
 import { WorkspaceTab } from "@/components/WorkspaceTabs";
 import {
-  ArrowLeft,
   Database,
   FileCode2,
   Gauge,
@@ -31,6 +30,7 @@ import { inspectSqlExecution } from "@/lib/sql-execution-risk";
 import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
 import type { MysqlTab as WorkTab } from "@/lib/workspaces";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/hint";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -83,14 +83,12 @@ const objectDdl: Partial<Record<DatabaseTarget["kind"], MysqlInspectKind>> = {
 export function MysqlWorkspace({
   state,
   enabled,
-  onClose,
   tabSlot,
   actionSlot,
   onActivate,
 }: {
   state: DatabaseConnectionsState;
   enabled: boolean;
-  onClose: () => void;
   tabSlot: HTMLDivElement | null;
   actionSlot: HTMLDivElement | null;
   onActivate: () => void;
@@ -466,36 +464,20 @@ export function MysqlWorkspace({
         !state.offline &&
         createPortal(
           <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="连接列表"
-              aria-label="连接列表"
-              onClick={onClose}
-            >
-              <ArrowLeft />
-            </Button>
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="w-7"
-                  title="实例管理"
-                  aria-label="实例管理"
-                  disabled={!active}
-                >
-                  <Gauge className="size-3.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <Hint side="left" text="实例管理">
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" aria-label="实例管理">
+                    <Gauge />
+                  </Button>
+                </DropdownMenuTrigger>
+              </Hint>
+              <DropdownMenuContent side="left" align="start">
                 {(["overview", "sessions", "variables"] as const).map(
                   (kind) => (
                     <DropdownMenuItem
                       key={kind}
-                      onSelect={() =>
-                        active && open(active, { kind, database: "" })
-                      }
+                      onSelect={() => open(active, { kind, database: "" })}
                     >
                       {instanceTitles[kind]}
                     </DropdownMenuItem>
@@ -503,32 +485,26 @@ export function MysqlWorkspace({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="w-7"
-              title="查询历史"
-              aria-label="查询历史"
-              disabled={!active}
-              onClick={() =>
-                active &&
-                open(active, { kind: "history", database: currentDatabase })
-              }
-            >
-              <History className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="SQL 控制台"
-              aria-label="SQL 控制台"
-              onClick={() =>
-                active &&
-                open(active, { kind: "query", database: currentDatabase })
-              }
-            >
-              <FileCode2 className="size-3.5" />
-            </Button>
+            <Hint side="left" text="查询历史">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="查询历史"
+                onClick={() => open(active, { kind: "history", database: currentDatabase })}
+              >
+                <History />
+              </Button>
+            </Hint>
+            <Hint side="left" text="SQL 控制台">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="SQL 控制台"
+                onClick={() => open(active, { kind: "query", database: currentDatabase })}
+              >
+                <FileCode2 />
+              </Button>
+            </Hint>
           </>,
           actionSlot,
         )}

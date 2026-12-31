@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { errorMessage } from "./api";
 import {
   invalidateMysqlInspections,
@@ -9,7 +10,6 @@ import {
 export interface CatalogEntry {
   data?: MysqlResult;
   loading: boolean;
-  error: string;
 }
 
 export function catalogKey(id: string, database = "") {
@@ -59,16 +59,18 @@ export function useMysqlCatalog(enabled: boolean) {
         do {
           request.refresh = false;
           const previous = cache.current[key];
-          commit({ ...previous, loading: true, error: "" });
+          commit({ ...previous, loading: true });
           try {
             const data = await mysqlInspect(
               id,
               database ? "objects" : "databases",
               database,
             );
-            commit({ data, loading: false, error: "" });
+            commit({ data, loading: false });
           } catch (value) {
-            commit({ ...previous, loading: false, error: errorMessage(value) });
+            if (pending.current.get(key) !== request || request.refresh) continue;
+            commit({ ...previous, loading: false });
+            toast.error(errorMessage(value), { id: `mysql-catalog-${key}` });
           }
         } while (request.refresh && pending.current.get(key) === request);
         if (pending.current.get(key) === request) pending.current.delete(key);

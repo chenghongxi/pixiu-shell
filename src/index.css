@@ -11108,9 +11108,6 @@ body .host-search-dialog > .host-search-results {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
-.database-tree .mysql-tree-status[role="alert"] {
-  color: var(--destructive);
-}
 .mysql-tree-menu {
   z-index: 100;
   min-width: 176px;
