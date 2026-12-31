@@ -25,8 +25,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactElement,
 } from "react";
 import { flushSync } from "react-dom";
+import { Tooltip } from "radix-ui";
+import { Hint } from "@/components/ui/hint";
 import {
   LockKeyhole,
   ArrowRightLeft,
@@ -88,6 +91,8 @@ import { HomePage } from "@/components/HomePage";
 import { connectionEntries } from "@/lib/connection-search";
 import { SettingsPage } from "@/components/SettingsPage";
 import { UpdateButton } from "@/components/UpdateButton";
+import { WorkspaceMenu } from "@/components/WorkspaceMenu";
+import { restoreTerminals, workspaceLayout, type ResolvedWorkspace } from "@/lib/workspaces";
 import { SidebarResizeHandle } from "@/components/SidebarResizeHandle";
 import { DatabasesPage } from "@/components/DatabasesPage";
 import { DatabaseTree } from "@/components/databases/DatabaseTree";
@@ -177,7 +182,38 @@ import { BatchCommand } from "@/components/BatchCommand";
 import { CommandPicker } from "@/components/CommandPicker";
 import { commandAction, type LibraryCommand } from "@/lib/command-library";
 import { inputTarget } from "@/lib/terminal-input";
+
+function WorkspaceTool({
+  label, hint = label, enabled = true, reason = "请先连接 SSH 主机", active, onClick, children,
+}: {
+  label: string;
+  hint?: string;
+  enabled?: boolean;
+  reason?: string;
+  active?: boolean;
+  onClick: () => void;
+  children: ReactElement;
+}) {
+  return (
+    <Hint side="left" text={enabled ? hint : `${label} · ${reason}`}>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label={label}
+        aria-pressed={enabled && active}
+        disabled={!enabled}
+        data-active={enabled && active}
+        onClick={onClick}
+      >
+        {children}
+      </Button>
+    </Hint>
+  );
+}
+
 interface Session {
+  offline?: boolean;
+  connected?: boolean;
   fontSize?: number;
   label?: string;
   terminalTitle?: string;
@@ -289,6 +325,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const navigateTabs = useRef<TabNavigation>(null);
   const homeSearch = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
+  const [hostsInitialized, setHostsInitialized] = useState(false);
   const [error, setError] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [terminalLayout, setTerminalLayout] = useState<TerminalLayout | null>(
@@ -449,6 +486,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
       toast.error(errorMessage(error));
     } finally {
       setLoading(false);
+      setHostsInitialized(true);
     }
   }, []);
   function isHostFolder(path: string) {
@@ -1011,7 +1049,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
       }
     }
   }
-  function updateTerminal(id: string, key: "terminalTitle" | "cwd", value?: string) {
+  function updateTerminal<K extends "terminalTitle" | "cwd" | "connected">(id: string, key: K, value: Session[K]) {
     setSessions((current) => {
       const session = current.find((item) => item.id === id);
       if (!session || session[key] === value) return current;
@@ -1087,6 +1125,49 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   function newSystemShell() {
     appendSession(systemSession());
   }
+  function openSession(session: Session) {
+    if (session.offline) {
+      setSessions((items) => items.map((item) =>
+        item.id === session.id ? { ...item, offline: false } : item,
+      ));
+    }
+    activateSession(session);
+  }
+  function restoreWorkspace({ snapshot, terminals, mysql }: ResolvedWorkspace, connect: boolean) {
+    const ids = new Map<string, string>();
+    const restored: Session[] = [];
+    for (const { id, hostId, host } of terminals) {
+      if (hostId !== null && !host) continue;
+      const nextId = crypto.randomUUID();
+      const session = host
+        ? { id: nextId, host, target: { mode: host.mode, id: host.id } }
+        : systemSession(nextId);
+      ids.set(id, nextId);
+      restored.push({ ...session, offline: !connect });
+    }
+    const { layout, fallback } = restoreTerminals(snapshot.layout, ids);
+    const tabs = mysql.flatMap(({ connection, tab }) => connection ? [tab] : []);
+    const databaseFocused = tabs.length > 0 && (snapshot.databaseFocused || !layout);
+    const panels = snapshot.panels;
+    closeHostFiles();
+    setSelectedId(null);
+    setSessions(restored);
+    setTerminalLayout(layout);
+    setActive(ids.get(snapshot.active) ?? fallback ?? "home");
+    databases.restoreTabs(tabs, snapshot.selected, connect);
+    setView(databaseFocused ? "databases" : "workspace");
+    setMonitorOpen(panels.monitor);
+    setFilesOpen(panels.files);
+    setAiOpen(panels.ai);
+    setCaptureOpen(false);
+    setMysqlMonitorId(databaseFocused && panels.mysqlMonitor
+      ? tabs.find((tab) => tab.id === snapshot.selected)?.connectionId ?? null : null);
+    void patchPreferences({
+      aiPanelWidth: panels.width,
+      sidebarHidden: panels.sidebarHidden,
+      sidebarWidth: panels.sidebarWidth,
+    }).catch((error) => toast.error(errorMessage(error)));
+  }
   function appendSession(session: Session) {
     setSessions((current) => [...current, session]);
     setTerminalLayout((layout) => addTerminal(layout, session.id, active));
@@ -1124,23 +1205,18 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   }
   const hosts = useMemo(() => localHosts.map(fromLocal), [localHosts]);
   const selected = hosts.find((host) => host.id === selectedId);
-  const activeSession = sessions.find((session) => session.id === active);
-  const hostAiActive =
-    view === "workspace" &&
-    !!activeSession;
-  const filesUnavailable =
-    !activeSession || activeSession.target.mode === "shell";
+  const openedSessions = sessions.filter((session) => !session.offline);
+  const activeSession = openedSessions.find((session) => session.id === active);
+  const terminalActive = view === "workspace" && !!activeSession;
+  const sshActive = terminalActive && activeSession.target.mode !== "shell";
+  const terminalReady = terminalActive && !!activeSession.connected;
+  const sshReady = terminalReady && sshActive;
   const hostProfileOpen =
     view === "workspace" && active === "home" && !!selected;
-  const fileSession = filesOpen && !filesUnavailable ? activeSession : null;
-  // 主机监控需要远端采集通道，本机 shell 会话没有采集来源。
-  const monitorPanelOpen =
-    monitorOpen &&
-    view === "workspace" &&
-    !!activeSession &&
-    activeSession.target.mode !== "shell";
+  const fileSession = filesOpen && activeSession?.target.mode !== "shell" ? activeSession : null;
+  const monitorPanelOpen = monitorOpen && sshActive;
   const mysqlConnection =
-    ready && !lockStatus.locked && view === "databases" && databases.active?.engine === "mysql"
+    ready && !lockStatus.locked && !databases.offline && view === "databases" && databases.active?.engine === "mysql"
       ? databases.active
       : null;
   const aiDatabaseId = aiOpen ? mysqlConnection?.id : undefined;
@@ -1148,12 +1224,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   else if (aiDatabaseId && !aiDatabases.includes(aiDatabaseId)) setAiDatabases([...aiDatabases, aiDatabaseId]);
   const monitoredMysql =
     mysqlMonitorId === mysqlConnection?.id ? mysqlConnection : null;
-  if (mysqlMonitorId !== null && !monitoredMysql) setMysqlMonitorId(null);
-  const capturePanelOpen =
-    captureOpen &&
-    view === "workspace" &&
-    !!activeSession &&
-    activeSession.target.mode !== "shell";
+  if (mysqlMonitorId !== null && !monitoredMysql && !databases.offline) setMysqlMonitorId(null);
+  const capturePanelOpen = captureOpen && sshActive;
   const normalizedWorkspaceHostKeyword = workspaceHostKeyword
     .trim()
     .toLowerCase();
@@ -1267,7 +1339,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
         host: session.host,
         local: session.target.mode === "shell",
         open: () => {
-          activateSession(session);
+          openSession(session);
           requestAnimationFrame(() =>
             terminalHandles.current.get(session.id)?.focus(),
           );
@@ -1465,107 +1537,26 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
           </WorkspaceTabBar>
           <div className="window-actions">
             <div className="contents" ref={setDatabaseActions} />
-            {view === "workspace" && activeSession ? (
-              <>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="批量命令"
-                  title="批量命令"
-                  data-active={batchOpen}
-                  onClick={() => setBatchOpen((value) => !value)}
-                >
-                  <ListChecks />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="文件"
-                  title={filesUnavailable ? "文件管理，请连接主机" : "文件管理"}
-                  data-active={!!fileSession}
-                  disabled={filesUnavailable}
-                  onClick={() => setFilesOpen((open) => !open)}
-                >
-                  <ObjectStorageFolderIcon />
-                </Button>
-                {activeSession?.target.mode !== "shell" ? (
-                  <>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="主机监控"
-                      title={
-                        activeSession ? "主机监控" : "主机监控，请连接主机"
-                      }
-                      disabled={!activeSession}
-                      data-active={monitorOpen}
-                      onClick={() => setMonitorOpen((value) => !value)}
-                    >
-                      <MonitorIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="网络抓包"
-                      title={
-                        activeSession ? "网络抓包" : "网络抓包，请连接主机"
-                      }
-                      disabled={!activeSession}
-                      data-active={capturePanelOpen}
-                      onClick={() => setCaptureOpen((value) => !value)}
-                    >
-                      <PackageSearch className="size-3.5" />
-                    </Button>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {mysqlConnection && (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="终端"
-                title="打开终端（SSH / 本机）"
-                onClick={() => setSearchMode("terminal")}
-              >
-                <TerminalSquare className="size-3.5" />
-              </Button>
-            )}
-            {mysqlConnection && (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="MySQL 监控"
-                aria-pressed={!!monitoredMysql}
-                title={`MySQL 监控：${mysqlConnection.name}`}
-                data-active={!!monitoredMysql}
-                onClick={() => setMysqlMonitorId(monitoredMysql ? null : mysqlConnection.id)}
-              >
-                <MonitorIcon className="size-3.5" />
-              </Button>
-            )}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={
-                view === "databases"
-                  ? "数据库 AI"
-                  : hostAiActive
-                    ? "主机 AI"
-                    : "AI 助手"
-              }
-              title={
-                view === "databases"
-                  ? "数据库 AI 助手"
-                  : hostAiActive
-                    ? "主机 AI 助手"
-                    : "AI 助手"
-              }
-              data-active={aiOpen}
-              onClick={() => setAiOpen((value) => !value)}
-            >
-              <AssistantIcon className="size-3.5" />
-            </Button>
+            <WorkspaceMenu
+              ready={desktop && ready && hostsInitialized && databases.initialized && !lockStatus.locked}
+              hosts={hosts}
+              connections={databases.connections}
+              editing={databases.tabs.some((tab) => tab.busy || tab.dirty || tab.dataDirty)}
+              current={workspaceLayout(sessions, databases.tabs, {
+                layout: terminalLayout,
+                active,
+                selected: databases.selected,
+                databaseFocused: view === "databases",
+                panels: {
+                  files: filesOpen, monitor: monitorOpen, ai: aiOpen,
+                  mysqlMonitor: !!mysqlMonitorId,
+                  width: preferences.aiPanelWidth,
+                  sidebarHidden: preferences.sidebarHidden,
+                  sidebarWidth: preferences.sidebarWidth,
+                },
+              })}
+              onRestore={restoreWorkspace}
+            />
             <Button
               size="icon-sm"
               variant="ghost"
@@ -1954,11 +1945,18 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                 visible={view === "workspace" && !lockStatus.locked}
                 onLayoutChange={setTerminalLayout}
                 onActivate={activateSession}
+                onOpen={openSession}
                 onClose={closeSession}
                 title={(session) => session.host.name}
-                tooltip={(session) => session.terminalTitle || session.host.name}
+                tooltip={(session) => session.offline ? `${session.host.name} · 待连接` : session.terminalTitle || session.host.name}
                 tabSlot={terminalTabSlot}
-                renderSession={(session, visible) => (
+                renderSession={(session, visible) => session.offline ? (
+                  <div className="grid h-full place-items-center">
+                    <Button variant="outline" size="sm" onClick={() => openSession(session)}>
+                      <TerminalSquare /> {session.target.mode === "shell" ? "打开本机终端" : `连接 ${session.host.name}`}
+                    </Button>
+                  </div>
+                ) : (
                   <Suspense fallback={<TerminalLoading />}>
                     <TerminalPane
                       ref={(handle) => {
@@ -1975,6 +1973,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                         updateTerminal(session.id, "terminalTitle", title || undefined)
                       }
                       onDirectoryChange={(cwd) => updateTerminal(session.id, "cwd", cwd)}
+                      onConnectedChange={(connected) => updateTerminal(session.id, "connected", connected)}
                       address={session.host.address}
                       target={session.target}
                       appTheme={resolvedTheme}
@@ -2508,7 +2507,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                         aiResume?.destination === "chat" ? aiResume.item : null
                       }
                       historyScope=""
-                      visible={aiOpen && !hostAiActive && view !== "databases"}
+                      visible={aiOpen && !terminalActive && view !== "databases"}
                       onContinue={continueAiConversation}
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}
@@ -2529,7 +2528,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       onClose={() => setAiOpen(false)}
                     />
                     ))}
-                    {sessions.map((session) => (
+                    {openedSessions.map((session) => (
                         <AiAssistant
                           key={session.id}
                           commandTask={aiCommand?.destination === session.id ? aiCommand.task : undefined}
@@ -2590,7 +2589,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   </div>
                 )}
                 <div className="ai-panels" hidden={!capturePanelOpen}>
-                  {sessions
+                  {openedSessions
                     .filter((session) => session.target.mode !== "shell")
                     .map((session) => (
                       <PacketCapture
@@ -2618,11 +2617,66 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                 ) : null}
               </PanelDock>
             </div>
+            <aside className="window-actions workspace-tools" aria-label="工作区工具">
+              <Tooltip.Provider delayDuration={180} disableHoverableContent>
+              {mysqlConnection ? (
+                <div role="group" aria-label="数据库工具">
+                  <WorkspaceTool
+                    label="终端"
+                    hint="打开终端（SSH / 本机）"
+                    onClick={() => setSearchMode("terminal")}
+                  >
+                    <TerminalSquare />
+                  </WorkspaceTool>
+                  <WorkspaceTool
+                    label="MySQL 监控"
+                    hint={`MySQL 监控：${mysqlConnection.name}`}
+                    active={!!monitoredMysql}
+                    onClick={() => setMysqlMonitorId(monitoredMysql ? null : mysqlConnection.id)}
+                  >
+                    <MonitorIcon />
+                  </WorkspaceTool>
+                </div>
+              ) : (
+                <>
+                  <div role="group" aria-label="会话操作">
+                    <WorkspaceTool label="批量命令" enabled={terminalReady} active={batchOpen}
+                      reason="请先打开本机或 SSH 终端" onClick={() => setBatchOpen((open) => !open)}>
+                      <ListChecks />
+                    </WorkspaceTool>
+                    <WorkspaceTool label="文件管理" enabled={sshReady} active={!!fileSession}
+                      onClick={() => setFilesOpen((open) => !open)}>
+                      <ObjectStorageFolderIcon />
+                    </WorkspaceTool>
+                  </div>
+                  <div role="group" aria-label="主机诊断">
+                    <WorkspaceTool label="主机监控" enabled={sshReady} active={monitorOpen}
+                      onClick={() => setMonitorOpen((open) => !open)}>
+                      <MonitorIcon />
+                    </WorkspaceTool>
+                    <WorkspaceTool label="网络抓包" enabled={sshReady} active={capturePanelOpen}
+                      onClick={() => setCaptureOpen((open) => !open)}>
+                      <PackageSearch />
+                    </WorkspaceTool>
+                  </div>
+                </>
+              )}
+              <div role="group" aria-label="智能助手">
+                <WorkspaceTool
+                  label={view === "databases" ? "数据库 AI" : terminalActive ? "主机 AI" : "AI 助手"}
+                  active={aiOpen}
+                  onClick={() => setAiOpen((value) => !value)}
+                >
+                  <AssistantIcon />
+                </WorkspaceTool>
+              </div>
+              </Tooltip.Provider>
+            </aside>
           </div>
           {picker && (
             <CommandPicker
               initial={picker.item}
-              windows={sessions.map(reviewTarget)}
+              windows={openedSessions.map(reviewTarget)}
               active={active}
               getTerminal={getTerminal}
               onClose={() => setPicker(null)}
@@ -2633,7 +2687,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
             {batchOpen ? (
               <BatchCommand
                 scope={JSON.stringify([active, view, lockStatus.locked])}
-                windows={sessions.map(reviewTarget)}
+                windows={openedSessions.map(reviewTarget)}
                 getTerminal={getTerminal}
                 onClose={() => setBatchOpen(false)}
               />

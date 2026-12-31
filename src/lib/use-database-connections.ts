@@ -10,10 +10,14 @@ import {
 } from "./databases";
 import { catalogKey, useMysqlCatalog } from "./use-mysql-catalog";
 import { recordVisit } from "./recent-connections";
+import type { MysqlTab, MysqlTabRef } from "./workspaces";
 
 export function useDatabaseConnections(enabled: boolean) {
   const [connections, setConnections] = useState<DatabaseConnection[]>([]);
   const [active, setActive] = useState<DatabaseConnection | null>(null);
+  const [tabs, setTabs] = useState<MysqlTab[]>([]);
+  const [selected, setSelected] = useState("");
+  const [initialized, setInitialized] = useState(false);
   const [selection, setSelection] = useState<{
     connectionId: string;
     target: DatabaseTarget;
@@ -72,7 +76,10 @@ export function useDatabaseConnections(enabled: boolean) {
     } catch (value) {
       if (version === refreshVersion.current) setError(errorMessage(value));
     } finally {
-      if (version === refreshVersion.current) setLoading(false);
+      if (version === refreshVersion.current) {
+        setLoading(false);
+        setInitialized(true);
+      }
     }
   }, []);
   useEffect(() => {
@@ -218,6 +225,10 @@ export function useDatabaseConnections(enabled: boolean) {
         return next;
       });
   }
+  function focusOffline(connection: DatabaseConnection) {
+    setActive(connection);
+    setSelection(null);
+  }
   async function saved(connection: DatabaseConnection) {
     const databases = Object.keys(catalog.entries)
       .map((key) => JSON.parse(key) as [string, string])
@@ -241,6 +252,34 @@ export function useDatabaseConnections(enabled: boolean) {
     });
   }
   return {
+    initialized,
+    tabs,
+    setTabs,
+    selected,
+    setSelected,
+    offline: tabs.some((tab) => tab.id === selected && tab.connectionId === active?.id && tab.offline),
+    restoreTabs(items: MysqlTabRef[], focus: string, connect: boolean) {
+      setRequest(null);
+      const restored = items.map((item) => ({
+        ...item, id: crypto.randomUUID(), sql: "", dirty: false, dataDirty: false,
+        busy: false, viewRevision: 0, offline: !connect,
+      }));
+      setTabs(restored);
+      const current = restored[items.findIndex((item) => item.id === focus)] ?? restored[0];
+      setSelected(current?.id ?? "");
+      if (!current) {
+        showList();
+        return;
+      }
+      const connection = connections.find((db) => db.id === current.connectionId)!;
+      if (!connect) return focusOffline(connection);
+      selectResource(connection, current.target.kind === "history"
+        ? { kind: "connection", database: "" } : current.target);
+      for (const id of new Set(items.map((tab) => tab.connectionId))) {
+        catalog.invalidate(id);
+        void catalog.load(id);
+      }
+    },
     connections,
     enabled,
     catalog,
@@ -252,6 +291,7 @@ export function useDatabaseConnections(enabled: boolean) {
     request,
     selection,
     selectResource,
+    focusOffline,
     openResource(
       connection: DatabaseConnection,
       target: DatabaseTarget,

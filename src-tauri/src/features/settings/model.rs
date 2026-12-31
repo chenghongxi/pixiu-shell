@@ -152,6 +152,13 @@ impl Default for LogSettings {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub layout: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Preferences {

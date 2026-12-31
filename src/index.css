@@ -538,7 +538,6 @@ html[data-theme-switching] *::after {
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
 }
 .session-layout {
   flex: 1;
@@ -2470,61 +2469,34 @@ html[data-theme-switching] *::after {
   padding: 0;
   overflow: hidden;
 }
-/* 断线状态条：停在终端上方，在原标签里给出一键重连的入口。
-   只是状态提示，不是错误弹窗——底色只带一点倾向色，重点靠文字，
-   避免整条红色块把终端内容压下去。 */
 .terminal-connection {
   display: flex;
-  flex-shrink: 0;
   align-items: center;
-  gap: 10px;
-  height: 28px;
-  padding: 0 10px 0 12px;
-  color: var(--muted-foreground);
-  font-size: 11px;
+  gap: 12px;
+  width: max-content;
+  height: 100%;
+  font-size: 12px;
   line-height: 1;
-  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
-  border-bottom: 1px solid
-    color-mix(in srgb, var(--destructive) 18%, var(--border));
-}
-.terminal-connection[data-state="error"] .terminal-connection__text {
-  color: color-mix(in srgb, var(--destructive) 58%, var(--foreground));
-}
-.terminal-connection[data-state="closed"] {
-  background: var(--muted);
-  border-bottom-color: var(--border);
-}
-.terminal-connection[data-state="reconnecting"] {
-  background: color-mix(in srgb, var(--primary) 7%, var(--background));
-  border-bottom-color: color-mix(in srgb, var(--primary) 18%, var(--border));
-}
-.terminal-connection__text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 文字链接式操作：不要背景框、不要描边、也不要下划线，
-   只靠颜色深浅表示可点，悬停时加深一点。 */
-.terminal-connection__action {
-  flex-shrink: 0;
-  padding: 0 2px;
-  margin-right: -2px;
+.terminal-connection > span {
+  opacity: 0.72;
+}
+.terminal-connection button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--primary);
   font: inherit;
-  font-size: 11px;
   cursor: pointer;
-  transition: color 120ms ease;
+  pointer-events: auto;
 }
-.terminal-connection__action:hover {
-  color: color-mix(in srgb, var(--primary) 68%, var(--foreground));
-}
-.terminal-connection__action:focus-visible {
-  color: color-mix(in srgb, var(--primary) 68%, var(--foreground));
-  outline: none;
+.terminal-connection button:hover {
+  text-decoration: underline;
 }
 /* 一次性提示（重连完成等）：浮在终端顶部，几秒后消失，不写进回滚缓冲。 */
 .terminal-notice {
@@ -3276,7 +3248,8 @@ html[data-theme-switching] *::after {
   cursor: default;
   outline: none;
 }
-.dropdown-menu-item:focus {
+.dropdown-menu-item:focus,
+.workspace-menu-row:is(:hover, :focus-within) {
   background: var(--active-solid);
 }
 .dropdown-menu-item[data-disabled] {
@@ -3630,7 +3603,8 @@ html[data-theme-switching] *::after {
 .dark .dropdown-menu-item {
   color: #c7c7d1;
 }
-.dark .dropdown-menu-item:focus {
+.dark .dropdown-menu-item:focus,
+.dark .workspace-menu-row:is(:hover, :focus-within) {
   background: #252530;
 }
 .dark .identity-dialog--key-form[data-slot="dialog-content"] {
@@ -4328,35 +4302,54 @@ body,
   min-width: 48px;
 }
 .window-actions {
+  --action-inset: 2px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 16px 0 10px;
+  padding: 0 var(--action-inset) 0 10px;
 }
-.window-actions [data-slot="button"] {
+.window-actions button {
   width: 28px;
   height: 28px;
   min-width: 28px;
   padding: 0;
   border-radius: 6px;
 }
-.window-actions [data-slot="button"]:disabled {
+.window-actions button:disabled {
   opacity: 1;
   pointer-events: auto;
   cursor: not-allowed;
 }
-.window-actions [data-slot="button"]:hover {
+.window-actions button:hover {
   background: var(--hover);
 }
-.window-actions [data-slot="button"]:hover:not(:disabled) svg {
+.window-actions button:hover:not(:disabled) svg {
   color: var(--foreground);
 }
-.window-actions [data-slot="button"] svg {
+.window-actions button svg {
   width: 14px;
   height: 14px;
 }
 .window-actions:empty {
   display: none;
+}
+.workspace-tools {
+  --action-inset: 4px;
+  flex: none;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px var(--action-inset);
+  overflow-y: auto;
+  background: var(--gutter);
+}
+.workspace-tools button:disabled {
+  background: transparent;
+}
+.workspace-tools > [role="group"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
 }
 .traffic-lights {
   display: flex;
@@ -7892,7 +7885,6 @@ body,
   justify-content: flex-start;
   flex: none;
   height: 32px;
-  font-size: 11px;
   padding: 0 12px;
   border-radius: 5px;
 }
@@ -8216,7 +8208,7 @@ body .host-search-dialog > .host-search-results {
   grid-template-rows: minmax(0, 1fr);
   gap: 0;
   background: var(--gutter);
-  padding: 0 6px 6px 0;
+  padding: 0 0 6px;
 }
 .session-layout > .session-content {
   grid-area: 1 / 1;
@@ -9295,7 +9287,7 @@ body .host-search-dialog > .host-search-results {
 .metric-card--trend .metric-card__line {
   stroke-width: 1;
 }
-.metric-card__hint {
+.ui-hint {
   z-index: 303;
   max-width: min(360px, calc(100vw - 24px));
   padding: 5px 10px;
@@ -13162,6 +13154,17 @@ body .host-search-dialog > .host-search-results {
   padding: 4px;
   border-radius: var(--radius);
 }
+.workspace-menu {
+  display: flex;
+  flex-direction: column;
+  min-width: 188px;
+  max-width: calc(100vw - 24px);
+  max-height: var(--radix-dropdown-menu-content-available-height);
+}
+.workspace-menu > .dropdown-menu-item {
+  flex-shrink: 0;
+}
+.workspace-menu .dropdown-menu-item,
 .terminal-command-menu .dropdown-menu-item {
   height: 28px;
 }
@@ -13174,6 +13177,7 @@ body .host-search-dialog > .host-search-results {
   max-height: min(600px, var(--radix-context-menu-content-available-height));
   overflow: auto;
 }
+.workspace-menu .dropdown-menu-item,
 .terminal-command-menu .dropdown-menu-item,
 .mysql-column-menu .dropdown-menu-item,
 .mysql-grid-filter-menu .dropdown-menu-item,
@@ -13183,6 +13187,7 @@ body .host-search-dialog > .host-search-results {
   gap: 8px;
   padding-inline: 8px;
 }
+.workspace-menu .dropdown-menu-item > svg,
 .terminal-command-menu .dropdown-menu-item > svg,
 .mysql-column-menu .dropdown-menu-item > svg,
 .mysql-grid-filter-menu .dropdown-menu-item > svg,
@@ -13192,6 +13197,39 @@ body .host-search-dialog > .host-search-results {
   height: 14px;
   flex-shrink: 0;
   color: var(--muted-foreground);
+}
+.workspace-menu-row,
+.workspace-menu-actions {
+  display: flex;
+  align-items: center;
+}
+.workspace-menu-row {
+  border-radius: 6px;
+}
+.workspace-menu-row > .dropdown-menu-item {
+  padding-left: 30px;
+}
+.workspace-menu-row .dropdown-menu-item:focus {
+  background: transparent;
+}
+.workspace-menu-actions .dropdown-menu-item:focus > svg {
+  color: var(--primary);
+}
+.workspace-menu .workspace-menu-actions .dropdown-menu-item {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+}
+.workspace-menu .workspace-menu-actions .dropdown-menu-item > svg {
+  width: 12px;
+  height: 12px;
+}
+@media (hover: hover) {
+  .workspace-menu-row:not(:hover, :focus-within) .workspace-menu-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .mysql-grid-filter-menu {
   max-width: min(320px, calc(100vw - 32px));

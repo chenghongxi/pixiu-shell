@@ -41,6 +41,33 @@ pub(crate) fn save(db: &mut Connection, prefs: &Preferences) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn workspaces(db: &Connection) -> Result<Vec<Workspace>> {
+    let mut stmt = db.prepare("SELECT id,name,layout FROM workspaces ORDER BY updated_at DESC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Workspace {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            layout: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn save_workspace(db: &Connection, item: Workspace) -> Result<()> {
+    db.execute(
+        "INSERT INTO workspaces(id,name,layout,created_at,updated_at)
+         VALUES(?1,?2,?3,unixepoch(),unixepoch())
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,layout=excluded.layout,updated_at=excluded.updated_at",
+        rusqlite::params![item.id, item.name, item.layout],
+    )?;
+    Ok(())
+}
+
+pub(super) fn delete_workspace(db: &Connection, id: String) -> Result<()> {
+    db.execute("DELETE FROM workspaces WHERE id=?1", [id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

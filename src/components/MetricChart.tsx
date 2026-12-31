@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Info, Maximize, Maximize2, Minimize, Minimize2, Triangle } from "lucide-react";
 import { Tooltip } from "radix-ui";
+import { Hint } from "./ui/hint";
 import { ProgressBar } from "./ui/progress-bar";
 
 export function Metric({ label, value, percent }: { label: string; value: string; percent?: number }) {
@@ -27,20 +28,6 @@ function swatch(item: MetricSeries) {
   return item.dashed
     ? `repeating-linear-gradient(90deg, var(${item.color}) 0 3px, transparent 3px 6px)`
     : `var(${item.color})`;
-}
-
-function ChartHint({ text, children }: { text: string; children: ReactElement }) {
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content className="metric-card__hint" side="top" sideOffset={6} collisionPadding={10}>
-          {text}
-          <Tooltip.Arrow />
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
-  );
 }
 
 function TrendTooltip({ point, time, series, index, unit, focus }: {
@@ -280,13 +267,13 @@ export function MetricChart({
       <div className="metric-card__header">
         <span className="metric-card__title" title={title}>{title}</span>
         {legend && note ? (
-          <ChartHint text={note}>
+          <Hint text={note}>
             <span className="metric-card__info" aria-label={note} role="img" tabIndex={0}>
               <Info size={14} />
             </span>
-          </ChartHint>
+          </Hint>
         ) : note ? <span className="metric-card__note">{note}</span> : null}
-        {legend ? <ChartHint text={expandLabel}>{expandButton}</ChartHint> : expandButton}
+        {legend ? <Hint text={expandLabel}>{expandButton}</Hint> : expandButton}
       </div>
       <div
         className="metric-card__plot"
@@ -445,7 +432,7 @@ export function MetricChart({
           {series.slice(start, start + perPage).map((item) => {
             const show = !hidden.includes(item.name);
             return (
-              <ChartHint text={item.name} key={item.name}>
+              <Hint text={item.name} key={item.name}>
                 <button
                   type="button"
                   className="metric-card__legend"
@@ -462,24 +449,24 @@ export function MetricChart({
                   <i aria-hidden style={{ color: `var(${item.color})` }} />
                   <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
                 </button>
-              </ChartHint>
+              </Hint>
             );
           })}
           {pages > 1 && (
             <div className="metric-card__pages">
-              <ChartHint text="上一页图例">
+              <Hint text="上一页图例">
                 <button type="button" aria-label="上一页图例" disabled={!page}
                   onClick={() => setLegendStart(start - perPage)}>
                   <Triangle className="-rotate-90" />
                 </button>
-              </ChartHint>
+              </Hint>
               <span>{page + 1}/{pages}</span>
-              <ChartHint text="下一页图例">
+              <Hint text="下一页图例">
                 <button type="button" aria-label="下一页图例" disabled={page + 1 >= pages}
                   onClick={() => setLegendStart(start + perPage)}>
                   <Triangle className="rotate-90" />
                 </button>
-              </ChartHint>
+              </Hint>
             </div>
           )}
         </div>
