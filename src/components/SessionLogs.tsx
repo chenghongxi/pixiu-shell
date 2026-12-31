@@ -8,6 +8,8 @@ import {
   type Preferences,
 } from "@/lib/api";
 import { localTime, resolveTimeRange, type TimeRange } from "@/lib/time-range";
+import type { LogRow, LogSource } from "@/lib/log-analysis";
+import { AssistantIcon } from "./MonitorIcon";
 import { DatabaseListPagination } from "./databases/DatabaseListPagination";
 import { Button } from "./ui/button";
 import { Input, SearchInput } from "./ui/input";
@@ -28,18 +30,13 @@ type Props = {
   settings: LogSettings;
   onSave: (settings: LogSettings) => Promise<void>;
 };
-type LogRow = {
-  host: string;
-  session: string;
-  log: string;
-  at: number;
-  line: number;
-  text: string;
-};
 type LogPage = { rows: LogRow[]; total: number; directory: string };
 const empty = { host: "", keyword: "" };
 
-export function SessionLogs(props: Props) {
+export function SessionLogs({
+  onAnalyze,
+  ...props
+}: Props & { onAnalyze: (logs: LogSource) => void }) {
   const [editing, setEditing] = useState(false);
   const [range, setRange] = useState<TimeRange>("all");
   const [filters, setFilters] = useState(empty);
@@ -214,6 +211,7 @@ export function SessionLogs(props: Props) {
                 <th>会话</th>
                 <th>行号</th>
                 <th>终端输出</th>
+                <th className="w-10">分析</th>
               </tr>
             </thead>
             <tbody>
@@ -243,11 +241,23 @@ export function SessionLogs(props: Props) {
                       {row.text}
                     </div>
                   </td>
+                  <td>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="AI 日志分析"
+                      aria-label={`分析第 ${row.line} 行日志`}
+                      disabled={busy || pending}
+                      onClick={() => onAnalyze({ row, range })}
+                    >
+                      <AssistantIcon />
+                    </Button>
+                  </td>
                 </tr>
               ))}
               {!result?.rows.length && (
                 <tr>
-                  <td colSpan={5}>
+                  <td colSpan={6}>
                     <div className="py-10 text-center text-muted-foreground">
                       {busy
                         ? "正在读取…"

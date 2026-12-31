@@ -162,7 +162,7 @@ function TerminalLoading() {
     </div>
   );
 }
-import type { CommandTask, TerminalHandle } from "@/lib/terminal-ai";
+import type { AssistantTask, TerminalHandle } from "@/lib/terminal-ai";
 import {
   activateTerminal,
   addTerminal,
@@ -340,13 +340,13 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     setPicker(null);
   }
   const [aiOpen, setAiOpen] = useState(false);
-  const [aiCommand, setAiCommand] = useState<{ destination: string; task: CommandTask } | null>(null);
+  const [aiCommand, setAiCommand] = useState<{ destination: string; task: AssistantTask } | null>(null);
   const [libraryDraft, setLibraryDraft] = useState("");
   const consumeAiCommand = useCallback(() => setAiCommand(null), []);
   const consumeLibraryDraft = useCallback(() => setLibraryDraft(""), []);
   if (lockStatus.locked && aiCommand) setAiCommand(null);
   if (lockStatus.locked && libraryDraft) setLibraryDraft("");
-  function askCommand(destination: string, task: CommandTask) {
+  function askCommand(destination: string, task: AssistantTask) {
     setAiCommand({ destination, task });
     setAiOpen(true);
   }

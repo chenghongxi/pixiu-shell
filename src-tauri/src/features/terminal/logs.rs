@@ -173,6 +173,9 @@ pub(crate) struct LogQuery {
     from: Option<i64>,
     until: Option<i64>,
     log: Option<Uuid>,
+    session: Option<Uuid>,
+    first_line: Option<u64>,
+    last_line: Option<u64>,
     offset: usize,
     page_size: Option<usize>,
 }
@@ -215,12 +218,33 @@ pub(super) fn search(dir: PathBuf, settings: &LogSettings, query: LogQuery) -> R
     prune(dir, settings.retention_days)?;
     let host = query.host.trim().to_lowercase();
     let keyword = query.keyword.trim().to_lowercase();
+    let slice = query.session.is_some();
+    if slice {
+        ensure!(
+            query.log.is_some()
+                && query.offset == 0
+                && keyword.is_empty()
+                && (matches!((query.first_line, query.last_line), (Some(a), Some(b)) if a > 0 && a <= b)
+                    || matches!((query.from, query.until), (Some(a), Some(b)) if a <= b)),
+            "请选择同一次记录中的有效行段或时间范围"
+        );
+    }
     let page_size = query.page_size.unwrap_or(10).clamp(1, 100);
+    let mut bytes = 0;
+    let log_name = query.log.map(|id| format!("-{id}-"));
     for path in parts(dir)? {
+        if log_name.as_ref().is_some_and(|name| {
+            !path
+                .file_name()
+                .is_some_and(|file| file.to_string_lossy().contains(name))
+        }) {
+            continue;
+        }
         let Some((header, mut reader)) = open_part(&path)? else {
             continue;
         };
         if query.log.is_some_and(|id| id != header.log)
+            || query.session.is_some_and(|id| id != header.source.session)
             || (!host.is_empty()
                 && !header.source.host.to_lowercase().contains(&host)
                 && !header.source.session.to_string().starts_with(&host))
@@ -244,12 +268,20 @@ pub(super) fn search(dir: PathBuf, settings: &LogSettings, query: LogQuery) -> R
             };
             if query.from.is_some_and(|start| at < start)
                 || query.until.is_some_and(|end| at > end)
+                || query.first_line.is_some_and(|first| line < first)
+                || query.last_line.is_some_and(|last| line > last)
                 || (!keyword.is_empty() && !text.to_lowercase().contains(&keyword))
             {
                 continue;
             }
             page.total += 1;
-            if page.total <= query.offset || page.rows.len() == page_size {
+            if slice {
+                bytes += text.len();
+                ensure!(
+                    page.total <= 10_000 && bytes <= 4 * 1024 * 1024,
+                    "所选日志超过 10,000 行或 4 MiB，请缩小分析范围"
+                );
+            } else if page.total <= query.offset || page.rows.len() == page_size {
                 continue;
             }
             page.rows.push(Row {
@@ -260,6 +292,9 @@ pub(super) fn search(dir: PathBuf, settings: &LogSettings, query: LogQuery) -> R
                 text: text.into(),
             });
         }
+    }
+    if slice {
+        page.rows.sort_unstable_by_key(|row| row.line);
     }
     Ok(page)
 }
@@ -339,6 +374,50 @@ mod tests {
         )?;
         assert_eq!(b.rows.len(), 1);
         assert_ne!(b.rows[0].log, a[0].log);
+        Ok(())
+    }
+
+    #[test]
+    fn log_slice_keeps_source_and_order_across_parts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().to_path_buf();
+        let settings = LogSettings::default();
+        let src = source();
+        let mut writer = Writer::new(dir.clone(), src.clone(), &settings)?;
+        let now = Local::now();
+        for n in 0..4 {
+            writer.append(now + chrono::Duration::seconds(n), &format!("row {n}"))?;
+            writer.limit = writer.size;
+        }
+        Writer::new(dir.clone(), src.clone(), &settings)?.append(now, "other log")?;
+        let query = || LogQuery {
+            session: Some(src.session),
+            log: Some(writer.header.log),
+            ..Default::default()
+        };
+        let read = |q| search(dir.clone(), &settings, q);
+        let lines = || LogQuery {
+            first_line: Some(2),
+            last_line: Some(3),
+            ..query()
+        };
+        let rows = read(lines())?.rows;
+        assert_eq!(rows.iter().map(|r| r.line).collect::<Vec<_>>(), [2, 3]);
+        let window = read(LogQuery {
+            from: Some(now.timestamp_millis()),
+            until: Some(now.timestamp_millis() + 1000),
+            ..query()
+        })?;
+        assert_eq!(window.total, 2);
+        assert!(read(query()).is_err());
+        assert_eq!(
+            read(LogQuery {
+                session: Some(Uuid::new_v4()),
+                ..lines()
+            })?
+            .total,
+            0
+        );
         Ok(())
     }
 

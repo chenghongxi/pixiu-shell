@@ -1,7 +1,7 @@
 import { ShortcutSettings } from "./ShortcutSettings";
 import { CommandLibrary } from "./CommandLibrary";
 import { SessionLogs } from "./SessionLogs";
-import type { CommandTask } from "@/lib/terminal-ai";
+import type { AssistantTask } from "@/lib/terminal-ai";
 import { McpSettings } from "./McpSettings";
 import { TerminalHighlightSettings } from "./TerminalHighlightSettings";
 import { LockSettings } from "./ScreenLock";
@@ -104,7 +104,7 @@ export function SettingsPage({
   tab: string;
   onTab: (value: string) => void;
   onContinueAi: (item: AiConversation) => void;
-  onAiCommand: (task: CommandTask) => void;
+  onAiCommand: (task: AssistantTask) => void;
   libraryDraft: string;
   onDraftHandled: () => void;
   visible: boolean;
@@ -236,6 +236,7 @@ export function SettingsPage({
           <TabsContent value="logs">
             {visible && !lockStatus.locked && (
               <SessionLogs
+                onAnalyze={(logs) => onAiCommand({ logs })}
                 hosts={hosts}
                 settings={preferences.sessionLogs}
                 onSave={(sessionLogs) => onSave({ ...preferences, sessionLogs })}
