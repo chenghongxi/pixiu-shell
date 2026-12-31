@@ -262,7 +262,7 @@ export function useDatabaseConnections(enabled: boolean) {
       setRequest(null);
       const restored = items.map((item) => ({
         ...item, id: crypto.randomUUID(), sql: "", dirty: false, dataDirty: false,
-        busy: false, viewRevision: 0, offline: !connect,
+        viewRevision: 0, offline: !connect,
       }));
       setTabs(restored);
       const current = restored[items.findIndex((item) => item.id === focus)] ?? restored[0];

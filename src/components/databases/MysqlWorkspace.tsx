@@ -104,11 +104,8 @@ export function MysqlWorkspace({
   useLayoutEffect(() => {
     latest.current = tabs;
   }, [tabs]);
-  const processing = useRef(false);
-  const pendingRef = useRef(pending);
-  useLayoutEffect(() => {
-    pendingRef.current = pending;
-  }, [pending]);
+  const processing = useRef(new Set<string>());
+  const pendingRef = useRef<PendingSql | null>(null);
   const handled = useRef("");
   const sequence = useRef(0);
   const active = state.active;
@@ -227,7 +224,6 @@ export function MysqlWorkspace({
       sql: draft ?? "",
       dirty: !!draft,
       dataDirty: false,
-      busy: false,
       view: view ?? "data",
       viewRevision: 0,
     };
@@ -282,7 +278,6 @@ export function MysqlWorkspace({
     const request = pendingRef.current;
     if (
       request &&
-      !processing.current &&
       (!enabled ||
         active?.id !== request.connection.id ||
         selected !== request.tabId ||
@@ -304,15 +299,17 @@ export function MysqlWorkspace({
   ]);
   useEffect(
     () => () => {
-      if (!processing.current) pendingRef.current?.resolve(null);
+      pendingRef.current?.resolve(null);
     },
     [],
   );
-  function cancelPending() {
-    if (processing.current) return;
-    pendingRef.current?.resolve(null);
+  function finishPending(confirmed: boolean) {
+    const request = pendingRef.current;
+    if (!request) return;
     pendingRef.current = null;
     setPending(null);
+    if (confirmed && enabled) void execute(request);
+    else request.resolve(null);
   }
   function prepare(
     tab: WorkTab,
@@ -326,7 +323,7 @@ export function MysqlWorkspace({
       !enabled ||
       !connection ||
       pendingRef.current ||
-      processing.current ||
+      processing.current.has(tab.id) ||
       !sql.trim()
     )
       return Promise.resolve(null);
@@ -352,13 +349,9 @@ export function MysqlWorkspace({
     });
   }
   async function execute(request: PendingSql) {
-    if (processing.current) return;
-    if (!enabled) {
-      request.resolve(null);
-      return;
-    }
-    processing.current = true;
-    patch(request.tabId, { busy: true });
+    processing.current.add(request.tabId);
+    const execution = { id: crypto.randomUUID(), elapsed: startQueryTimer() };
+    patch(request.tabId, { execution });
     const entry = {
       connectionId: request.connection.id,
       connectionName: request.connection.name,
@@ -366,18 +359,17 @@ export function MysqlWorkspace({
       source: request.source,
       sql: request.sql,
     };
-    const elapsed = startQueryTimer();
     try {
       const results = await command<MysqlResult[]>("mysql_execute", {
         id: request.connection.id,
         database: request.database,
         sql: request.sql,
         confirmed: true,
-        options: request.options,
+        options: { ...request.options, executionId: execution.id },
       });
       record({
         ...entry,
-        elapsedMs: results.reduce((sum, result) => sum + result.elapsedMs, 0),
+        elapsedMs: results.at(-1)?.elapsedMs ?? execution.elapsed(),
       });
       request.resolve(results);
       if (request.inspection.operations.length) {
@@ -394,21 +386,17 @@ export function MysqlWorkspace({
       record({
         ...entry,
         error,
-        elapsedMs: elapsed(),
+        elapsedMs: execution.elapsed(),
       });
       request.reject(new Error(error));
     } finally {
-      processing.current = false;
-      patch(request.tabId, { busy: false });
-      if (pendingRef.current === request) {
-        pendingRef.current = null;
-        setPending(null);
-      }
+      processing.current.delete(request.tabId);
+      patch(request.tabId, { execution: undefined });
     }
   }
   function close(id: string) {
     const tab = latest.current.find((item) => item.id === id);
-    if (!tab || tab.busy || pending?.tabId === id) return;
+    if (!tab || tab.execution || pending?.tabId === id) return;
     const remaining = latest.current.filter((item) => item.id !== id);
     setTabs(remaining);
     if (selected === id) {
@@ -421,8 +409,6 @@ export function MysqlWorkspace({
       }
     }
   }
-  const pendingBusy =
-    !!pending && tabs.some((tab) => tab.id === pending.tabId && tab.busy);
   const workTabs = tabs.map((tab) => {
     return (
       <WorkspaceTab
@@ -431,7 +417,7 @@ export function MysqlWorkspace({
         title={`${tab.title}${tab.dirty || tab.dataDirty ? " *" : ""}`}
         tooltip={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}${tab.offline ? " · 待连接" : ""}`}
         icon={
-          tab.busy ? (
+          tab.execution ? (
             <LoaderCircle className="animate-spin" />
           ) : tab.target.kind === "query" ? (
             <FileCode2 />
@@ -446,7 +432,7 @@ export function MysqlWorkspace({
           selectTab(tab, true);
         }}
         closeLabel={`关闭 ${tab.title}`}
-        closeDisabled={tab.busy || pending?.tabId === tab.id}
+        closeDisabled={!!tab.execution || pending?.tabId === tab.id}
         onClose={() => close(tab.id)}
       />
     );
@@ -623,7 +609,7 @@ export function MysqlWorkspace({
                 sql={tab.sql}
                 enabled={enabled}
                 visible={live && visible}
-                busy={tab.busy}
+                running={tab.execution}
                 onChange={(sql) => patch(tab.id, { sql, dirty: true })}
                 onDatabase={(database) => {
                   const next = { ...target, database };
@@ -653,11 +639,8 @@ export function MysqlWorkspace({
       })}
       <MysqlSqlConfirmation
         request={enabled ? pending : null}
-        busy={pendingBusy}
-        onCancel={cancelPending}
-        onConfirm={() => {
-          if (pending) void execute(pending);
-        }}
+        onCancel={() => finishPending(false)}
+        onConfirm={() => finishPending(true)}
       />
       {editing && enabled && (
         <MysqlTableEditor

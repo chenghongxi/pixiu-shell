@@ -24,6 +24,9 @@
     "confirmed",
     "options"
   ],
+  "mysql_stop": [
+    "execution_id"
+  ],
   "mysql_groups": [],
   "mysql_group_save": [
     "previous",

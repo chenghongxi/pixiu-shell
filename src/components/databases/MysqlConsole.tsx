@@ -2,12 +2,16 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { ContextMenu } from "radix-ui";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { LoaderCircle, Square } from "lucide-react";
+import { command, errorMessage } from "@/lib/api";
+import type { MysqlTab } from "@/lib/workspaces";
 import {
   mysqlInspect,
   quoteMysqlIdentifier,
@@ -21,6 +25,7 @@ import {
 } from "@/lib/mysql-data";
 import { formatMysqlSql, mysqlExplainSql } from "@/lib/mysql-statements";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/hint";
 import {
   Select,
   SelectContent,
@@ -41,8 +46,123 @@ import {
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { SqlEditor } from "./SqlEditor";
 import { MysqlDataGrid, type MysqlRunSql } from "./MysqlDataGrid";
-import { MysqlQueryTimeout } from "./MysqlQueryTimeout";
 import { MysqlFilterSelect } from "./MysqlFilterSelect";
+
+function SqlEditorPane({
+  resizable,
+  children,
+}: {
+  resizable: boolean;
+  children: ReactNode;
+}) {
+  const editor = useRef<HTMLDivElement>(null);
+  const [split, setSplit] = useState(0.3);
+  const drag = useRef({ height: 0, frame: 0, ratio: 0 });
+
+  function cancelPreview() {
+    cancelAnimationFrame(drag.current.frame);
+    drag.current.frame = drag.current.height = 0;
+  }
+  useLayoutEffect(() => cancelPreview, [resizable]);
+
+  function draw(ratio: number) {
+    editor.current!.style.height = `${ratio * 100}%`;
+  }
+
+  return (
+    <>
+      <ContextMenu.Trigger asChild>
+        <div
+          ref={editor}
+          className={`mysql-console-editor${resizable ? "" : " mysql-console-editor--full"}`}
+          style={resizable ? { height: `${split * 100}%` } : undefined}
+        >
+          {children}
+        </div>
+      </ContextMenu.Trigger>
+      {resizable && (
+        <ResizeHandle
+          axis="column"
+          label="调整 SQL 编辑区高度"
+          value={split}
+          min={0.12}
+          max={0.7}
+          style={{
+            position: "relative",
+            width: "100%",
+            height: 6,
+            flexShrink: 0,
+          }}
+          coordinate={(_, y, start) => {
+            drag.current.height ||= editor.current!.parentElement!.clientHeight;
+            return start.value + (y - start.y) / drag.current.height;
+          }}
+          onChange={(ratio) => {
+            const preview = drag.current;
+            preview.ratio = ratio;
+            if (preview.frame) return;
+            preview.frame = requestAnimationFrame(() => {
+              preview.frame = 0;
+              draw(preview.ratio);
+            });
+          }}
+          onCommit={(ratio) => {
+            cancelPreview();
+            draw(ratio);
+            setSplit(ratio);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function RunningQuery({ id, elapsed }: NonNullable<MysqlTab["execution"]>) {
+  const [seconds, setSeconds] = useState(0);
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSeconds(Math.floor(elapsed() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [elapsed]);
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await command("mysql_stop", { executionId: id });
+    } catch (error) {
+      toast.error(`停止查询失败：${errorMessage(error)}`);
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return (
+    <>
+      <span className="text-muted-foreground tabular-nums">
+        执行中 {seconds >= 60 && `${Math.floor(seconds / 60)}分`}
+        {seconds % 60}秒
+      </span>
+      <Hint text="停止查询">
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="border border-(--input-border) dark:hover:bg-(--hover-solid) dark:focus-visible:bg-(--hover-solid)"
+          aria-label={stopping ? "正在停止查询" : "停止查询"}
+          disabled={stopping}
+          onClick={stop}
+        >
+          {stopping ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : (
+            <Square className="size-3.5 fill-current text-destructive" />
+          )}
+        </Button>
+      </Hint>
+    </>
+  );
+}
 
 export function MysqlConsole({
   connectionId,
@@ -52,7 +172,7 @@ export function MysqlConsole({
   sql,
   enabled,
   visible,
-  busy,
+  running,
   onChange,
   onDatabase,
   onRun,
@@ -66,7 +186,7 @@ export function MysqlConsole({
   sql: string;
   enabled: boolean;
   visible: boolean;
-  busy: boolean;
+  running: MysqlTab["execution"];
   onChange: (sql: string) => void;
   onDatabase: (database: string) => void;
   onRun: MysqlRunSql;
@@ -75,7 +195,7 @@ export function MysqlConsole({
 }) {
   const [table, setTable] = useState("");
   const [limit, setLimit] = useState(500);
-  const [timeout, setTimeout] = useState(60);
+  const busy = !!running;
   const [results, setResults] = useState<MysqlResult[]>([]);
   const [resultIndex, setResultIndex] = useState(0);
   const [visitedResults, setVisitedResults] = useState(() => new Set([0]));
@@ -83,15 +203,12 @@ export function MysqlConsole({
   const currentTargets = useEffectEvent(() => targets);
   const [error, setError] = useState("");
   const [executed, setExecuted] = useState("");
-  const [split, setSplit] = useState(0.3);
   const [discard, setDiscard] = useState<(() => void) | null>(null);
   const [version, setVersion] = useState(0);
   const dirty = useRef(new Map<number, boolean>());
   const generated = useRef("");
   const selection = useRef("");
-  const panel = useRef<HTMLDivElement>(null);
   const active = useRef(enabled);
-  const execution = useRef(0);
   const [fields, setFields] = useState<Record<string, string[]>>({});
   useEffect(() => {
     active.current = enabled;
@@ -136,16 +253,15 @@ export function MysqlConsole({
       generated.current = next;
     }
   }
+  function run(text: string) {
+    return onRun(text, { maxRows: limit });
+  }
   async function execute(text = selection.current || sql) {
-    if (!text.trim() || !enabled || busy) return;
-    const id = ++execution.current;
+    if (!text.trim()) return;
     try {
       setError("");
-      const output = await onRun(text, {
-        timeoutSeconds: timeout,
-        maxRows: limit,
-      });
-      if (!output || !active.current || id !== execution.current) return;
+      const output = await run(text);
+      if (!output || !active.current) return;
       setResults(output);
       setResultIndex(0);
       setVisitedResults(new Set([0]));
@@ -155,8 +271,7 @@ export function MysqlConsole({
       dirty.current.clear();
       onDirty(false);
     } catch (value) {
-      if (active.current && id === execution.current)
-        setError(errorMessage(value));
+      if (active.current) setError(errorMessage(value));
     }
   }
   useEffect(() => {
@@ -270,71 +385,67 @@ export function MysqlConsole({
           </SelectContent>
         </Select>
         <div className="mysql-console-actions">
-          <MysqlQueryTimeout
-            value={timeout}
-            onChange={setTimeout}
-            disabled={busy}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy || !sql.trim()}
-            onClick={() => {
-              try {
-                onChange(formatMysqlSql(sql));
-              } catch (value) {
-                toast.error(errorMessage(value));
-              }
-            }}
-          >
-            格式化
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy || !sql.trim() || !enabled}
-            title="EXPLAIN：查看优化器的执行计划"
-            onClick={() => {
-              try {
-                const plan = mysqlExplainSql(selection.current || sql);
-                guard(() => void execute(plan));
-              } catch (value) {
-                toast.error(errorMessage(value));
-              }
-            }}
-          >
-            执行计划
-          </Button>
-          <Button
-            size="sm"
-            disabled={busy || !sql.trim() || !enabled}
-            onClick={() => guard(() => void execute())}
-          >
-            {busy ? "执行中" : "执行"}
-          </Button>
+          {running ? (
+            <RunningQuery key={running.id} {...running} />
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!sql.trim()}
+                onClick={() => {
+                  try {
+                    onChange(formatMysqlSql(sql));
+                  } catch (value) {
+                    toast.error(errorMessage(value));
+                  }
+                }}
+              >
+                格式化
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!sql.trim() || !enabled}
+                title="EXPLAIN：查看优化器的执行计划"
+                onClick={() => {
+                  try {
+                    const plan = mysqlExplainSql(selection.current || sql);
+                    guard(() => void execute(plan));
+                  } catch (value) {
+                    toast.error(errorMessage(value));
+                  }
+                }}
+              >
+                执行计划
+              </Button>
+              <Button
+                size="sm"
+                disabled={!sql.trim() || !enabled}
+                onClick={() => guard(() => void execute())}
+              >
+                执行
+              </Button>
+            </>
+          )}
         </div>
       </div>
-      <div className="mysql-console-panels" ref={panel}>
+      <div className="mysql-console-panels">
         <ContextMenu.Root>
-          <ContextMenu.Trigger asChild>
-            <div
-              className={`mysql-console-editor${results.length ? "" : " mysql-console-editor--full"}`}
-              style={results.length ? { height: `${split * 100}%` } : undefined}
-            >
-              <SqlEditor
-                value={sql}
-                database={database}
-                tables={tables}
-                fields={fields}
-                disabled={busy || !enabled}
-                onChange={onChange}
-                onSelection={(text) => {
-                  selection.current = text;
-                }}
-                onExecute={(text) => guard(() => void execute(text || sql))}
-              />
-            </div>
-          </ContextMenu.Trigger>
+          <SqlEditorPane resizable={!!results.length}>
+            <SqlEditor
+              value={sql}
+              database={database}
+              tables={tables}
+              fields={fields}
+              disabled={busy || !enabled}
+              onChange={onChange}
+              onSelection={(text) => {
+                selection.current = text;
+              }}
+              onExecute={(text) => guard(() => void execute(text || sql))}
+            />
+          </SqlEditorPane>
           <ContextMenu.Portal>
             <ContextMenu.Content className="dropdown-menu-content">
               <ContextMenu.Item
@@ -362,26 +473,6 @@ export function MysqlConsole({
             </ContextMenu.Content>
           </ContextMenu.Portal>
         </ContextMenu.Root>
-        {!!results.length && (
-          <ResizeHandle
-            axis="column"
-            label="调整 SQL 编辑区高度"
-            value={split}
-            min={0.12}
-            max={0.7}
-            onChange={setSplit}
-            style={{
-              position: "relative",
-              width: "100%",
-              height: 6,
-              flexShrink: 0,
-            }}
-            coordinate={(_, y) => {
-              const rect = panel.current!.getBoundingClientRect();
-              return (y - rect.top) / rect.height;
-            }}
-          />
-        )}
         {error && (
           <Alert variant="destructive" className="shrink-0">
             <AlertDescription>{error}</AlertDescription>
@@ -405,9 +496,7 @@ export function MysqlConsole({
                 showStatus={false}
                 leading={tabs}
                 onRefresh={() => guard(() => void execute(executed))}
-                onApply={(text) =>
-                  onRun(text, { timeoutSeconds: timeout, maxRows: limit })
-                }
+                onApply={run}
                 onDirty={(value) => handleDirty(index, value)}
               />
             </div>

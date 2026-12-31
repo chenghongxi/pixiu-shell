@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -22,11 +23,23 @@ struct LiveSession {
     idle: Option<IdleConn>,
 }
 
+struct QueryTarget {
+    connection: ConnectionConfig,
+    password: Option<Zeroizing<String>>,
+    thread_id: u32,
+}
+
+enum Execution {
+    Waiting(oneshot::Sender<()>),
+    Running(Arc<QueryTarget>),
+}
+
 pub(crate) struct DatabaseService {
     database: PathBuf,
     changes: Arc<Mutex<()>>,
     queries: Arc<tokio::sync::Semaphore>,
     live: Arc<Mutex<HashMap<Uuid, LiveSession>>>,
+    executions: Mutex<HashMap<Uuid, Execution>>,
 }
 
 impl DatabaseService {
@@ -36,14 +49,20 @@ impl DatabaseService {
             changes: Default::default(),
             queries: Arc::new(tokio::sync::Semaphore::new(4)),
             live: Default::default(),
+            executions: Default::default(),
         }
     }
 }
 
 fn endpoint_key(config: &ConnectionConfig) -> String {
     format!(
-        "{}@{}:{}:{}:{}",
-        config.username, config.address, config.port, config.tls, config.tls_ca
+        "{}@{}:{}:{}:{}:{}",
+        config.username,
+        config.address,
+        config.port,
+        config.tls,
+        config.tls_ca,
+        config.io_timeout_seconds
     )
 }
 
@@ -98,38 +117,29 @@ fn inspect_cached(
             if idle.database != request.database
                 && client::select_database(&mut conn, &request.database).is_err()
             {
-                (
-                    client::open(&scoped, password, request.timeout_seconds)?,
-                    false,
-                )
+                (client::open(&scoped, password)?, false)
             } else {
                 (conn, true)
             }
         }
-        _ => (
-            client::open(&scoped, password, request.timeout_seconds)?,
-            false,
-        ),
+        _ => (client::open(&scoped, password)?, false),
     };
     let result = match client::inspect_on(&mut conn, &request) {
         Ok(result) => result,
         Err(_) if reused => {
-            conn = client::open(&scoped, password, request.timeout_seconds)?;
+            conn = client::open(&scoped, password)?;
             client::inspect_on(&mut conn, &request)?
         }
         Err(error) => return Err(error),
     };
     if let Ok(mut sessions) = live.lock() {
-        let session = sessions.entry(id).or_insert_with(|| LiveSession {
-            connection: connection.clone(),
-            password: password.map(|value| Zeroizing::new(value.to_string())),
-            idle: None,
-        });
-        session.idle = Some(IdleConn {
-            conn,
-            endpoint,
-            database: request.database.clone(),
-        });
+        if let Some(session) = sessions.get_mut(&id) {
+            session.idle = Some(IdleConn {
+                conn,
+                endpoint,
+                database: request.database,
+            });
+        }
     }
     Ok(result)
 }
@@ -149,7 +159,6 @@ pub(crate) async fn save(
     let changes = state.changes.clone();
     let live = state.live.clone();
     tokio::task::spawn_blocking(move || {
-        drop_live(&live, connection.id);
         let _lock = changes
             .lock()
             .map_err(|_| anyhow::anyhow!("连接配置锁不可用"))?;
@@ -189,6 +198,7 @@ pub(crate) async fn save(
             }
             return Err(error);
         }
+        drop_live(&live, connection.id);
         Ok(connection)
     })
     .await?
@@ -262,8 +272,9 @@ pub(crate) async fn inspect(
                 crate::features::settings::load(&path)?.ai_mysql_explain,
                 "MySQL 执行计划工具已关闭"
             );
-            let (connection, password) = cached_credentials(&live, &path, id)?;
-            let mut conn = client::open(&connection, password.as_deref().map(String::as_str), 15)?;
+            let (mut connection, password) = cached_credentials(&live, &path, id)?;
+            connection.io_timeout_seconds = 15;
+            let mut conn = client::open(&connection, password.as_deref().map(String::as_str))?;
             return client::inspect_on(&mut conn, &request);
         }
         let (connection, password) = cached_credentials(&live, &path, id)?;
@@ -291,21 +302,87 @@ pub(crate) async fn execute(
         !sql.trim().is_empty() && sql.len() <= 1_000_000,
         "SQL 不能为空或超过 1 MB"
     );
-    let path = state.database.clone();
-    let live = state.live.clone();
-    let permit = state.queries.clone().acquire_owned().await?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let (mut connection, password) = cached_credentials(&live, &path, id)?;
-        connection.database = database;
-        client::execute(
-            &connection,
-            password.as_deref().map(String::as_str),
-            &sql,
-            options.unwrap_or_default(),
-        )
+    let options = options.unwrap_or_default();
+    ensure!(
+        (1..=10_000).contains(&options.max_rows),
+        "结果行数必须在 1 到 10000 之间"
+    );
+    let execution_id = options.execution_id.unwrap_or_else(Uuid::new_v4);
+    let (cancel, cancelled) = oneshot::channel();
+    {
+        let mut executions = state.executions.lock().unwrap();
+        ensure!(!executions.contains_key(&execution_id), "重复的执行 ID");
+        executions.insert(execution_id, Execution::Waiting(cancel));
+    }
+    let connect = async {
+        let path = state.database.clone();
+        let live = state.live.clone();
+        let permit = state.queries.clone().acquire_owned().await?;
+        tokio::task::spawn_blocking(move || {
+            let (mut connection, password) = cached_credentials(&live, &path, id)?;
+            connection.database = database;
+            let conn = client::open(&connection, password.as_deref().map(String::as_str))?;
+            let target = QueryTarget {
+                connection,
+                password,
+                thread_id: conn.connection_id(),
+            };
+            Ok::<_, anyhow::Error>((permit, conn, target))
+        })
+        .await?
+    };
+    let result = async {
+        let (permit, mut conn, target) = tokio::select! {
+            _ = cancelled => anyhow::bail!("查询已取消"),
+            result = connect => result?,
+        };
+        {
+            let mut executions = state.executions.lock().unwrap();
+            let query = executions
+                .get_mut(&execution_id)
+                .ok_or_else(|| anyhow::anyhow!("查询已取消"))?;
+            *query = Execution::Running(Arc::new(target));
+        }
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            client::execute(&mut conn, &sql, options.max_rows)
+        })
+        .await?
+    }
+    .await;
+    state.executions.lock().unwrap().remove(&execution_id);
+    result
+}
+
+pub(crate) async fn stop(state: &DatabaseService, execution_id: Uuid) -> Result<()> {
+    let target = {
+        let mut executions = state.executions.lock().unwrap();
+        match executions.get(&execution_id) {
+            Some(Execution::Waiting(_)) => {
+                if let Some(Execution::Waiting(cancel)) = executions.remove(&execution_id) {
+                    let _ = cancel.send(());
+                }
+                return Ok(());
+            }
+            Some(Execution::Running(target)) => target.clone(),
+            None => return Ok(()),
+        }
+    };
+    // Cancellation needs its own connection even when all query slots are in use.
+    let control = target.clone();
+    let mut conn = tokio::task::spawn_blocking(move || {
+        let mut config = control.connection.clone();
+        config.database.clear();
+        config.io_timeout_seconds = config.connect_timeout_seconds;
+        client::open(&config, control.password.as_deref().map(String::as_str))
     })
-    .await?
+    .await??;
+    if !matches!(state.executions.lock().unwrap().get(&execution_id),
+        Some(Execution::Running(current)) if Arc::ptr_eq(current, &target))
+    {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || client::stop(&mut conn, target.thread_id)).await?
 }
 
 pub(crate) async fn groups(state: &DatabaseService) -> Result<Vec<String>> {

@@ -1,5 +1,5 @@
 use super::{
-    ConnectionConfig, ExecuteOptions, InspectRequest, QueryResult,
+    ConnectionConfig, InspectRequest, QueryResult,
     model::{ColumnMetadata, InspectKind},
 };
 use anyhow::{Result, ensure};
@@ -37,7 +37,7 @@ const OBJECTS_SQL: &str = concat!(
     "FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() ORDER BY kind, name"
 );
 
-fn connect(config: &ConnectionConfig, password: Option<&str>, timeout: u32) -> Result<Conn> {
+pub(super) fn open(config: &ConnectionConfig, password: Option<&str>) -> Result<Conn> {
     ensure!(
         config.engine == super::model::DatabaseEngine::Mysql,
         "数据库驱动尚未接入"
@@ -49,8 +49,8 @@ fn connect(config: &ConnectionConfig, password: Option<&str>, timeout: u32) -> R
     } else {
         None
     };
-    ensure!(timeout <= 3600, "查询超时不能超过 3600 秒");
-    let io_timeout = (timeout > 0).then(|| Duration::from_secs(u64::from(timeout)));
+    let io_timeout = (config.io_timeout_seconds > 0)
+        .then(|| Duration::from_secs(config.io_timeout_seconds.into()));
     let options = OptsBuilder::new()
         .ip_or_hostname(Some(config.address.clone()))
         .tcp_port(config.port)
@@ -59,7 +59,9 @@ fn connect(config: &ConnectionConfig, password: Option<&str>, timeout: u32) -> R
         .db_name((!config.database.is_empty()).then_some(config.database.clone()))
         .prefer_socket(false)
         .ssl_opts(ssl)
-        .tcp_connect_timeout(Some(Duration::from_secs(8)))
+        .tcp_connect_timeout(Some(Duration::from_secs(
+            config.connect_timeout_seconds.into(),
+        )))
         .read_timeout(io_timeout)
         .write_timeout(io_timeout)
         .local_infile_handler(None)
@@ -160,7 +162,7 @@ fn run(conn: &mut Conn, sql: &str, max_rows: usize) -> Result<Vec<QueryResult>> 
 }
 
 pub(super) fn test(config: &ConnectionConfig, password: Option<&str>) -> Result<QueryResult> {
-    let mut conn = connect(config, password, 60)?;
+    let mut conn = open(config, password)?;
     Ok(run(
         &mut conn,
         "SELECT VERSION() AS version, CURRENT_USER() AS user, @@hostname AS hostname",
@@ -169,21 +171,16 @@ pub(super) fn test(config: &ConnectionConfig, password: Option<&str>) -> Result<
     .remove(0))
 }
 
-pub(super) fn execute(
-    config: &ConnectionConfig,
-    password: Option<&str>,
-    sql: &str,
-    options: ExecuteOptions,
-) -> Result<Vec<QueryResult>> {
-    ensure!(
-        (1..=10_000).contains(&options.max_rows),
-        "结果行数必须在 1 到 10000 之间"
-    );
-    run(
-        &mut connect(config, password, options.timeout_seconds)?,
-        sql,
-        options.max_rows,
-    )
+pub(super) fn execute(conn: &mut Conn, sql: &str, max_rows: usize) -> Result<Vec<QueryResult>> {
+    run(conn, sql, max_rows).map_err(|error| match error.downcast_ref::<mysql::Error>() {
+        Some(mysql::Error::MySqlError(e)) if e.code == 1317 => anyhow::anyhow!("查询已中断"),
+        _ => error,
+    })
+}
+
+pub(super) fn stop(conn: &mut Conn, thread_id: u32) -> Result<()> {
+    conn.query_drop(format!("KILL QUERY {thread_id}"))?;
+    Ok(())
 }
 
 fn filter_clause(text: &str, order_by: bool) -> Result<String> {
@@ -279,14 +276,6 @@ fn table_metadata_sql(kind: InspectKind, database: &str, table: &str) -> Result<
         ),
         _ => anyhow::bail!("不支持的表元数据类型"),
     })
-}
-
-pub(super) fn open(
-    config: &ConnectionConfig,
-    password: Option<&str>,
-    timeout: u32,
-) -> Result<Conn> {
-    connect(config, password, timeout)
 }
 
 pub(super) fn select_database(conn: &mut Conn, database: &str) -> Result<()> {

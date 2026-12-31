@@ -86,7 +86,6 @@ import { MysqlColumnFilterDialog } from "./MysqlColumnFilterDialog";
 import { MysqlOverlayScroll } from "./MysqlOverlayScroll";
 
 export interface MysqlExecutionOptions {
-  timeoutSeconds?: number;
   maxRows?: number;
 }
 export type MysqlRunSql = (

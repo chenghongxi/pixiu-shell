@@ -14,6 +14,8 @@ export interface DatabaseConnection {
   name: string;
   address: string;
   port: number;
+  connectTimeoutSeconds: number;
+  ioTimeoutSeconds: number;
   username: string;
   database: string;
   group: string;
@@ -223,7 +225,7 @@ export function mysqlInspect(
   table = "",
   page = 0,
   pageSize = 100,
-  options?: { whereClause?: string; orderBy?: string; timeoutSeconds?: number },
+  options?: { whereClause?: string; orderBy?: string },
 ) {
   const args = {
     id,

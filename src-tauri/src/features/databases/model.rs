@@ -20,6 +20,10 @@ pub(crate) struct ConnectionConfig {
     pub name: String,
     pub address: String,
     pub port: u16,
+    #[serde(default = "default_connect_timeout")]
+    pub connect_timeout_seconds: u32,
+    #[serde(default)]
+    pub io_timeout_seconds: u32,
     pub username: String,
     #[serde(default)]
     pub database: String,
@@ -34,6 +38,10 @@ pub(crate) struct ConnectionConfig {
     pub has_password: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+fn default_connect_timeout() -> u32 {
+    10
 }
 
 impl ConnectionConfig {
@@ -70,6 +78,7 @@ impl ConnectionConfig {
             "请输入有效的主机地址"
         );
         ensure!(self.port > 0, "端口必须在 1 到 65535 之间");
+        ensure!(self.connect_timeout_seconds > 0, "连接超时至少为 1 秒");
         ensure!(
             !self.username.is_empty() && self.username.len() <= 256,
             "请输入有效的用户名"
@@ -108,12 +117,6 @@ pub(crate) struct InspectRequest {
     pub where_clause: String,
     #[serde(default)]
     pub order_by: String,
-    #[serde(default = "default_timeout")]
-    pub timeout_seconds: u32,
-}
-
-fn default_timeout() -> u32 {
-    60
 }
 
 fn default_page_size() -> u32 {
@@ -170,23 +173,17 @@ pub(crate) struct ColumnMetadata {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct ExecuteOptions {
-    #[serde(default = "default_timeout")]
-    pub timeout_seconds: u32,
-    #[serde(default = "default_max_rows")]
+    pub execution_id: Option<Uuid>,
     pub max_rows: usize,
-}
-
-fn default_max_rows() -> usize {
-    500
 }
 
 impl Default for ExecuteOptions {
     fn default() -> Self {
         Self {
-            timeout_seconds: default_timeout(),
-            max_rows: default_max_rows(),
+            execution_id: None,
+            max_rows: 500,
         }
     }
 }

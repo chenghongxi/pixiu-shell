@@ -74,8 +74,11 @@ const theme = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "transparent" },
   ".cm-content": { caretColor: "var(--foreground)", padding: "8px 0" },
   ".cm-line": { padding: "0 8px" },
+  ".dark &": {
+    "--sql-selection": "color-mix(in srgb, var(--primary) 34%, var(--card-solid))",
+  },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection":
-    { backgroundColor: "var(--active) !important" },
+    { backgroundColor: "var(--sql-selection, var(--active)) !important" },
   ".cm-cursor": { borderLeftColor: "var(--foreground)" },
   ".cm-tooltip": {
     backgroundColor: "var(--popover)",

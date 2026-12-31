@@ -17,6 +17,7 @@ pub(crate) fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
         databases::mysql_connection_test,
         databases::mysql_inspect,
         databases::mysql_execute,
+        databases::mysql_stop,
         databases::mysql_groups,
         databases::mysql_group_save,
         databases::mysql_group_delete,

@@ -14,7 +14,7 @@ export interface MysqlTab extends MysqlTabRef {
   sql: string;
   dirty: boolean;
   dataDirty: boolean;
-  busy: boolean;
+  execution?: { id: string; elapsed: () => number };
   viewRevision: number;
   offline?: boolean;
 }

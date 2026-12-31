@@ -73,6 +73,16 @@ pub(crate) async fn mysql_execute(
 }
 
 #[tauri::command]
+pub(crate) async fn mysql_stop(
+    state: State<'_, AppState>,
+    execution_id: Uuid,
+) -> CommandResult<()> {
+    databases::stop(&state.databases, execution_id)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
 pub(crate) async fn mysql_groups(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
     databases::groups(&state.databases).await.map_err(error)
 }

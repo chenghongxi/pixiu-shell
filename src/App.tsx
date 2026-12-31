@@ -1540,7 +1540,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
               ready={desktop && ready && hostsInitialized && databases.initialized && !lockStatus.locked}
               hosts={hosts}
               connections={databases.connections}
-              editing={databases.tabs.some((tab) => tab.busy || tab.dirty || tab.dataDirty)}
+              editing={databases.tabs.some((tab) => tab.execution || tab.dirty || tab.dataDirty)}
               current={workspaceLayout(sessions, databases.tabs, {
                 layout: terminalLayout,
                 active,

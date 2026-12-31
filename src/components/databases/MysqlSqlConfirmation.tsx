@@ -14,7 +14,6 @@ import {
 
 export function MysqlSqlConfirmation({
   request,
-  busy,
   onCancel,
   onConfirm,
 }: {
@@ -24,7 +23,6 @@ export function MysqlSqlConfirmation({
     sql: string;
     inspection: ReturnType<typeof inspectSqlExecution>;
   } | null;
-  busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -80,16 +78,11 @@ export function MysqlSqlConfirmation({
           </pre>
         </div>
         <DialogFooter>
-          <Button
-            ref={cancel}
-            variant="outline"
-            disabled={busy}
-            onClick={onCancel}
-          >
+          <Button ref={cancel} variant="outline" onClick={onCancel}>
             取消
           </Button>
-          <Button disabled={busy || !request} onClick={onConfirm}>
-            {busy ? "执行中..." : "确认执行"}
+          <Button disabled={!request} onClick={onConfirm}>
+            确认执行
           </Button>
         </DialogFooter>
       </DialogContent>

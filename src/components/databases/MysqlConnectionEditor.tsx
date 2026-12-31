@@ -66,6 +66,8 @@ export function MysqlConnectionEditor({
         name: "",
         address: "127.0.0.1",
         port: 3306,
+        connectTimeoutSeconds: 10,
+        ioTimeoutSeconds: 0,
         username: "root",
         database: "",
         group: defaultGroup,
@@ -282,6 +284,38 @@ export function MysqlConnectionEditor({
                       onChange={(e) => patch({ database: e.target.value })}
                     />
                   </Row>
+                  <div className="grid grid-cols-2 gap-3 max-[480px]:grid-cols-1">
+                    <Row id="mysql-connect-timeout" label="连接超时">
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="mysql-connect-timeout"
+                          type="number"
+                          required
+                          min={1}
+                          value={draft.connectTimeoutSeconds || ""}
+                          onChange={(e) =>
+                            patch({ connectTimeoutSeconds: Number(e.target.value) })
+                          }
+                        />
+                        <span className="text-muted-foreground">秒</span>
+                      </div>
+                    </Row>
+                    <Row id="mysql-io-timeout" label="读写超时">
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="mysql-io-timeout"
+                          type="number"
+                          min={0}
+                          placeholder="0（不限）"
+                          value={draft.ioTimeoutSeconds || ""}
+                          onChange={(e) =>
+                            patch({ ioTimeoutSeconds: Number(e.target.value) })
+                          }
+                        />
+                        <span className="text-muted-foreground">秒</span>
+                      </div>
+                    </Row>
+                  </div>
                   <Row id="mysql-tls" label="TLS">
                     <label className="resource-switch">
                       <input
