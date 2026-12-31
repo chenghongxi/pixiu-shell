@@ -317,7 +317,10 @@
     "cols",
     "rows"
   ],
+  "workspace_delete": ["id"],
+  "workspace_list": [],
   "workspace_restore": [],
+  "workspace_save": ["item"],
   "file_transfer_enqueue": [
     "target",
     "direction",

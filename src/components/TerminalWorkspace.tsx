@@ -40,6 +40,7 @@ export function TerminalWorkspace<T extends { id: string }>({
   visible,
   onLayoutChange,
   onActivate,
+  onOpen,
   onClose,
   title,
   tooltip,
@@ -53,6 +54,7 @@ export function TerminalWorkspace<T extends { id: string }>({
   visible: boolean;
   onLayoutChange: (layout: TerminalLayout | null) => void;
   onActivate: (session: T) => void;
+  onOpen: (session: T) => void;
   onClose: (id: string) => void;
   title: (session: T) => string;
   tooltip: (session: T) => string;
@@ -315,7 +317,7 @@ export function TerminalWorkspace<T extends { id: string }>({
               dragging={drag?.session === id}
               onPointerDown={(event) => beginDrag(event, id)}
               onActivate={() => {
-                if (!suppressClick.current) onActivate(session);
+                if (!suppressClick.current) onOpen(session);
               }}
               onClose={() => onClose(id)}
             />

@@ -29,6 +29,7 @@ import {
 import { catalogKey } from "@/lib/use-mysql-catalog";
 import { inspectSqlExecution } from "@/lib/sql-execution-risk";
 import type { DatabaseConnectionsState } from "@/lib/use-database-connections";
+import type { MysqlTab as WorkTab } from "@/lib/workspaces";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -54,20 +55,7 @@ import { MysqlTableEditor } from "./MysqlTableEditor";
 import { MysqlSqlConfirmation } from "./MysqlSqlConfirmation";
 
 type View = MysqlTableView;
-type WorkTarget =
-  DatabaseTarget | { kind: "history"; database: string; name?: never };
-interface WorkTab {
-  id: string;
-  connectionId: string;
-  target: WorkTarget;
-  title: string;
-  sql: string;
-  dirty: boolean;
-  dataDirty: boolean;
-  busy: boolean;
-  view: View;
-  viewRevision: number;
-}
+type WorkTarget = WorkTab["target"];
 interface PendingSql {
   tabId: string;
   source: QueryRecord["source"];
@@ -107,12 +95,11 @@ export function MysqlWorkspace({
   actionSlot: HTMLDivElement | null;
   onActivate: () => void;
 }) {
-  const [tabs, setTabs] = useState<WorkTab[]>([]);
+  const { tabs, setTabs, selected, setSelected } = state;
   const [editing, setEditing] = useState<{
     connection: DatabaseConnection;
     target: DatabaseTarget;
   } | null>(null);
-  const [selected, setSelected] = useState("");
   const [pending, setPending] = useState<PendingSql | null>(null);
   const [history, setHistory] = useState<QueryRecord[]>([]);
   const latest = useRef(tabs);
@@ -151,12 +138,16 @@ export function MysqlWorkspace({
       ),
     );
   }
-  function selectTab(tab: WorkTab) {
+  function selectTab(tab: WorkTab, connect = false) {
     setSelected(tab.id);
     const connection = state.connections.find(
       (item) => item.id === tab.connectionId,
     );
     if (!connection) return;
+    if (tab.offline) {
+      if (!connect) return state.focusOffline(connection);
+      patch(tab.id, { offline: false });
+    }
     const target = tab.target;
     if (target.kind === "history") {
       if (active?.id !== connection.id)
@@ -176,6 +167,14 @@ export function MysqlWorkspace({
     startTransition(() => {
       state.selectResource(connection, target);
     });
+  }
+  function nextQueryTitle() {
+    const titles = new Set(latest.current.map((tab) => tab.title));
+    let title: string;
+    do {
+      title = `SQL 控制台 ${++sequence.current}`;
+    } while (titles.has(title));
+    return title;
   }
   function open(
     connection: DatabaseConnection,
@@ -199,10 +198,11 @@ export function MysqlWorkspace({
       if (target.kind === "history") {
         if (existing.target.database !== target.database)
           patch(existing.id, { target, viewRevision: existing.viewRevision + 1 });
-        selectTab(existing);
+        selectTab(existing, true);
         return;
       }
       patch(existing.id, {
+        offline: false,
         target,
         view: view ?? "data",
         viewRevision: existing.viewRevision + 1,
@@ -213,7 +213,7 @@ export function MysqlWorkspace({
     }
     const title =
       target.kind === "query"
-        ? `SQL 控制台 ${++sequence.current}`
+        ? nextQueryTitle()
         : target.kind === "connection"
           ? connection.name
           : target.kind === "database"
@@ -239,14 +239,13 @@ export function MysqlWorkspace({
   }
   const synchronize = useEffectEvent(() => {
     if (!active || !enabled) return;
+    const request = state.request;
+    const pending = request && request.connection.id === active.id && request.id !== handled.current;
+    if (state.offline && !pending) return;
     void state.catalog.load(active.id);
-    if (
-      state.request &&
-      state.request.connection.id === active.id &&
-      state.request.id !== handled.current
-    ) {
-      handled.current = state.request.id;
-      const { target, options } = state.request;
+    if (pending) {
+      handled.current = request.id;
+      const { target, options } = request;
       if (options?.edit) setEditing({ connection: active, target });
       else open(active, target, options?.draft, options?.view, options?.newTab);
     } else {
@@ -266,7 +265,7 @@ export function MysqlWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [active?.id, state.request?.id, enabled]);
+  }, [active?.id, state.request?.id, state.offline, enabled]);
   useEffect(() => {
     const valid = new Set(state.connections.map((item) => item.id));
     queueMicrotask(() =>
@@ -276,11 +275,11 @@ export function MysqlWorkspace({
           : items,
       ),
     );
-  }, [state.connections]);
+  }, [state.connections, setTabs]);
   useEffect(() => {
-    if (current?.target.database && enabled)
+    if (current?.target.database && !current.offline && enabled)
       void catalogLoad(current.connectionId, current.target.database);
-  }, [current?.connectionId, current?.target.database, catalogLoad, enabled]);
+  }, [current?.connectionId, current?.target.database, current?.offline, catalogLoad, enabled]);
   useEffect(() => {
     const request = pendingRef.current;
     if (
@@ -432,7 +431,7 @@ export function MysqlWorkspace({
         key={tab.id}
         active={enabled && !!active && tab.id === selected}
         title={`${tab.title}${tab.dirty || tab.dataDirty ? " *" : ""}`}
-        tooltip={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}`}
+        tooltip={`${state.connections.find((item) => item.id === tab.connectionId)?.name} / ${tab.title}${tab.offline ? " · 待连接" : ""}`}
         icon={
           tab.busy ? (
             <LoaderCircle className="animate-spin" />
@@ -446,7 +445,7 @@ export function MysqlWorkspace({
         }
         onActivate={() => {
           onActivate();
-          selectTab(tab);
+          selectTab(tab, true);
         }}
         closeLabel={`关闭 ${tab.title}`}
         closeDisabled={tab.busy || pending?.tabId === tab.id}
@@ -464,6 +463,7 @@ export function MysqlWorkspace({
       {actionSlot &&
         enabled &&
         active &&
+        !state.offline &&
         createPortal(
           <>
             <Button
@@ -540,6 +540,13 @@ export function MysqlWorkspace({
           (item) => item.id === tab.connectionId,
         );
         if (!connection) return null;
+        if (tab.offline) return visible ? (
+          <div key={tab.id} className="grid h-full place-items-center">
+            <Button variant="outline" size="sm" onClick={() => selectTab(tab, true)}>
+              <Database /> 连接 {connection.name}
+            </Button>
+          </div>
+        ) : null;
         const databases = state
           .databaseRows(connection.id)
           .flatMap(([name]) => (name ? [name] : []));

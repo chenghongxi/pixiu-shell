@@ -42,6 +42,7 @@ import {
   type Ref,
   type CSSProperties,
 } from "react";
+import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -225,6 +226,7 @@ export function TerminalPane({
   onAiCommand,
   onTitleUpdate,
   onDirectoryChange,
+  onConnectedChange,
 }: {
   target: Target;
   address: string;
@@ -240,6 +242,7 @@ export function TerminalPane({
   onAiCommand: (task: CommandTask) => void;
   onTitleUpdate?: (title: string | null) => void;
   onDirectoryChange: (cwd?: string) => void;
+  onConnectedChange: (connected: boolean) => void;
 }) {
   const terminalThemeId = resolveTerminalThemeId(preferences.terminalTheme);
   const terminalTheme = resolveTerminalTheme(
@@ -349,15 +352,12 @@ export function TerminalPane({
   const [status, setStatus] = useState<
     "connecting" | "connected" | "closed" | "error"
   >("connecting");
-  /** 最近一次断开的原因：显示在连接状态条上，并区分「已结束 / 意外断开」。 */
-  const [failure, setFailure] = useState<string | null>(null);
-  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectLine, setReconnectLine] = useState<HTMLElement | null>(null);
   /** 重连完成等一次性提示：浮在终端上方，几秒后自动消失。 */
   const [notice, setNotice] = useState<{
     tone: "info" | "success";
     text: string;
   } | null>(null);
-  /** 由建连 effect 注入，让状态条上的按钮复用同一条连接流程。 */
   const reconnectRef = useRef<() => void>(() => {});
   const statusRef = useRef(status);
   const [review, setReview] = useState<{
@@ -400,8 +400,10 @@ export function TerminalPane({
     });
     return () => subscription.dispose();
   }, [review?.kind]);
+  const reportConnected = useEffectEvent(onConnectedChange);
   useEffect(() => {
     statusRef.current = status;
+    reportConnected(status === "connected");
   }, [status]);
   useEffect(() => {
     if (!notice) return;
@@ -823,7 +825,6 @@ export function TerminalPane({
     if (!container.current) return;
     let disposed = false;
     let closed = false;
-    inputBuffer.current = "";
     const instance = new Terminal({
       cursorBlink: true,
       fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
@@ -902,12 +903,29 @@ export function TerminalPane({
     const onCursorMove = instance.onCursorMove(() => {
       scheduleSuggestions();
     });
+    let reconnectKeyHeld = false;
     instance.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       if (event.isComposing || event.keyCode === 229) return true;
+      const hasModifier = event.ctrlKey || event.metaKey || event.altKey;
+      if (event.key === "Enter" && !hasModifier && !event.shiftKey) {
+        if (!event.repeat) reconnectKeyHeld = false;
+        if (
+          reconnectKeyHeld ||
+          statusRef.current === "closed" ||
+          statusRef.current === "error"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat && activeRef.current && visibleRef.current) {
+            reconnectKeyHeld = true;
+            connect(true);
+          }
+          return false;
+        }
+      }
       const currentSuggestions = suggestionsRef.current;
       if (!currentSuggestions.length) return true;
-      const hasModifier = event.ctrlKey || event.metaKey || event.altKey;
 
       if (!hasModifier && !event.shiftKey && event.key === "ArrowDown") {
         event.preventDefault();
@@ -1122,7 +1140,7 @@ export function TerminalPane({
     visibility.observe(container.current);
 
     let connecting = false;
-    let disconnectReason: string | null = null;
+    let failed = false;
     // Each attempt gets its own event handler: a closed/error event from the
     // previous session must not overwrite the state of a newer connection.
     let generation = 0;
@@ -1145,14 +1163,7 @@ export function TerminalPane({
         closed = true;
         reportDirectory();
         id.current = null;
-        if (disconnectReason) {
-          // The reason was already printed and is shown in the status bar;
-          // keep the pane in the disconnected state so 重新连接 stays reachable.
-          instance.writeln("\r\n\x1b[90m── 连接已断开 ──\x1b[0m");
-        } else {
-          setStatus("closed");
-          instance.writeln("\r\n\x1b[90m── 会话已结束 ──\x1b[0m");
-        }
+        if (!failed) setStatus("closed");
       } else if (event.type === "status") {
         // Keep intermediate connection progress out of the terminal buffer.
         if (!event.data.includes("connected")) return;
@@ -1165,9 +1176,8 @@ export function TerminalPane({
       } else {
         instance.writeln(`\x1b[31m${event.data}\x1b[0m`);
         // Stop input immediately, before the session thread reports closure.
-        disconnectReason = event.data;
+        failed = true;
         id.current = null;
-        setFailure(event.data);
         setStatus("error");
       }
     }
@@ -1181,10 +1191,11 @@ export function TerminalPane({
       const attempt = ++generation;
       connecting = true;
       reportDirectory();
+      inputBuffer.current = "";
+      inputNeedsSnapshot.current = false;
       libraryPending.current = false;
       closed = false;
-      disconnectReason = null;
-      setFailure(null);
+      failed = false;
       setRecording(false);
       setStatus("connecting");
       // A previous session may still be registered when the UI decided to
@@ -1195,14 +1206,7 @@ export function TerminalPane({
       if (stale)
         void command("terminal_close", { id: stale }).catch(() => {});
       if (reconnect) {
-        setReconnecting(true);
-        // The new shell must opt into bracketed paste for itself.
-        instance.write("\x1b[?2004l");
-        // 只留一行分隔标记，说明"这之后是新会话"；具体说明走浮层提示，
-        // 不要用彩色长句污染终端回滚缓冲。
-        instance.writeln(
-          `\r\n\x1b[90m── 重新连接 ${baseTitle} ──\x1b[0m`,
-        );
+        instance.writeln("\x1b[?25h\x1b[?2004l\x1b[90m正在重新连接…\x1b[0m");
       } else {
         const hint =
           target.mode === "shell"
@@ -1216,7 +1220,7 @@ export function TerminalPane({
         if (generation === attempt) handleEvent(event);
       })
         .then((sessionId) => {
-          if (disposed || closed || generation !== attempt) {
+          if (disposed || closed || failed || generation !== attempt) {
             void command("terminal_close", { id: sessionId }).catch(() => {});
             return;
           }
@@ -1240,14 +1244,12 @@ export function TerminalPane({
         .catch((error) => {
           if (disposed || generation !== attempt) return;
           const message = errorMessage(error);
-          disconnectReason = message;
-          setFailure(message);
+          failed = true;
           setStatus("error");
           instance.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
         })
         .finally(() => {
           connecting = false;
-          if (!disposed) setReconnecting(false);
         });
     }
 
@@ -1282,6 +1284,26 @@ export function TerminalPane({
       searchAddon.current = null;
     };
   }, [target, performTransfer, baseTitle, recordCommand, clearSuggestions]);
+
+  // Anchor the action to the last output line so it scrolls with the terminal.
+  useEffect(() => {
+    const instance = terminal.current;
+    if (!instance || (status !== "closed" && status !== "error")) return;
+    let disposed = false;
+    let marker: ReturnType<Terminal["registerMarker"]> | undefined;
+    instance.write("\x1b[?1047l\x1b[?25l\r\n", () => {
+      if (disposed) return;
+      marker = instance.registerMarker();
+      const line = instance.registerDecoration({ marker, layer: "top" });
+      line?.onRender(setReconnectLine);
+      instance.scrollToBottom();
+    });
+    return () => {
+      disposed = true;
+      marker?.dispose();
+      setReconnectLine(null);
+    };
+  }, [status]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -1557,35 +1579,25 @@ export function TerminalPane({
           </Button>
         </DialogContent>
       </Dialog>
-      {status === "error" || status === "closed" || reconnecting ? (
-        <div
-          className="terminal-connection"
-          data-state={reconnecting ? "reconnecting" : status}
-          role="alert"
-        >
-          <span
-            className="terminal-connection__text"
-            title={reconnecting ? undefined : (failure ?? undefined)}
+      {reconnectLine && createPortal(
+        <div className="terminal-connection" role="status" style={{ color: terminalTheme.foreground }}>
+          <span>{status === "error" ? "连接已断开" : "会话已结束"}</span>
+          <button
+            type="button"
+            aria-keyshortcuts="Enter"
+            title="按回车重新连接"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={() => {
+              terminal.current?.focus();
+              reconnectRef.current();
+            }}
           >
-            {reconnecting
-              ? "正在重新连接，暂不接受输入…"
-              : status === "error"
-                ? (failure ?? "连接已断开")
-                : target.mode === "shell"
-                  ? "本机终端已退出"
-                  : "远程会话已结束"}
-          </span>
-          {reconnecting ? null : (
-            <button
-              type="button"
-              className="terminal-connection__action"
-              onClick={() => reconnectRef.current()}
-            >
-              重新连接
-            </button>
-          )}
-        </div>
-      ) : null}
+            重新连接
+            <CornerDownLeft className="size-3" />
+          </button>
+        </div>,
+        reconnectLine,
+      )}
       <div
         ref={surfaceRef}
         className="terminal-surface"
@@ -1636,7 +1648,7 @@ export function TerminalPane({
             记录中
           </span>
         )}
-        {notice ? (
+        {notice && status === "connected" ? (
           <div className="terminal-notice" data-tone={notice.tone} role="status">
             {notice.text}
           </div>

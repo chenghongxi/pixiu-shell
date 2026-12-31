@@ -4,7 +4,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 pub(super) fn run(connection: &mut Connection) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
@@ -31,6 +31,10 @@ pub(super) fn run(connection: &mut Connection) -> Result<()> {
             group_name TEXT NOT NULL, identity_file TEXT NOT NULL, note TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, layout TEXT NOT NULL,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS ai_conversations (
             id TEXT PRIMARY KEY, target TEXT, host_name TEXT NOT NULL,
             title TEXT NOT NULL, messages TEXT NOT NULL,
