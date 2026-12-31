@@ -17,7 +17,6 @@ import {
   appInfo,
   checkOnStartup,
   checkUpdate,
-  installUpdate,
   openExternal,
   setCheckOnStartup,
   useUpdateState,
@@ -60,7 +59,7 @@ function progressPercent(progress: UpdateProgress | null) {
   return Math.round(ratio * 100);
 }
 
-export function AboutSettings() {
+export function AboutSettings({ onInstall }: { onInstall: () => void }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [infoError, setInfoError] = useState("");
   const [startup, setStartup] = useState(checkOnStartup);
@@ -178,7 +177,7 @@ export function AboutSettings() {
             installing={installing}
             progress={progress}
             installError={installError}
-            onInstall={() => void installUpdate()}
+            onInstall={onInstall}
           />
         ) : null}
       </div>

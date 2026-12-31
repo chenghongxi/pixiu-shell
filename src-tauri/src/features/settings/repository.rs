@@ -77,8 +77,9 @@ mod tests {
         let path = dir.path().join("data.db");
         let prefs = Preferences {
             theme: "light".into(),
-            terminal_theme: "dracula".into(),
-            font_size: 16,
+            terminal_theme: "windterm".into(),
+            font_size: 17,
+            scrollback: 23000,
             terminal_highlight: false,
             terminal_highlight_rules: Some(vec![HighlightRule {
                 id: "custom-1".into(),
@@ -95,7 +96,9 @@ mod tests {
         save(&mut crate::storage::open(&path)?, &prefs)?;
         let restored = load(&crate::storage::open(&path)?)?;
         assert_eq!(restored.theme, "light");
-        assert_eq!(restored.font_size, 16);
+        assert_eq!(restored.terminal_theme, prefs.terminal_theme);
+        assert_eq!(restored.font_size, prefs.font_size);
+        assert_eq!(restored.scrollback, prefs.scrollback);
         assert!(!restored.terminal_highlight);
         assert_eq!(restored.ai_panel_width, 620);
         let rules = restored.terminal_highlight_rules.unwrap();

@@ -2568,13 +2568,6 @@ html[data-theme-switching] *::after {
 .settings-page .page-title {
   margin-bottom: 24px;
 }
-.settings-tabs {
-  margin-bottom: 18px;
-}
-.settings-tabs [data-slot="tabs-trigger"] {
-  font-size: 11px;
-  padding: 5px 13px;
-}
 .settings-form {
   display: flex;
   flex-direction: column;
@@ -4302,7 +4295,7 @@ body,
   min-width: 48px;
 }
 .window-actions {
-  --action-inset: 2px;
+  --action-inset: 4px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4334,7 +4327,6 @@ body,
   display: none;
 }
 .workspace-tools {
-  --action-inset: 4px;
   flex: none;
   flex-direction: column;
   gap: 5px;
@@ -7894,6 +7886,7 @@ body,
   justify-content: flex-start;
   flex: none;
   height: 32px;
+  font-size: 12px;
   padding: 0 12px;
   border-radius: 5px;
 }

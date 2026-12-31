@@ -50,6 +50,7 @@ import { Slider } from "@/components/ui/slider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { IdentityManager } from "./IdentityManager";
 import { AboutSettings } from "./AboutSettings";
+import { installUpdate } from "@/lib/update";
 import type { AiConversation } from "@/lib/ai-history";
 import { Choice } from "./Choice";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
@@ -100,7 +101,7 @@ export function SettingsPage({
   lockStatus: LockStatus;
   onLockStatus: (status: LockStatus) => void;
   onLock: () => void;
-  onSave: (prefs: Preferences) => Promise<void>;
+  onSave: (patch: Partial<Preferences>) => Promise<void>;
   tab: string;
   onTab: (value: string) => void;
   onContinueAi: (item: AiConversation) => void;
@@ -109,19 +110,13 @@ export function SettingsPage({
   onDraftHandled: () => void;
   visible: boolean;
 }) {
-  const [draft, setDraft] = useState(preferences);
+  const [changes, setChanges] = useState<Partial<Preferences>>({});
+  const draft = { ...preferences, ...changes };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const savedRef = useRef(preferences);
   const [aiTab, setAiTab] = useState("gateways");
   const [historyToolbar, setHistoryToolbar] = useState<HTMLDivElement | null>(null);
   const openGatewayEditor = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    // Native bootstrap and global theme controls can update saved preferences.
-    // oxlint-disable-next-line react/set-state-in-effect
-    setDraft(preferences);
-    savedRef.current = preferences;
-  }, [preferences]);
   useEffect(() => {
     // Apply while dragging so the translucent window tracks the slider; the
     // cleanup restores the saved value if the edit is abandoned.
@@ -140,13 +135,40 @@ export function SettingsPage({
   const scheme = terminalThemes[selectedThemeId];
   const schemeColors = resolveTerminalTheme(draft.terminalTheme, appTheme);
   function update<K extends keyof Preferences>(key: K, value: Preferences[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setChanges((current) => ({ ...current, [key]: value }));
+  }
+  async function persist(patch: Partial<Preferences>) {
+    await onSave(patch);
+    setChanges((current) => {
+      const next = { ...current };
+      for (const key of Object.keys(patch) as (keyof Preferences)[]) {
+        if (next[key] === patch[key]) delete next[key];
+      }
+      return next;
+    });
+  }
+  function saveTerminal(patch: Partial<Preferences>) {
+    void persist(patch).catch((error) => {
+      toast.error(`保存终端设置失败：${errorMessage(error)}`);
+    });
+  }
+  function startUpdate() {
+    const pending = (Object.keys(changes) as (keyof Preferences)[]).filter(
+      (key) => changes[key] !== preferences[key],
+    );
+    if (pending.length) {
+      const shortcuts = pending.some((key) => key === "shortcuts" || key === "userShortcuts");
+      onTab(shortcuts ? "shortcuts" : "appearance");
+      toast.error("还有设置未保存，请先保存后再更新");
+      return;
+    }
+    void installUpdate();
   }
   async function saveAiSetting(patch: Partial<Preferences>) {
     if (saving) return;
     setSaving(true);
     try {
-      await onSave({ ...preferences, ...patch });
+      await onSave(patch);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -167,7 +189,7 @@ export function SettingsPage({
         })),
       );
       if (conflict) throw new Error(conflict);
-      await onSave({ ...draft });
+      await persist(changes);
       toast.success("配置已保存，刷新和重启后仍然有效");
     } catch (error) {
       setError(errorMessage(error));
@@ -176,14 +198,7 @@ export function SettingsPage({
     }
   }
   function persistShortcuts(shortcuts: Preferences["shortcuts"], userShortcuts: Preferences["userShortcuts"]) {
-    const next = {
-      ...savedRef.current,
-      shortcuts,
-      userShortcuts,
-    };
-    savedRef.current = next;
-    setDraft((current) => ({ ...current, shortcuts, userShortcuts }));
-    void onSave(next).catch((error: unknown) => {
+    void persist({ shortcuts, userShortcuts }).catch((error: unknown) => {
       toast.error(`保存快捷键失败：${errorMessage(error)}`);
     });
   }
@@ -239,7 +254,7 @@ export function SettingsPage({
                 onAnalyze={(logs) => onAiCommand({ logs })}
                 hosts={hosts}
                 settings={preferences.sessionLogs}
-                onSave={(sessionLogs) => onSave({ ...preferences, sessionLogs })}
+                onSave={(sessionLogs) => onSave({ sessionLogs })}
               />
             )}
           </TabsContent>
@@ -296,7 +311,7 @@ export function SettingsPage({
             <IdentityManager />
           </TabsContent>
           <TabsContent value="about">
-            <AboutSettings />
+            <AboutSettings onInstall={startUpdate} />
           </TabsContent>
           <TabsContent value="ai">
             <div className="settings-section identity-manager ai-management">
@@ -725,7 +740,10 @@ export function SettingsPage({
                           name="terminal-palette"
                           value={id}
                           checked={id === selectedThemeId}
-                          onChange={() => update("terminalTheme", id)}
+                          onChange={() => {
+                            update("terminalTheme", id);
+                            saveTerminal({ terminalTheme: id });
+                          }}
                         />
                         <span
                           className="palette-mini"
@@ -823,6 +841,10 @@ export function SettingsPage({
                         onChange={(event) =>
                           update("fontSize", Number(event.target.value))
                         }
+                        onBlur={(event) => {
+                          if (event.currentTarget.validity.valid && changes.fontSize !== undefined)
+                            saveTerminal({ fontSize: changes.fontSize });
+                        }}
                       />
                     </Field>
                     <Field>
@@ -838,6 +860,10 @@ export function SettingsPage({
                         onChange={(event) =>
                           update("scrollback", Number(event.target.value))
                         }
+                        onBlur={(event) => {
+                          if (event.currentTarget.validity.valid && changes.scrollback !== undefined)
+                            saveTerminal({ scrollback: changes.scrollback });
+                        }}
                       />
                     </Field>
                   </div>
@@ -997,8 +1023,7 @@ export function SettingsPage({
               </div>
               <div className="settings-save settings-save-inset">
                 <span>
-                  保存本页全部设置：快捷命令、界面外观、终端偏好、SSH
-                  引擎与网络抓包默认配置；快捷键缩放只影响当前窗口。
+                  终端配色、字号和历史行数自动保存，其他更改请点击保存。
                 </span>
                 <Button size="sm" disabled={saving}>
                   保存
@@ -1018,7 +1043,7 @@ function AiGatewayManager({
   opener,
 }: {
   preferences: Preferences;
-  onSave: (preferences: Preferences) => Promise<void>;
+  onSave: (patch: Partial<Preferences>) => Promise<void>;
   opener: { current: (() => void) | null };
 }) {
   const [editing, setEditing] = useState<AiGateway | null>(null);
@@ -1037,9 +1062,8 @@ function AiGatewayManager({
   const original = editing && gateways.find((gateway) => gateway.id === editing.id);
   const addressChanged = !!original && original.baseUrl !== editing?.baseUrl.trim().replace(/\/+$/, "");
 
-  function updated(gateways: AiGateway[], activeAiGatewayId: string | null): Preferences {
+  function updated(gateways: AiGateway[], activeAiGatewayId: string | null) {
     return {
-      ...preferences,
       aiName: "",
       aiBaseUrl: "",
       aiModel: "",

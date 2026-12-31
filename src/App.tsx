@@ -805,14 +805,14 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   }, []);
-  function savePreferences(
-    next: Preferences,
+  function patchPreferences(
+    patch: Partial<Preferences>,
     themeOrigin?: ThemeTransitionOrigin,
   ): Promise<void> {
-    const previous = prefsRef.current;
-    prefsRef.current = next;
     const operation = preferenceQueue.current.then(async () => {
+      const next = { ...prefsRef.current, ...patch };
       if (desktop) await command("preferences_save", { preferences: next });
+      prefsRef.current = next;
       cachePreferences(next);
       if (themeOrigin) {
         await animateAppTheme(() => {
@@ -823,16 +823,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
         setPreferences(next);
       }
     });
-    preferenceQueue.current = operation.catch(() => {
-      prefsRef.current = previous;
-    });
+    preferenceQueue.current = operation.catch(() => {});
     return operation;
-  }
-  function patchPreferences(
-    patch: Partial<Preferences>,
-    themeOrigin?: ThemeTransitionOrigin,
-  ) {
-    return savePreferences({ ...prefsRef.current, ...patch }, themeOrigin);
   }
   function selectAiModel(gatewayId: string, model: string): Promise<void> {
     const current = prefsRef.current;
@@ -1590,7 +1582,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
               data-active={view === "settings"}
               onClick={() => settings()}
             >
-              <Settings />
+              <Settings viewBox="1 1 22 22" />
             </Button>
           </div>
         </header>
@@ -1916,7 +1908,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   onLockStatus={setLockStatus}
                   onLock={() => void lockWorkspace()}
                   preferences={preferences}
-                  onSave={savePreferences}
+                  onSave={patchPreferences}
                   tab={settingsTab}
                   onTab={setSettingsTab}
                   onContinueAi={continueAiConversation}
@@ -2642,7 +2634,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   <div role="group" aria-label="会话操作">
                     <WorkspaceTool label="批量命令" enabled={terminalReady} active={batchOpen}
                       reason="请先打开本机或 SSH 终端" onClick={() => setBatchOpen((open) => !open)}>
-                      <ListChecks />
+                      <ListChecks viewBox="1 1 22 22" />
                     </WorkspaceTool>
                     <WorkspaceTool label="文件管理" enabled={sshReady} active={!!fileSession}
                       onClick={() => setFilesOpen((open) => !open)}>

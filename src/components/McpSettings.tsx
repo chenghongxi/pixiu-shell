@@ -51,7 +51,7 @@ export function McpSettings({
 }: {
   hosts: LocalHost[];
   preferences: Preferences;
-  onSave: (value: Preferences) => Promise<void>;
+  onSave: (value: Partial<Preferences>) => Promise<void>;
 }) {
   const servers = preferences.aiMcpServers;
   const scopes = [
@@ -138,7 +138,7 @@ export function McpSettings({
     const next = previous
       ? servers.map((s) => (s.id === server.id ? server : s))
       : [...servers, server];
-    await onSave({ ...preferences, aiMcpServers: next });
+    await onSave({ aiMcpServers: next });
     edit();
     if (previous?.bearer && !server.bearer)
       await command("ai_mcp_key", { server: previous, token: "" });
@@ -555,7 +555,6 @@ export function McpSettings({
                 onClick={() =>
                   void perform(async () => {
                     await onSave({
-                      ...preferences,
                       aiMcpServers: servers.filter((s) => s.id !== removing.id),
                     });
                     setRemoving(undefined);
