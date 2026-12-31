@@ -7,6 +7,7 @@ import {
 } from "@/lib/terminal-ai";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
+import { LogSamples } from "./LogAttachment";
 import {
   Dialog,
   DialogContent,
@@ -138,6 +139,15 @@ export function AiContextReview({
         </DialogHeader>
         <div className="grid min-h-0 gap-3 overflow-y-auto pr-1">
           {field("prompt", draft.action === "diagnose" ? "排查目标" : "问题")}
+          {draft.logSummary && (
+            <details className="min-w-0 text-xs">
+              <summary className="cursor-pointer">
+                脱敏日志 · {draft.logSummary.rows} 行 · {draft.logSummary.samples.length} 个样本
+                {draft.logSummary.truncated && " · 已截断或缺行"}
+              </summary>
+              <LogSamples summary={draft.logSummary} />
+            </details>
+          )}
           {draft.attachments?.map((file, index) =>
             "text" in file ? (
               <label key={index} className="grid min-w-0 gap-1.5 text-xs">

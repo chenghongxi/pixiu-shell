@@ -104,7 +104,7 @@ pub(super) struct Views {
 #[derive(Default)]
 pub(super) struct Batch {
     pub entries: Vec<Observation>,
-    documents: Vec<(usize, String)>,
+    documents: Vec<(usize, String, policy::Release)>,
 }
 
 impl Batch {
@@ -125,13 +125,16 @@ impl Batch {
         withheld
     }
 
-    pub fn stage(&mut self, pages: &mut super::pages::Pages) {
-        for (index, text) in self.documents.drain(..) {
+    pub fn stage(&mut self, pages: &mut super::pages::Pages, approved: bool) {
+        for (index, text, release) in self.documents.drain(..) {
             let step = &mut self.entries[index].step;
             let label = step["label"].as_str().unwrap_or("服务日志").to_owned();
-            let log = step["logStats"] == true;
-            if let Some(meta) = pages.store(label, &text) {
-                step[if log { "pages" } else { "startup" }] = meta;
+            let (field, requires_approval) = match release {
+                policy::Release::PrivateSource => ("startup", !approved),
+                _ => ("pages", false),
+            };
+            if let Some(meta) = pages.store(label, text, requires_approval) {
+                step[field] = meta;
             }
         }
     }
@@ -221,7 +224,9 @@ impl Views {
                         self.tables.push(table);
                     }
                     if let Some(startup) = profile.startup {
-                        batch.documents.push((batch.entries.len(), startup));
+                        batch
+                            .documents
+                            .push((batch.entries.len(), startup, release));
                     }
                 }
                 Output::Threads(sample) => {
@@ -323,7 +328,9 @@ impl Views {
                 }
                 Output::Data(data) => {
                     if let Some(preview) = self.project_text(&mut entry, &data, release) {
-                        batch.documents.push((batch.entries.len(), preview));
+                        batch
+                            .documents
+                            .push((batch.entries.len(), preview, release));
                     }
                 }
             }

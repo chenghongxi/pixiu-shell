@@ -64,12 +64,6 @@ pub(super) fn automatic(
     let Some(permission) = registry.permission(step) else {
         return false;
     };
-    if permission.result == Disclosure::SummaryWithPrivateSource
-        && step["arguments"]["container"].is_string()
-        && step["arguments"]["configOnly"] != true
-    {
-        return false;
-    }
     match permission.execution {
         Execution::Read | Execution::Watch => true,
         Execution::Directory => step["arguments"]["path"]
@@ -81,14 +75,18 @@ pub(super) fn automatic(
         Execution::Command => {
             prefs.ai_agent_commands
                 && prefs.ai_agent_auto_commands
-                && step["command"].as_str().is_some_and(read_only)
+                && step["command"]
+                    .as_str()
+                    .is_some_and(|line| super::pipeline::compile(line).is_ok())
         }
         Execution::Confirm => false,
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Release {
     Project,
+    PrivateSource,
     Log { excerpts: bool },
     Redacted,
     Withhold,
@@ -102,7 +100,7 @@ pub(super) fn release(
 ) -> Release {
     match (registry.permission(step).map(|p| p.result), output) {
         (_, Output::Blocked(_) | Output::Unavailable(_) | Output::Failed(_)) => Release::Project,
-        (Some(Disclosure::SummaryWithPrivateSource), Output::Profile(_)) => Release::Project,
+        (Some(Disclosure::SummaryWithPrivateSource), Output::Profile(_)) => Release::PrivateSource,
         (Some(Disclosure::Log), Output::Data(_)) => Release::Log {
             excerpts: allow_logs,
         },
@@ -113,12 +111,6 @@ pub(super) fn release(
         ) => Release::Project,
         _ => Release::Withhold,
     }
-}
-
-// Freeform input never inherits a built-in tool's trust. Restrict the grammar,
-// including option values, before any member of a batch can run on SSH.
-pub(super) fn read_only(line: &str) -> bool {
-    super::pipeline::compile(line).is_ok()
 }
 
 pub(super) fn mask_log(text: &str) -> String {
@@ -150,12 +142,30 @@ fn key(step: &Value) -> String {
 }
 
 impl Budget {
-    pub fn propose(&self, steps: &[Value], limit: u8) -> Result<Vec<Value>> {
+    pub fn next_batch(
+        &self,
+        steps: Vec<Value>,
+        limit: u8,
+        automatic: impl Fn(&Value) -> bool,
+        context: &super::context::Context,
+    ) -> Result<(Vec<Value>, bool, usize)> {
         ensure!((1..=PLAN_LIMIT).contains(&steps.len()), "工具计划长度无效");
+        let (mut ready, pending): (Vec<_>, Vec<_>) = steps.into_iter().partition(|s| automatic(s));
+        context.prioritize(&mut ready);
+        let ready = self.propose(ready, limit);
+        if ready.is_empty() {
+            return Ok((self.propose(pending, limit), true, 0));
+        }
+        // Reassess gated calls against new evidence before requesting approval.
+        Ok((ready, false, pending.len()))
+    }
+
+    fn propose(&self, steps: Vec<Value>, limit: u8) -> Vec<Value> {
         let mut fresh: Vec<Value> = Vec::new();
         let mut selected = std::collections::HashMap::<String, usize>::new();
-        for step in steps {
-            let id = key(step);
+        let remaining = self.remaining(limit);
+        for mut step in steps {
+            let id = key(&step);
             if self.dispatched.contains(&id) || self.rejected.contains(&id) {
                 continue;
             }
@@ -163,7 +173,7 @@ impl Budget {
                 if step["kind"] != "builtin" || step["identityChanged"] == true {
                     return None;
                 }
-                let (next, source) = Query::bound(step)?;
+                let (next, source) = Query::bound(&step)?;
                 fresh.iter().position(|s| {
                     s["kind"] == "builtin"
                         && s["identityChanged"] != true
@@ -174,20 +184,19 @@ impl Budget {
             if let Some(index) = shared {
                 if let (Some(sources), Some(shared)) = (
                     fresh[index]["sources"].as_array_mut(),
-                    step["sources"].as_array(),
+                    step["sources"].as_array_mut(),
                 ) {
-                    sources.extend(shared.iter().cloned());
+                    sources.append(shared);
                 }
                 continue;
             }
-            if self.remaining(limit) > fresh.len() {
+            if remaining > fresh.len() {
                 selected.insert(id, fresh.len());
-                let mut call = step.clone();
-                call["callId"] = Value::String(uuid::Uuid::new_v4().to_string());
-                fresh.push(call);
+                step["callId"] = Value::String(uuid::Uuid::new_v4().to_string());
+                fresh.push(step);
             }
         }
-        Ok(fresh)
+        fresh
     }
     pub fn reject(&mut self, step: &Value) {
         self.rejected.insert(key(step));

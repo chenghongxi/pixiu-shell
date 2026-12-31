@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -126,6 +128,12 @@ import {
 type ChatMessage = AiHistoryMessage;
 type SentLog = { draft: LogDraft; heading: string; question: string };
 const logPrompt = "帮我分析这段日志";
+const LogPrompt = lazy(() => import("./LogPrompt"));
+
+function questionContent(question: string, heading: string) {
+  return heading ? `${question}\n\n${heading}` : question;
+}
+
 type Attachment = { scope: "selection" | "recent" } & (
   TerminalContext | { error: string }
 );
@@ -242,7 +250,7 @@ export function AiAssistant({
   const assistantTitle = scope === "database" ? "数据库 AI" : "主机 AI";
   const [preferAgent, setPreferAgent] = useState(true);
   const localShell = target?.mode === "shell";
-  const hostAgent = !!host && !localShell && preferences.aiAgentEnabled;
+  const hostAgent = !!host && !!target && !localShell && preferences.aiAgentEnabled;
   const mcpAgent =
     !host &&
     scope !== "database" &&
@@ -268,7 +276,8 @@ export function AiAssistant({
   const logThread = useRef<{ id: string; source: string } | null>(null);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const invalidAttachment = attachment && "error" in attachment;
-  const askOnly = !!logs || !!task || attachment?.scope === "selection";
+  const allowFiles = !task && attachment?.scope !== "selection";
+  const askOnly = !!logs?.row || !allowFiles;
   const agentSelected = !askOnly && preferAgent && !!agentAction;
   const mode: AiAction = agentSelected ? agentAction : host ? "custom" : "chat";
   const [maximized, setMaximized] = useState(false);
@@ -296,7 +305,7 @@ export function AiAssistant({
   const savedMessages = useRef("[]");
   const applyingResume = useRef(false);
   const [prompt, setPrompt] = useState("");
-  const promptInput = useRef<HTMLTextAreaElement>(null);
+  const promptInput = useRef<{ focus(): void } | null>(null);
   const [composerHeight, setComposerHeight] = useState(80);
   const panelRef = useRef<HTMLElement>(null);
   const composerDrag = useRef<{ y: number; height: number } | null>(null);
@@ -351,7 +360,7 @@ export function AiAssistant({
     setPreferAgent(
       !!agentAction && resume.messages.at(-1)?.action === agentAction,
     );
-    clearAttachments();
+    resetAttachments();
     setShowHistory(false);
     setFromHistory(true);
     setReviewResumedChat(true);
@@ -404,7 +413,7 @@ export function AiAssistant({
     setCommandSources({});
     setApprovedResults({});
     setEvidenceTarget(undefined);
-    clearAttachments();
+    resetAttachments();
     setPreferAgent(true);
     setPrompt("");
     setError("");
@@ -428,13 +437,13 @@ export function AiAssistant({
       toast.error("来源会话已变化，请重新选择");
       return;
     }
-    clearAttachments();
     setShowHistory(false);
     setError("");
     if (!("intent" in source)) {
-      setLogs(source);
+      resetAttachments(source);
       if (!prompt.trim() || task) setPrompt(logPrompt);
     } else {
+      resetAttachments();
       const { text, intent } = source;
       setTask(source);
       setPreferAgent(false);
@@ -450,7 +459,7 @@ export function AiAssistant({
         });
       }
     }
-    requestAnimationFrame(() => promptInput.current?.focus());
+    focusPrompt();
   });
   useEffect(() => {
     if (!commandTask) return;
@@ -472,18 +481,19 @@ export function AiAssistant({
     window.addEventListener("ai-history-deleted", onDeleted);
     return () => window.removeEventListener("ai-history-deleted", onDeleted);
   }, [resetConversation]);
-  function clearAttachments() {
-    setLogs(undefined);
+  function resetAttachments(log?: LogDraft) {
+    setLogs(log);
     setComparison([]);
     setTask(undefined);
+    setAttachment(null);
     setReviewResumedChat(false);
+    if (log) return;
     fileBatch.current++;
     setReading(false);
     setFiles([]);
-    setAttachment(null);
   }
   async function addFiles(selected: File[]) {
-    if (!selected.length || busy || reading || askOnly) return;
+    if (!selected.length || busy || reading || !allowFiles) return;
     const batch = ++fileBatch.current;
     try {
       validateFiles([...files.map(({ file }) => file), ...selected]);
@@ -704,9 +714,9 @@ export function AiAssistant({
   function returnToChat(selected = false) {
     setFromHistory(selected);
     setShowHistory(false);
-    requestAnimationFrame(() => promptInput.current?.focus());
+    focusPrompt();
   }
-  const history = askOnly ? "" : recentDialogue(messages, mode);
+  const history = askOnly || logs ? "" : recentDialogue(messages, mode);
   const withHistory =
     !!history && (!host || (reviewResumedChat && !attachment && !files.length));
   const questionText = prompt.trim();
@@ -789,6 +799,13 @@ export function AiAssistant({
       if (mounted.current) setSteering(false);
     }
   }
+  function updateMessage(id: string, changes: Partial<ChatMessage>) {
+    setMessages((current) =>
+      current.map((message) =>
+        message.id === id ? { ...message, ...changes } : message,
+      ),
+    );
+  }
   async function send(quickQuestion?: string) {
     if (busy && !quickQuestion) return steer();
     const started = performance.now();
@@ -839,25 +856,26 @@ export function AiAssistant({
           ? [{ text: task.text }]
           : files.map(({ content }) => content);
       setError("");
-      const linkHistory =
-        action === "diagnose" && hostAgent && !needsReview && !files.length && !comparison.length;
       const source = memorySource(terminalId);
-      const automaticHistory = linkHistory
-        ? memory.read(source, quickQuestion ?? questionText)
-        : "";
       const thread = logThread.current;
       let followUp = "";
       if (
         thread?.source === source &&
-        !askOnly && !attachment && !files.length &&
-        (action === "custom" || action === "chat")
+        !logs && !askOnly && !attachment && !files.length && !comparison.length &&
+        (action !== "diagnose" || hostAgent)
       ) {
         const start = messages.findIndex((m) => m.id === thread.id);
-        if (start >= 0) {
-          const summary = recentDialogue(messages.slice(start, start + 2), action);
-          followUp = recentDialogue(messages.slice(start + 2), action, summary);
+        const original = messages[start]?.action;
+        if (original && (action !== "diagnose" || messages.at(-1)?.action !== "diagnose")) {
+          const summary = recentDialogue(messages.slice(start, start + 2), original);
+          followUp = recentDialogue(messages.slice(start + 2), host ? "custom" : "chat", summary);
         }
       }
+      const linkHistory =
+        action === "diagnose" && hostAgent && !logs && !followUp && !needsReview && !comparison.length;
+      const automaticHistory = linkHistory
+        ? memory.read(source, quickQuestion ?? questionText)
+        : "";
       const draft: AiSnapshot = {
         terminalId,
         mcpOnly: action === "diagnose" && mcpAgent,
@@ -877,6 +895,7 @@ export function AiAssistant({
         hostIp: range === "recent" ? redactContext(host?.address ?? "") : "",
         history: followUp || automaticHistory || history,
         attachments: attachments.length ? attachments : undefined,
+        logSummary: preview?.summary,
         evidence: "",
         include: {
           host: false,
@@ -884,7 +903,7 @@ export function AiAssistant({
           currentCommand: false,
           history: !!followUp || !!automaticHistory || withHistory,
           evidence: false,
-          attachments: !!attachments.length,
+          attachments: !!attachments.length || !!preview,
         },
       };
       const approved =
@@ -895,22 +914,18 @@ export function AiAssistant({
             : approvedSnapshot(draft);
       if (!approved || !mounted.current) return;
       checkSource(approved);
-      if (!followUp || !approved.include.history) logThread.current = null;
-      if (logs) setPreferAgent(false);
-      clearAttachments();
+      if (action === "diagnose" || !followUp || !approved.include.history) logThread.current = null;
+      if (logs?.row) setPreferAgent(false);
+      resetAttachments();
       snapshot = approved;
     } catch (error) {
       setError(errorMessage(error));
       return;
     }
-    if (action === "diagnose") {
-      await diagnose(snapshot, started);
-      return;
-    }
     const requestId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     const questionId = crypto.randomUUID();
-    activeRequest.current = requestId;
+    if (action !== "diagnose") activeRequest.current = requestId;
     setBusy(true);
     setError("");
     setStatus(preview ? "正在分析日志…" : "正在发送…");
@@ -931,10 +946,14 @@ export function AiAssistant({
         role: "user",
         action,
         createdAt,
-        content: heading ? `${question}\n\n${heading}` : question,
+        content: questionContent(question, heading),
       },
       { id: assistantId, role: "assistant", content: "", action },
     ]);
+    if (action === "diagnose") {
+      await diagnose(snapshot, started, { requestId, questionId, assistantId, createdAt, heading });
+      return;
+    }
     const channel = new Channel<ChatEvent>();
     let received = false;
     let completed = false;
@@ -987,14 +1006,7 @@ export function AiAssistant({
     };
     try {
       await command("ai_chat", {
-        request: {
-          ...snapshot,
-          requestId,
-          ...(preview && {
-            action: "log_analysis",
-            prompt: JSON.stringify({ question, ...preview.summary }),
-          }),
-        },
+        request: { ...snapshot, requestId },
         channel,
       });
       if (mounted.current && activeRequest.current === requestId) {
@@ -1003,7 +1015,7 @@ export function AiAssistant({
           const findings = readFindings(logReply, preview.summary);
           const content = logMarkdown(preview.summary, findings);
           logThread.current = { id: questionId, source: memorySource(snapshot.terminalId) };
-          setMessages(current => current.map(m => m.id === assistantId ? { ...m, content } : m));
+          updateMessage(assistantId, { content });
           received = true;
           return;
         }
@@ -1020,18 +1032,9 @@ export function AiAssistant({
           }));
         }
         if (!received)
-          setMessages((current) =>
-            current.map((message) =>
-              message.id === assistantId
-                ? {
-                    ...message,
-                    content: completed
-                      ? "AI 未返回可展示的分析内容。"
-                      : "分析已停止。",
-                  }
-                : message,
-            ),
-          );
+          updateMessage(assistantId, {
+            content: completed ? "AI 未返回可展示的分析内容。" : "分析已停止。",
+          });
       }
     } catch (error) {
       if (mounted.current && activeRequest.current === requestId) {
@@ -1052,6 +1055,8 @@ export function AiAssistant({
               return next;
             });
             setLogs(logs);
+            setFiles(files);
+            setAttachment(attachment);
             setPrompt(current => current || question);
             setMessages(current => current.filter(m => m.id !== questionId && m.id !== assistantId));
           }
@@ -1060,38 +1065,24 @@ export function AiAssistant({
       }
     }
   }
-  async function diagnose(snapshot: AiSnapshot, started: number) {
-    if (busy || !visible || (!mcpAgent && (!hostAgent || !target))) return;
+  async function diagnose(
+    snapshot: AiSnapshot,
+    started: number,
+    { requestId, questionId, assistantId, createdAt, heading }: {
+      requestId: string;
+      questionId: string;
+      assistantId: string;
+      createdAt: string;
+      heading: string;
+    },
+  ) {
     const controller = new AbortController();
     diagnosis.current = controller;
     const conversationId = chatId.current;
     let goal = snapshot.prompt;
-    const assistantId = crypto.randomUUID();
-    const questionId = crypto.randomUUID();
-    const requestId = crypto.randomUUID();
-    const createdAt = new Date().toISOString();
-    setPrompt("");
-    setBusy(true);
-    setPreferAgent(true);
-    setError("");
-    setMessages((current) => [
-      ...current,
-      {
-        id: questionId,
-        role: "user",
-        content: goal,
-        action: "diagnose",
-        createdAt,
-      },
-      { id: assistantId, role: "assistant", content: "", action: "diagnose" },
-    ]);
     const updateReply = (update: Partial<ChatMessage>) => {
       if (mounted.current && chatId.current === conversationId)
-        setMessages((current) =>
-          current.map((message) =>
-            message.id === assistantId ? { ...message, ...update } : message,
-          ),
-        );
+        updateMessage(assistantId, update);
     };
     const trace: TraceEvent[] = [];
     function updateCall(callId: string, apply: (item: TraceEvent) => TraceEvent) {
@@ -1109,9 +1100,8 @@ export function AiAssistant({
     const canRemember =
       hostAgent &&
       !snapshot.mcpOnly &&
-      !needsReview &&
       snapshot.scope === "none" &&
-      !snapshot.attachments?.length;
+      (!!snapshot.logSummary || !needsReview);
     try {
       if (comparison.length) {
         memory.clear();
@@ -1131,9 +1121,13 @@ export function AiAssistant({
           requestId, terminalId: snapshot.terminalId,
           append(text) {
             goal += `\n\n追加：${text}`;
-            setMessages(current => current.map(message =>
-              message.id === questionId ? { ...message, content: goal } : message,
-            ));
+            if (heading) {
+              setSentLogs(current => ({
+                ...current,
+                [questionId]: { ...current[questionId], question: goal },
+              }));
+            }
+            updateMessage(questionId, { content: questionContent(goal, heading) });
           },
         });
       }
@@ -1192,22 +1186,23 @@ export function AiAssistant({
         },
         started,
       );
+      updateReply({ content });
+      if (controller.signal.aborted || conversationId !== chatId.current) return;
       const outcome = trace.at(-1)?.type;
       if (
         canRemember &&
         ((safeSummary === null && outcome === "finished") ||
-          (!safeSummary && outcome === "partial")) &&
-        !controller.signal.aborted &&
-        conversationId === chatId.current
+          (!safeSummary && outcome === "partial"))
       ) {
         memory.rememberRequest(source, goal, createdAt, safeSummary === null ? undefined : selectedService);
       } else if (
         canRemember &&
         safeSummary !== null &&
-        (outcome === "finished" || (outcome === "partial" && safeSummary)) &&
-        !controller.signal.aborted &&
-        conversationId === chatId.current
+        (outcome === "finished" || (outcome === "partial" && safeSummary))
       ) {
+        if (snapshot.logSummary && !summaryOnly && outcome === "finished") {
+          logThread.current = { id: questionId, source };
+        }
         memory.remember(
           source,
           goal,
@@ -1218,14 +1213,9 @@ export function AiAssistant({
           outcome === "partial",
           selectedService,
         );
-      } else if (
-        hostAgent &&
-        conversationId === chatId.current &&
-        ["finished", "partial", "failed"].includes(trace.at(-1)?.type ?? "")
-      ) {
+      } else if (hostAgent && ["finished", "partial", "failed"].includes(outcome ?? "")) {
         memory.skip(source, createdAt);
       }
-      updateReply({ content });
     } catch (error) {
       if (mounted.current && chatId.current === conversationId) {
         updateReply({ content: "未完成排查。" });
@@ -1242,6 +1232,13 @@ export function AiAssistant({
         }
       }
     }
+  }
+  const promptLabel = `向${assistantTitle}提问`;
+  function bindInput(input: { focus(): void } | null) {
+    promptInput.current = input;
+  }
+  function focusPrompt() {
+    requestAnimationFrame(() => promptInput.current?.focus());
   }
   return (
     <aside
@@ -1455,7 +1452,7 @@ export function AiAssistant({
                                 <CopyButton
                                   className="ml-auto"
                                   label="复制脱敏摘要"
-                                  value={`${sourceLog.heading}\n\n${message.content}`}
+                                  value={`${sourceLog.heading}\n\n${redactContext(message.content)}`}
                                 />
                               )}
                             </MessageHeader>
@@ -1557,12 +1554,10 @@ export function AiAssistant({
                                     !!agentAction &&
                                       message.action === agentAction,
                                   );
-                                  clearAttachments();
+                                  resetAttachments();
                                   if (log) setLogs(log.draft);
                                   setError("");
-                                  requestAnimationFrame(() =>
-                                    promptInput.current?.focus(),
-                                  );
+                                  focusPrompt();
                                 }}
                               >
                                 <Pencil />
@@ -1673,17 +1668,7 @@ export function AiAssistant({
               }
             }}
           />
-          {logs ? (
-            <LogAttachment
-              key={logs.id}
-              draft={logs}
-              onChange={(next) => {
-                setLogs(current => current?.id === logs.id ? next : current);
-                if (!next && prompt === logPrompt) setPrompt("");
-                promptInput.current?.focus();
-              }}
-            />
-          ) : task ? (
+          {task ? (
             <div className="flex h-8 items-center gap-1.5 px-2 text-xs text-muted-foreground">
               <TerminalSquare className="size-3.5" />
               <span className="truncate">
@@ -1698,7 +1683,7 @@ export function AiAssistant({
                 aria-label="退出命令助手"
                 onClick={() => {
                   if (prompt === task.intent) setPrompt("");
-                  clearAttachments();
+                  resetAttachments();
                   promptInput.current?.focus();
                 }}
               >
@@ -1736,7 +1721,7 @@ export function AiAssistant({
                         promptInput.current?.focus();
                       }}
                     >
-                      <DropdownMenuItem disabled={!!comparison.length} onSelect={() => attach("selection")}>
+                      <DropdownMenuItem disabled={!!comparison.length || !!logs || !!files.length} onSelect={() => attach("selection")}>
                         <TextSelect className="size-4" />
                         仅选区
                       </DropdownMenuItem>
@@ -1744,7 +1729,7 @@ export function AiAssistant({
                         <TerminalSquare className="size-4" />
                         最近输出
                       </DropdownMenuItem>
-                      {hostAgent && mode === "diagnose" && peers.length > 0 && (
+                      {hostAgent && mode === "diagnose" && !logs && peers.length > 0 && (
                         <>
                           <Menu.Separator className="my-1 h-px bg-border" />
                           <Menu.Label className="px-2 py-1 text-xs text-muted-foreground">
@@ -1893,45 +1878,83 @@ export function AiAssistant({
               ))}
             </div>
           )}
-          <Textarea
-            ref={promptInput}
-            aria-label={`向${assistantTitle}提问`}
-            rows={3}
-            onPaste={(event) => {
+          <div
+            onPasteCapture={(event) => {
               if (busy || comparison.length || mode === "explain" || !event.clipboardData.files.length)
                 return;
               event.preventDefault();
+              event.stopPropagation();
               void addFiles(Array.from(event.clipboardData.files));
             }}
-            style={{ height: composerHeight }}
-            placeholder={
-              running ? "追加排查要求…" : task?.intent === "按目标生成"
-                ? "描述要完成的目标…"
-                : mode === "explain"
-                  ? "输入一条 SELECT 语句…"
-                  : scope === "database"
-                    ? "描述数据库问题或输入 SQL…"
-                    : mode === "diagnose"
-                      ? "描述要排查的问题…"
-                      : "请输入要咨询的问题"
-            }
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            maxLength={running ? 1000 : 4000}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
-                event.preventDefault();
-                if (!event.repeat && prompt.trim()) void send();
-              }
-            }}
-          />
+          >
+            {!logs?.terminalId && (
+              <Textarea
+                ref={bindInput}
+                aria-label={promptLabel}
+                rows={3}
+                style={{ height: composerHeight }}
+                placeholder={
+                  running ? "追加排查要求…" : task?.intent === "按目标生成"
+                    ? "描述要完成的目标…"
+                    : mode === "explain"
+                      ? "输入一条 SELECT 语句…"
+                      : scope === "database"
+                        ? "描述数据库问题或输入 SQL…"
+                        : mode === "diagnose"
+                          ? "描述要排查的问题…"
+                          : "请输入要咨询的问题"
+                }
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                maxLength={running ? 1000 : 4000}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey &&
+                    !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                    event.preventDefault();
+                    if (!event.repeat && prompt.trim()) void send();
+                  }
+                }}
+              />
+            )}
+            {logs && (
+              <LogAttachment
+                key={logs.id}
+                draft={logs}
+                renderInline={logs.terminalId ? (tag) => (
+                  <Suspense fallback={<div style={{ height: composerHeight }} />}>
+                    <LogPrompt
+                      label={promptLabel}
+                      height={composerHeight}
+                      prompt={prompt}
+                      offset={logs.promptOffset}
+                      onReady={bindInput}
+                      onEdit={(text, offset) => {
+                        setPrompt(text);
+                        if (offset === undefined) {
+                          setLogs(undefined);
+                          focusPrompt();
+                        } else if (logs.promptOffset !== offset) {
+                          setLogs({ ...logs, promptOffset: offset });
+                        }
+                      }}
+                      onSend={() => { if (prompt.trim()) void send(); }}
+                    >
+                      {tag}
+                    </LogPrompt>
+                  </Suspense>
+                ) : undefined}
+                onChange={(next) => {
+                  setLogs((current) =>
+                    current?.id === logs.id ? next : current,
+                  );
+                  if (!next && prompt === logPrompt) setPrompt("");
+                  focusPrompt();
+                }}
+              />
+            )}
+          </div>
           <div className="ai-composer-toolbar">
-            {mode !== "explain" && !askOnly && (
+            {mode !== "explain" && allowFiles && (
               <>
                 <input
                   ref={fileInput}

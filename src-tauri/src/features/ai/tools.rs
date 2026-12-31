@@ -653,6 +653,14 @@ impl Registry {
             "parameters":{"type":"object","required":["source","conclusion"],"additionalProperties":false,
                 "properties":{"source":{"type":"string","enum":["knowledge","history","provided","clarify","unavailable"]},
                     "conclusion":{"type":"string"}}}}});
+            if request.diagnoses_logs() {
+                let schema = &mut answer["function"]["parameters"];
+                schema["properties"]["finding"] = json!({
+                    "type":"string","enum":["observation","cause","unresolved","blocked"],
+                    "description":"仅要求解释、禁止采集或未见异常用 observation；样本直接证明原因用 cause；需要澄清或确无可行路径用 blocked。只有现象或推测是 unresolved，应先调用相关工具核实。"
+                });
+                schema["required"] = json!(["source", "conclusion", "finding"]);
+            }
             let charts = request.context.charts();
             if !charts.is_empty() {
                 answer["function"]["parameters"]["properties"]["chart"] = json!({
@@ -920,7 +928,7 @@ impl Registry {
                     "排查结论格式无效"
                 );
                 if let Some(source) = plan.source {
-                    return direct_answer(&source, &conclusion, &plan.chart);
+                    return direct_answer(&source, &conclusion, &plan.chart, &plan.finding);
                 }
                 return Ok(
                     json!({"conclusion":conclusion,"metrics":plan.metrics,"note":plan.note,
@@ -940,6 +948,7 @@ impl Registry {
                 args["source"].as_str().context("缺少回答来源")?,
                 args["conclusion"].as_str().context("缺少回答")?,
                 &args["chart"],
+                &args["finding"],
             );
         }
         if calls.len() == 1 && calls[0].name == "finish_diagnosis" {
@@ -1158,7 +1167,7 @@ impl Registry {
     }
 }
 
-fn direct_answer(source: &str, text: &str, chart: &Value) -> Result<Value> {
+fn direct_answer(source: &str, text: &str, chart: &Value, finding: &Value) -> Result<Value> {
     ensure!(
         matches!(
             source,
@@ -1166,7 +1175,7 @@ fn direct_answer(source: &str, text: &str, chart: &Value) -> Result<Value> {
         ) && !text.trim().is_empty(),
         "直接回答格式无效"
     );
-    let mut answer = json!({"source":source,"conclusion":text});
+    let mut answer = json!({"source":source,"conclusion":text,"finding":finding});
     if !chart.is_null() {
         ensure!(source == "history", "只能引用当前会话历史图表");
         answer["chart"] = chart.clone();

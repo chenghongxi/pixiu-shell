@@ -1,5 +1,5 @@
 import type { AiAttachment } from "./ai-attachments";
-import type { LogSource } from "./log-analysis";
+import type { LogSource, LogSummary } from "./log-analysis";
 import { redactContext } from "./credentials";
 import { isAutomaticReadOnly } from "./diagnosis";
 export { redactContext, unsafeTemplate } from "./credentials";
@@ -46,6 +46,7 @@ export function scopeTerminalContext(
 export interface AiSnapshot extends TerminalContext {
   commandIntent?: (typeof commandIntent)[CommandTask["intent"]];
   attachments?: AiAttachment[];
+  logSummary?: LogSummary;
   mcpOnly?: boolean;
   comparison?: boolean;
   environmentId?: string;
@@ -74,6 +75,7 @@ export function approvedSnapshot(draft: AiSnapshot): AiSnapshot {
     draft.scope === "selection" &&
     (draft.action !== "custom" ||
       draft.attachments?.length ||
+      draft.logSummary ||
       draft.environmentId ||
       draft.mcpOnly)
   )
@@ -93,6 +95,7 @@ export function approvedSnapshot(draft: AiSnapshot): AiSnapshot {
   return {
     ...draft,
     ...scopeTerminalContext(draft, draft.scope),
+    logSummary: include.attachments ? draft.logSummary : undefined,
     attachments: include.attachments
       ? draft.attachments?.map((file) =>
           "text" in file ? { text: redactContext(file.text) } : file,

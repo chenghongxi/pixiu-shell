@@ -145,11 +145,12 @@ export function prepareLogPreview(rows: LogLine[]) {
 }
 
 type LogPreview = ReturnType<typeof prepareLogPreview>;
-type LogSummary = LogPreview["summary"];
+export type LogSummary = LogPreview["summary"];
 
 export type LogDraft = {
   id: string;
   terminalId?: string;
+  promptOffset?: number;
   row?: LogRow;
   range?: TimeRange;
   preview?: LogPreview;

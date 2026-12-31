@@ -8,6 +8,7 @@ import {
   prepareLogPreview,
   type LogDraft,
   type LogRow,
+  type LogSummary,
 } from "@/lib/log-analysis";
 import { resolveTimeRange, type TimeRange } from "@/lib/time-range";
 import { Button } from "./ui/button";
@@ -15,14 +16,38 @@ import { Input } from "./ui/input";
 import { useMessageScroller } from "./ui/message-scroller";
 import { TimeRangePicker } from "./ui/time-range-picker";
 
+export function LogSamples({ summary }: { summary: LogSummary }) {
+  return (
+    <div className="max-h-36 w-full divide-y overflow-auto text-xs leading-5 wrap-anywhere select-text">
+      <div className="text-muted-foreground">
+        去重后 {summary.unique} 组 · {logTime(summary)}
+      </div>
+      {summary.samples.map((s) => (
+        <div key={s.line} className="py-1">
+          <span className="text-muted-foreground">
+            第 {s.line}
+            {s.end !== s.line && `–${s.end}`} 行 · {s.count} 次
+            {s.first &&
+              ` · ${s.first}${s.last !== s.first ? ` 至 ${s.last}` : ""}`}
+          </span>
+          <pre className="whitespace-pre-wrap">{s.text}</pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function LogAttachment({
   draft,
   onChange,
+  renderInline,
 }: {
   draft: LogDraft;
   onChange: (draft?: LogDraft) => void;
+  renderInline?: (tag: React.ReactNode) => React.ReactNode;
 }) {
   const { row, preview } = draft;
+  const [expanded, setExpanded] = useState(false);
   const [first, setFirst] = useState(String(row?.line ?? 1));
   const [last, setLast] = useState(first);
   const [byTime, setByTime] = useState(false);
@@ -60,67 +85,64 @@ export function LogAttachment({
     }
   }
 
-  return (
-    <div className="space-y-1 px-2 pt-1 text-xs">
-      <div className="flex items-start gap-1">
-        <FileText className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-        {preview ? (
-          <details className="group min-w-0 flex-1">
-            <summary
-              className="flex h-6 cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground"
-              title="查看脱敏样本"
-            >
-              <span className="truncate">
-                {row ? row.host : "终端选区"} · {preview.summary.rows} 行 ·{" "}
-                {preview.summary.samples.length} 个样本
-              </span>
-              <ChevronRight className="size-3.5 shrink-0 group-open:rotate-90" />
-            </summary>
-            <div className="max-h-36 divide-y overflow-auto leading-5 wrap-anywhere select-text">
-              <div className="text-muted-foreground">
-                去重后 {preview.summary.unique} 组 · {logTime(preview.summary)}
-              </div>
-              {preview.summary.samples.map((s) => (
-                <div key={s.line} className="py-1">
-                  <span className="text-muted-foreground">
-                    第 {s.line}
-                    {s.end !== s.line && `–${s.end}`} 行 · {s.count} 次
-                    {s.first &&
-                      ` · ${s.first}${s.last !== s.first ? ` 至 ${s.last}` : ""}`}
-                  </span>
-                  <pre className="whitespace-pre-wrap">{s.text}</pre>
-                </div>
-              ))}
-            </div>
-          </details>
-        ) : (
-          <span className="min-w-0 flex-1 truncate leading-6">
-            {row?.host} · 会话日志
+  const tag = (
+    <div className="flex max-w-full items-center gap-0.5">
+      <FileText className="size-3 shrink-0 text-muted-foreground" />
+      {preview ? (
+        <button
+          type="button"
+          className="group flex h-5 min-w-0 cursor-pointer items-center gap-0.5 text-muted-foreground hover:text-foreground"
+          title={expanded ? "收起脱敏样本" : "查看脱敏样本"}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span className="truncate">
+            {row ? row.host : "终端选区"} · {preview.summary.rows} 行
           </span>
-        )}
-        {row && preview && (
-          <Button
-            type="button"
-            size="xs"
-            variant="link"
-            onClick={() => onChange({ ...draft, preview: undefined })}
-          >
-            调整范围
-          </Button>
-        )}
+          <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" />
+        </button>
+      ) : (
+        <span className="min-w-0 flex-1 truncate leading-6">
+          {row?.host} · 会话日志
+        </span>
+      )}
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="link"
+        className="size-4 text-muted-foreground hover:text-foreground"
+        title="移除日志"
+        aria-label="移除日志"
+        onClick={() => onChange()}
+      >
+        <X />
+      </Button>
+      {row && preview && (
         <Button
           type="button"
-          size="icon-xs"
+          size="xs"
           variant="link"
-          title="移除日志"
-          aria-label="移除日志"
-          onClick={() => onChange()}
+          className="ml-auto"
+          onClick={() => {
+            setExpanded(false);
+            onChange({ ...draft, preview: undefined });
+          }}
         >
-          <X />
+          调整范围
         </Button>
-      </div>
+      )}
+    </div>
+  );
+  return (
+    <div className={row ? "space-y-1 px-3 pb-1 text-xs" : "text-xs"}>
+      {renderInline ? renderInline(tag) : tag}
+      {preview && expanded && (
+        <div className={row ? undefined : "px-3 pb-1"}>
+          <LogSamples summary={preview.summary} />
+        </div>
+      )}
       {preview?.summary.truncated && (
-        <p className="text-muted-foreground">样本有截断或缺行</p>
+        <p className="w-full text-muted-foreground">样本有截断或缺行</p>
       )}
       {!preview && row && (
         <>

@@ -308,15 +308,30 @@ pub(super) async fn run(
             return partial(channel, &request, "本次未取得有效采样，请稍后重试。");
         }
         if let Some(args) = plan.get("read") {
-            if let Err(error) = request.context.pages.read(args) {
-                if request
-                    .context
-                    .retry(&format!("{error}，请使用已读材料或核对本轮编号。"))
+            let (handle, calls, pending) = match request.context.pages.batch(args) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    if request
+                        .context
+                        .retry(&format!("{error}，请使用已读材料或核对本轮编号。"))
+                    {
+                        continue;
+                    }
+                    return partial(channel, &request, "无法读取指定片段，已停止重复请求。");
+                }
+            };
+            if let Some(label) = pending {
+                let step = json!({"name":"tool_output_read","kind":"document",
+                    "callId":handle,"label":label,"command":label});
+                if gateway
+                    .approve(&mut request, &[step], &Value::Null)
+                    .await?
+                    .is_empty()
                 {
                     continue;
                 }
-                return partial(channel, &request, "无法读取指定片段，已停止重复请求。");
             }
+            request.context.pages.read(handle, calls);
             request.context.guidance.clear();
             channel.send(
                 json!({"eventType":"status","payload":{"message":"正在分析本轮材料片段…"}}),
@@ -341,19 +356,19 @@ pub(super) async fn run(
         }
         if let Some(text) = plan["conclusion"].as_str() {
             ensure!(!text.trim().is_empty(), "AI 未返回排查结论");
+            let missing = request.investigation_gap(&plan);
+            if let Some(reason) = missing
+                && plan["finding"] != "blocked"
+                && !request.final_only && !gateway.restricted && !request.comparison
+                && !gateway.clock.summarizing() && !request.context.correcting()
+                && followups < 2
+                && request.context.retry(&format!("{reason} 尊重用户的采集限制。仅在原目标、时间和授权范围内补查未尝试的直接证据；没有新路径时用 blocked 说明限制，不重复采集。"))
+            {
+                followups += 1;
+                channel.send(json!({"eventType":"status","payload":{"message":"正在补查原因…","detail":reason}}))?;
+                continue;
+            }
             if request.context.has_results() {
-                let missing = request.context.investigation_gap(&plan);
-                if let Some(reason) = missing
-                    && plan["finding"] != "blocked"
-                    && !request.final_only && !gateway.restricted && !request.comparison
-                    && !gateway.clock.summarizing() && !request.context.correcting()
-                    && followups < 2
-                    && request.context.retry(&format!("{reason} 仅在原目标、时间和授权范围内补查未尝试的直接证据；没有新路径时用 partial 和 blocked 说明限制，不重复采集。"))
-                {
-                    followups += 1;
-                    channel.send(json!({"eventType":"status","payload":{"message":"正在补查原因…","detail":reason}}))?;
-                    continue;
-                }
                 let (metrics, rejected) = request.context.metrics(&plan);
                 let note = (rejected > 0).then(|| {
                     format!(
@@ -381,6 +396,14 @@ pub(super) async fn run(
                     state.evidence.conclude(&request, &plan, gap.is_some());
                 }
                 return Ok(());
+            }
+            if missing.is_some() {
+                return publish(
+                    channel,
+                    json!({"content":text}),
+                    "partial",
+                    Some("仅分析了提供的材料，尚未通过现场采集核实原因"),
+                );
             }
             if plan["source"].is_string() {
                 if plan["source"] == "unavailable" {
@@ -511,6 +534,38 @@ struct Gateway<'a> {
 }
 
 impl Gateway<'_> {
+    async fn approve(
+        &mut self,
+        request: &mut AiRequest,
+        steps: &[Value],
+        reason: &Value,
+    ) -> Result<Vec<String>> {
+        let waiting = Instant::now();
+        let selected = self
+            .state
+            .pending
+            .ask(
+                request.request_id,
+                self.channel,
+                json!({"steps":steps,"reason":reason}),
+            )
+            .await?;
+        self.clock.paused += waiting.elapsed();
+        ensure!(
+            selected
+                .iter()
+                .all(|id| steps.iter().any(|s| s["callId"] == *id)),
+            "审批调用已失效"
+        );
+        if selected.is_empty() && request.context.has_results() {
+            self.restricted = true;
+            request.final_only = true;
+            request.context.guidance =
+                "用户拒绝了本次授权。仅根据已有证据回答，说明未能核实的部分，不再采集。".into();
+        }
+        Ok(selected)
+    }
+
     async fn observe(
         &mut self,
         request: &mut AiRequest,
@@ -615,7 +670,6 @@ impl Gateway<'_> {
     ) -> Result<bool> {
         let (state, initial, channel) = (self.state, self.initial, self.channel);
         let budget = &mut self.budget;
-        let id = request.request_id;
         let proposed = plan["steps"].as_array().context("工具计划无效")?;
         let mut reused = std::collections::BTreeSet::new();
         let mut excluded = 0;
@@ -679,9 +733,6 @@ impl Gateway<'_> {
             eligible.retain(|s| s["name"] == "get_system_info");
         }
         let automatic = |step: &Value| policy::automatic(step, initial, registry);
-        if eligible.iter().all(automatic) {
-            request.context.prioritize(&mut eligible);
-        }
         if request.comparison {
             let count = eligible.len();
             eligible.retain(|s| {
@@ -697,9 +748,15 @@ impl Gateway<'_> {
                 return Ok(true);
             }
         }
-        let mut steps = budget.propose(&eligible, initial.ai_agent_limit)?;
+        let filtered = before - eligible.len();
+        let (mut steps, needs_approval, pending) = budget.next_batch(
+            eligible,
+            initial.ai_agent_limit,
+            automatic,
+            &request.context,
+        )?;
         let deferred =
-            before - eligible.len() + request.context.focus(&mut steps, initial.ai_agent_limit);
+            filtered + pending + request.context.focus(&mut steps, initial.ai_agent_limit);
         if steps.is_empty() && deferred > 0 && request.context.has_results() {
             request.context.guidance.push_str(
                 "探索预算已用完，未执行无直接证据关联的新方向。请说明原问题中哪些部分无法核实。",
@@ -729,37 +786,15 @@ impl Gateway<'_> {
             request.final_only = true;
             return Ok(true);
         }
-        let (auto, pending): (Vec<_>, Vec<_>) = steps.iter().partition(|step| automatic(step));
-        let execution_approved = !pending.is_empty();
-        if execution_approved {
-            let labels = auto.iter().map(|step| &step["label"]).collect::<Vec<_>>();
-            let waiting = Instant::now();
-            let mut selected = state
-                .pending
-                .ask(
-                    id,
-                    channel,
-                    json!({"steps":pending,"automatic":labels,"reason":plan["reason"]}),
-                )
-                .await?;
-            self.clock.paused += waiting.elapsed();
+        if needs_approval {
+            let selected = self.approve(request, &steps, &plan["reason"]).await?;
             if selected.is_empty() {
-                return Ok(false);
+                return Ok(request.final_only);
             }
-            ensure!(
-                selected
-                    .iter()
-                    .all(|id| pending.iter().any(|s| s["callId"] == *id)),
-                "审批调用已失效"
-            );
-            selected.extend(
-                auto.into_iter()
-                    .filter_map(|s| s["callId"].as_str().map(str::to_owned)),
-            );
             steps.retain(|step| {
                 let keep = selected.iter().any(|id| step["callId"] == *id);
                 if !keep {
-                    budget.reject(step);
+                    self.budget.reject(step);
                     self.restricted = true;
                 }
                 keep
@@ -907,7 +942,7 @@ impl Gateway<'_> {
         if request.comparison {
             self.restricted |= batch.withhold_private();
         } else {
-            batch.stage(&mut request.context.pages);
+            batch.stage(&mut request.context.pages, needs_approval);
         }
         let observations = batch.entries;
         recheck(state, request, initial).await?;
@@ -982,7 +1017,7 @@ impl Gateway<'_> {
                 .push_str("连续两批未取得可用样本，停止扩展查询，按原问题说明已知事实与证据缺口。");
         }
         channel.send(json!({"eventType":"approved","payload":{
-            "executionApproved":execution_approved,
+            "executionApproved":needs_approval,
             "evidence":request.context.evidence(),"meters":views.visible_meters(),
             "tables":views.tables,"services":views.services,"relations":request.context.derived,"memory":request.context.memory(),"references":request.context.references(),
             "summaryOnly":request.context.summary_only(),

@@ -25,6 +25,7 @@ export function AiCommandApproval({
   visible: boolean;
 }) {
   const [skipped, setSkipped] = useState<string[]>([]);
+  const sharing = approval.steps[0]?.kind === "document";
   const explain = approval.steps[0]?.name === "mysql_explain";
   const external = approval.steps.some((step) => step.name.startsWith("mcp_"));
   const review = approval.steps.some((step) => step.kind === "review");
@@ -41,7 +42,7 @@ export function AiCommandApproval({
     <section
       ref={panel}
       tabIndex={-1}
-      aria-label="确认执行命令"
+      aria-label={sharing ? "共享脱敏材料" : "确认执行命令"}
       className="grid min-w-0 gap-2 rounded-lg border border-border p-3 text-xs outline-none"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
@@ -52,13 +53,15 @@ export function AiCommandApproval({
       <div className="flex min-w-0 items-center gap-1.5">
         <TerminalSquare className="size-3.5 shrink-0" />
         <strong className="shrink-0 font-medium">
-          {explain
-            ? "查看执行计划"
-            : review
-              ? "核对未验证的命令"
-              : external
-                ? "确认工具调用"
-                : "执行只读命令"}
+          {sharing
+            ? "共享脱敏材料"
+            : explain
+              ? "查看执行计划"
+              : review
+                ? "核对未验证的命令"
+                : external
+                  ? "确认工具调用"
+                  : "执行只读命令"}
         </strong>
         <span className="truncate text-muted-foreground" title={source}>
           {source}
@@ -131,7 +134,8 @@ export function AiCommandApproval({
           disabled={!selected.length}
           onClick={() => approval.finish(selected)}
         >
-          执行并回传{approval.steps.length > 1 && ` (${selected.length})`}
+          {sharing ? "允许读取" : "执行并回传"}
+          {approval.steps.length > 1 && ` (${selected.length})`}
         </Button>
       </div>
     </section>

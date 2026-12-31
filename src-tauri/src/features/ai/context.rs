@@ -376,7 +376,9 @@ impl Context {
             if item.origin != Origin::Failure
                 && item.text.chars().count() > 800
                 && item.step["pages"].is_null()
-                && let Some(meta) = self.pages.store("工具结果".into(), &item.text)
+                && let Some(meta) = self
+                    .pages
+                    .store("工具结果".into(), item.text.clone(), false)
             {
                 item.step["pages"] = meta;
             }

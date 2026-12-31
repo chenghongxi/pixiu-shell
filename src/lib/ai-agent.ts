@@ -10,7 +10,7 @@ export interface ToolStep {
   arguments?: Record<string, unknown>;
   label: string;
   command: string;
-  kind: "builtin" | "freeform" | "review" | "mcp" | "snapshot";
+  kind: "builtin" | "freeform" | "review" | "mcp" | "snapshot" | "document";
   builtinMcp?: boolean;
 }
 
@@ -103,7 +103,7 @@ type RuntimeEvent =
   | {
       eventType: "approval_required";
       ticket: string;
-      payload: { steps: ToolStep[]; automatic: string[]; reason: string };
+      payload: { steps: ToolStep[]; reason: string | null };
     };
 
 // One channel per run. The desktop runtime owns execution, budgets and cancellation.
@@ -295,21 +295,22 @@ export async function runAgent(
       }
       case "approval_required": {
         checkSource(initial);
-        const { steps, automatic, reason } = event.payload;
-        const message = [
-          redactContext(reason ?? ""),
-          automatic.length ? `确认后还将自动执行：${automatic.join("、")}` : "",
-          steps.some((step) => step.kind === "mcp" && !step.builtinMcp)
-            ? "以下外部工具可能修改数据。确认后将向对应 MCP 服务发送列出的参数。"
-            : "",
-          "确认后，所选操作的脱敏结果将发送给模型，不再单独确认。",
-        ]
-          .filter(Boolean)
-          .join("\n");
+        const { steps, reason } = event.payload;
+        const message =
+          steps[0]?.kind === "document"
+            ? "仅本轮允许模型按需读取这份材料的脱敏片段，不会执行新命令。"
+            : [
+                redactContext(reason ?? ""),
+                steps.some((step) => step.kind === "mcp" && !step.builtinMcp)
+                  ? "以下外部工具可能修改数据。确认后将向对应 MCP 服务发送列出的参数。"
+                  : "",
+                "确认后，所选操作的脱敏结果将发送给模型，不再单独确认。",
+              ]
+                .filter(Boolean)
+                .join("\n");
         const waiting = performance.now();
         const approved = await confirm(steps, signal, message);
         timing.approval += Math.round(performance.now() - waiting);
-        if (!approved.length) stopped = "已拒绝执行命令";
         if (closed || signal.aborted) return;
         checkSource(initial);
         await command("ai_respond", {
