@@ -2633,7 +2633,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                     active={!!monitoredMysql}
                     onClick={() => setMysqlMonitorId(monitoredMysql ? null : mysqlConnection.id)}
                   >
-                    <MonitorIcon />
+                    <MonitorIcon viewBox="0 2.5 22 22" />
                   </WorkspaceTool>
                   <div className="contents" ref={setDatabaseActions} />
                 </div>
@@ -2646,13 +2646,13 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                     </WorkspaceTool>
                     <WorkspaceTool label="文件管理" enabled={sshReady} active={!!fileSession}
                       onClick={() => setFilesOpen((open) => !open)}>
-                      <ObjectStorageFolderIcon />
+                      <ObjectStorageFolderIcon viewBox="1 0.5 22 22" />
                     </WorkspaceTool>
                   </div>
                   <div role="group" aria-label="主机诊断">
                     <WorkspaceTool label="主机监控" enabled={sshReady} active={monitorOpen}
                       onClick={() => setMonitorOpen((open) => !open)}>
-                      <MonitorIcon />
+                      <MonitorIcon viewBox="0 2.5 22 22" />
                     </WorkspaceTool>
                     <WorkspaceTool label="网络抓包" enabled={sshReady} active={capturePanelOpen}
                       onClick={() => setCaptureOpen((open) => !open)}>
@@ -2667,7 +2667,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   active={aiOpen}
                   onClick={() => setAiOpen((value) => !value)}
                 >
-                  <AssistantIcon />
+                  <AssistantIcon viewBox="0 -1 24 24" />
                 </WorkspaceTool>
               </div>
             </aside>
@@ -2726,7 +2726,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
           theme={resolvedTheme}
           position="top-right"
           closeButton
-          offset={{ top: 76, right: 16 }}
+          offset={{ top: 48, right: 48 }}
         />
       </div>
       <Dialog
