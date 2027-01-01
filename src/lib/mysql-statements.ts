@@ -1,18 +1,18 @@
-import { MySQL } from "@codemirror/lang-sql";
-import { formatDialect, mysql } from "sql-formatter";
+import { MySQL, PostgreSQL } from "@codemirror/lang-sql";
+import { formatDialect, mysql, postgresql } from "sql-formatter";
 
-export function formatMysqlSql(sql: string) {
+export function formatMysqlSql(sql: string, pg = false) {
   return formatDialect(sql, {
-    dialect: mysql,
+    dialect: pg ? postgresql : mysql,
     keywordCase: "upper",
     tabWidth: 2,
   });
 }
 
-export function mysqlStatements(sql: string) {
+export function mysqlStatements(sql: string, pg = false) {
   const statements: { sql: string; from: number; to: number; line: number }[] =
     [];
-  const tree = MySQL.language.parser.parse(sql);
+  const tree = (pg ? PostgreSQL : MySQL).language.parser.parse(sql);
   let line = 1;
   let newline = sql.indexOf("\n");
   for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
@@ -33,8 +33,8 @@ export function mysqlStatements(sql: string) {
   return statements;
 }
 
-export function mysqlExplainSql(sql: string) {
-  const statements = mysqlStatements(sql);
+export function mysqlExplainSql(sql: string, pg = false) {
+  const statements = mysqlStatements(sql, pg);
   if (
     statements.length !== 1 ||
     !/^(SELECT|WITH|INSERT|UPDATE|DELETE)\b/i.test(statements[0].sql.trim())

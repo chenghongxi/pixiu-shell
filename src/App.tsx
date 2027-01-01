@@ -98,6 +98,7 @@ import { DatabasesPage } from "@/components/DatabasesPage";
 import { DatabaseTree } from "@/components/databases/DatabaseTree";
 import { DatabaseTreeMenus } from "@/components/databases/DatabaseTreeMenus";
 import { useDatabaseConnections } from "@/lib/use-database-connections";
+import { databaseEngineLabel } from "@/lib/databases";
 import { HostTree } from "@/components/HostTree";
 import { GroupPath } from "@/components/GroupPath";
 import { ResourceListNotice } from "@/components/ResourceListNotice";
@@ -317,7 +318,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const [moveTarget, setMoveTarget] = useState("");
   const [movingHostSaving, setMovingHostSaving] = useState(false);
   const [revealRevision, setRevealRevision] = useState(0);
-  const [searchMode, setSearchMode] = useState<"all" | "terminal" | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [databaseTabSlot, setDatabaseTabSlot] =
     useState<HTMLDivElement | null>(null);
   const [databaseActions, setDatabaseActions] = useState<HTMLDivElement | null>(null);
@@ -684,7 +685,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     }
     try {
       const value = await command<LockStatus>("screen_lock");
-      setSearchMode(null);
+      setSearchOpen(false);
       setHostTreeMenu(null);
       setLockStatus(value);
     } catch (error) {
@@ -751,7 +752,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
         homeSearch.current.select();
         return;
       }
-      setSearchMode((mode) => (mode ? null : "all"));
+      setSearchOpen((open) => !open);
       return;
     }
     if (action === "settings") {
@@ -991,7 +992,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     }
     const target = item.target;
     if (target.mode === "mysql") {
-      const db = databases.connections.find((db) => db.engine === "mysql" && db.id === target.id && databaseAiScope(db) === target.historyScope);
+      const db = databases.connections.find((db) => db.id === target.id && databaseAiScope(db) === target.historyScope);
       if (!db) {
         toast.error("原数据库连接已变更，无法恢复此会话");
         return false;
@@ -1208,7 +1209,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
   const fileSession = filesOpen && activeSession?.target.mode !== "shell" ? activeSession : null;
   const monitorPanelOpen = monitorOpen && sshActive;
   const mysqlConnection =
-    ready && !lockStatus.locked && !databases.offline && view === "databases" && databases.active?.engine === "mysql"
+    ready && !lockStatus.locked && !databases.offline && view === "databases"
       ? databases.active
       : null;
   const aiDatabaseId = aiOpen ? mysqlConnection?.id : undefined;
@@ -1321,10 +1322,10 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
     selectedId,
     activeSession?.host.id,
   ]);
-  function searchEntries(terminalOnly = false) {
+  function searchEntries() {
     return connectionEntries({
       hosts,
-      databases: terminalOnly ? [] : databases.connections,
+      databases: databases.connections,
       sessions: sessions.map((session) => ({
         id: session.id,
         name: sessionTitle(session),
@@ -2505,7 +2506,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       getTerminal={() => undefined}
                       onClose={() => setAiOpen(false)}
                     />
-                    {databases.connections.filter((db) => db.engine === "mysql" && aiDatabases.includes(db.id)).map((db) => (
+                    {databases.connections.filter((db) => aiDatabases.includes(db.id)).map((db) => (
                     <AiAssistant
                       key={`database:${db.id}:${databaseAiScope(db)}`}
                       onResumeHandled={consumeAiResume}
@@ -2515,6 +2516,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       resume={aiResume?.destination === `database:${db.id}` && aiResume.item.target?.historyScope === databaseAiScope(db) ? aiResume.item : null}
                       scope="database"
                       database={db}
+                      schema={db.engine === "postgresql" && databases.selection?.connectionId === db.id
+                        ? databases.selection.target.database : undefined}
                       visible={aiDatabaseId === db.id}
                       onContinue={continueAiConversation}
                       getTerminal={() => undefined}
@@ -2619,15 +2622,8 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
               {mysqlConnection ? (
                 <div role="group" aria-label="数据库工具">
                   <WorkspaceTool
-                    label="终端"
-                    hint="打开终端（SSH / 本机）"
-                    onClick={() => setSearchMode("terminal")}
-                  >
-                    <TerminalSquare />
-                  </WorkspaceTool>
-                  <WorkspaceTool
-                    label="MySQL 监控"
-                    hint={`MySQL 监控：${mysqlConnection.name}`}
+                    label={`${databaseEngineLabel(mysqlConnection.engine)} 监控`}
+                    hint={`${databaseEngineLabel(mysqlConnection.engine)} 监控：${mysqlConnection.name}`}
                     active={!!monitoredMysql}
                     onClick={() => setMysqlMonitorId(monitoredMysql ? null : mysqlConnection.id)}
                   >
@@ -2707,12 +2703,11 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
             </span>
           </footer>
         </main>
-        {searchMode ? (
+        {searchOpen ? (
           <HostSearch
-            entries={searchEntries(searchMode === "terminal")}
-            onShell={searchMode === "terminal" ? newSystemShell : undefined}
+            entries={searchEntries()}
             onClose={() => {
-              setSearchMode(null);
+              setSearchOpen(false);
               if (view === "workspace")
                 requestAnimationFrame(() =>
                   terminalHandles.current.get(active)?.focus(),

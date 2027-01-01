@@ -4,14 +4,18 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use mysql::{Conn, OptsBuilder, SslOpts, Value, prelude::Queryable};
-use sqlparser::{dialect::MySqlDialect, parser::Parser, tokenizer::Token};
+use sqlparser::{
+    dialect::{Dialect, MySqlDialect},
+    parser::Parser,
+    tokenizer::Token,
+};
 use std::{
     borrow::Cow,
     time::{Duration, Instant},
 };
 
 const MAX_ROWS: usize = 1000;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 const DATABASES_SQL: &str = concat!(
     "SELECT s.SCHEMA_NAME AS `Database`, s.DEFAULT_CHARACTER_SET_NAME AS charset, ",
@@ -183,7 +187,7 @@ pub(super) fn stop(conn: &mut Conn, thread_id: u32) -> Result<()> {
     Ok(())
 }
 
-fn filter_clause(text: &str, order_by: bool) -> Result<String> {
+fn filter_clause(text: &str, order_by: bool, dialect: &dyn Dialect) -> Result<String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(String::new());
@@ -192,8 +196,7 @@ fn filter_clause(text: &str, order_by: bool) -> Result<String> {
         text.len() <= 16_384 && !text.contains('\\'),
         "条件过长或包含不支持的反斜杠，请使用标准 SQL 引号"
     );
-    let dialect = MySqlDialect {};
-    let mut parser = Parser::new(&dialect).try_with_sql(text)?;
+    let mut parser = Parser::new(dialect).try_with_sql(text)?;
     let normalized = if order_by {
         parser
             .parse_comma_separated(Parser::parse_order_by_expr)?
@@ -215,24 +218,22 @@ fn filter_clause(text: &str, order_by: bool) -> Result<String> {
     })
 }
 
-fn preview_sql(request: &InspectRequest) -> Result<String> {
-    let qualified = format!(
-        "{}.{}",
-        quote_identifier(&request.database)?,
-        quote_identifier(&request.table)?
-    );
-    let where_clause = filter_clause(&request.where_clause, false)?;
+pub(super) fn preview_sql(
+    request: &InspectRequest,
+    qualified: &str,
+    dialect: &dyn Dialect,
+) -> Result<String> {
+    let where_clause = filter_clause(&request.where_clause, false, dialect)?;
     if matches!(request.kind, InspectKind::Count) {
         return Ok(format!(
-            "SELECT CAST(COUNT(*) AS CHAR) AS total FROM {qualified}{where_clause}"
+            "SELECT COUNT(*) AS total FROM {qualified}{where_clause}"
         ));
     }
-    let order_by = filter_clause(&request.order_by, true)?;
-    let size = request.page_size.clamp(1, 1000);
-    let offset = u64::from(request.page) * u64::from(size);
+    let order_by = filter_clause(&request.order_by, true, dialect)?;
+    let limit = request.row_limit();
+    let offset = u64::from(request.page) * (limit - 1) as u64;
     Ok(format!(
-        "SELECT * FROM {qualified}{where_clause}{order_by} LIMIT {} OFFSET {offset}",
-        size + 1
+        "SELECT * FROM {qualified}{where_clause}{order_by} LIMIT {limit} OFFSET {offset}"
     ))
 }
 
@@ -286,7 +287,7 @@ pub(super) fn select_database(conn: &mut Conn, database: &str) -> Result<()> {
         .map_err(|error| anyhow::anyhow!("切换数据库失败：{error}"))
 }
 
-fn explain_select(sql: &str) -> Result<String> {
+pub(super) fn explain_select(sql: &str, dialect: &dyn Dialect) -> Result<String> {
     let sql = sql.trim();
     ensure!(
         sql.len() <= 16000
@@ -298,7 +299,7 @@ fn explain_select(sql: &str) -> Result<String> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("select")),
         "仅允许一条不含注释、变量或分号的 SELECT"
     );
-    let statements = Parser::parse_sql(&MySqlDialect {}, sql)?;
+    let statements = Parser::parse_sql(dialect, sql)?;
     let [sqlparser::ast::Statement::Query(query)] = statements.as_slice() else {
         anyhow::bail!("仅支持 SELECT 执行计划");
     };
@@ -312,7 +313,7 @@ fn explain_select(sql: &str) -> Result<String> {
 
 fn inspect_sql(request: &InspectRequest) -> Result<String> {
     Ok(match request.kind {
-        InspectKind::Explain => explain_select(&request.sql)?,
+        InspectKind::Explain => explain_select(&request.sql, &MySqlDialect {})?,
         InspectKind::Databases => DATABASES_SQL.into(),
         InspectKind::Overview => "SELECT VERSION() AS version, @@hostname AS hostname, @@port AS port, CURRENT_USER() AS user, @@character_set_server AS charset, @@collation_server AS collation, @@max_connections AS max_connections, @@read_only AS read_only".into(),
         InspectKind::GlobalStatus => concat!(
@@ -326,7 +327,14 @@ fn inspect_sql(request: &InspectRequest) -> Result<String> {
         InspectKind::Variables => "SHOW GLOBAL VARIABLES".into(),
         InspectKind::Tables => format!("SHOW FULL TABLES FROM {}", quote_identifier(&request.database)?),
         InspectKind::Objects => OBJECTS_SQL.into(),
-        InspectKind::Data | InspectKind::Count => preview_sql(request)?,
+        InspectKind::Data | InspectKind::Count => {
+            let qualified = format!(
+                "{}.{}",
+                quote_identifier(&request.database)?,
+                quote_identifier(&request.table)?
+            );
+            preview_sql(request, &qualified, &MySqlDialect {})?
+        }
         InspectKind::ForeignKeys | InspectKind::TableTriggers | InspectKind::Partitions | InspectKind::TableStatus => {
             table_metadata_sql(request.kind, &request.database, &request.table)?
         }
@@ -352,6 +360,7 @@ fn inspect_sql(request: &InspectRequest) -> Result<String> {
 
 #[test]
 fn explain_only_accepts_single_select() {
+    let explain_select = |sql: &str| explain_select(sql, &MySqlDialect {});
     assert_eq!(explain_select("SELECT 1").unwrap(), "EXPLAIN SELECT 1");
     for sql in [
         "EXPLAIN ANALYZE SELECT 1",
@@ -370,18 +379,25 @@ pub(super) fn inspect_on(conn: &mut Conn, request: &InspectRequest) -> Result<Qu
     if matches!(request.kind, InspectKind::Explain) {
         conn.query_drop("START TRANSACTION READ ONLY")?;
     }
-    // Data pages reserve one extra row to detect the next page without truncating.
-    let max_rows = if matches!(request.kind, InspectKind::Data) {
-        request.page_size.clamp(1, 1000) as usize + 1
-    } else {
-        MAX_ROWS
-    };
-    let mut output = run(conn, &sql, max_rows)?.remove(0);
-    if matches!(request.kind, InspectKind::Data)
-        && output.rows.len() > request.page_size.clamp(1, 1000) as usize
-    {
-        output.rows.pop();
-        output.has_more = true;
-    }
+    let mut output = run(conn, &sql, request.row_limit())?.remove(0);
+    request.trim_page(&mut output);
     Ok(output)
+}
+
+impl InspectRequest {
+    // Fetch one extra row on data pages to detect the next page.
+    pub(super) fn row_limit(&self) -> usize {
+        if matches!(self.kind, InspectKind::Data) {
+            (self.page_size as usize).clamp(1, MAX_ROWS) + 1
+        } else {
+            MAX_ROWS
+        }
+    }
+
+    pub(super) fn trim_page(&self, result: &mut QueryResult) {
+        if matches!(self.kind, InspectKind::Data) && result.rows.len() == self.row_limit() {
+            result.rows.pop();
+            result.has_more = true;
+        }
+    }
 }

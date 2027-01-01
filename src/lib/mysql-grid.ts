@@ -1,5 +1,10 @@
 import { RE2JS } from "re2js";
-import { mysqlCsv, quoteMysqlIdentifier, type MysqlResult } from "./databases";
+import {
+  mysqlCsv,
+  databaseDialect,
+  type DatabaseEngine,
+  type MysqlResult,
+} from "./databases";
 import { mysqlValueSql, type MysqlEditTarget } from "./mysql-data";
 
 export const mysqlFilterLabels = {
@@ -18,21 +23,27 @@ export type MysqlGridFilter = {
   value: string;
   values?: string[];
 };
-export function mysqlColumnFilterSql(filters: MysqlGridFilter[]) {
+export function mysqlColumnFilterSql(
+  filters: MysqlGridFilter[],
+  engine: DatabaseEngine,
+) {
+  const { quote, pg } = databaseDialect(engine);
+  const literal = (value: string) => mysqlValueSql(value, "", engine);
   return filters
     .map(({ column, op, value, values }) => {
-      const name = quoteMysqlIdentifier(column);
+      const name = quote(column);
       if (op === "isNull") return `${name} IS NULL`;
       if (op === "isNotNull") return `${name} IS NOT NULL`;
       if (op === "in")
-        return `${name} IN (${(values ?? value.split(/\r?\n/)).map((item) => mysqlValueSql(item)).join(", ")})`;
+        return `${name} IN (${(values ?? value.split(/\r?\n/)).map(literal).join(", ")})`;
+      const text = pg ? `CAST(${name} AS TEXT)` : name;
       if (op === "like" || op === "notLike") {
         const pattern = `%${value.replace(/[=%_]/g, "=$&")}%`;
-        return `${name} ${op === "like" ? "LIKE" : "NOT LIKE"} ${mysqlValueSql(pattern)} ESCAPE '='`;
+        return `${text} ${op === "like" ? "LIKE" : "NOT LIKE"} ${literal(pattern)} ESCAPE '='`;
       }
-      const operator =
-        op === "equals" ? "=" : op === "notEquals" ? "<>" : "REGEXP";
-      return `${name} ${operator} ${mysqlValueSql(value)}`;
+      if (op === "regex")
+        return `${text} ${pg ? "~" : "REGEXP"} ${literal(value)}`;
+      return `${name} ${op === "equals" ? "=" : "<>"} ${literal(value)}`;
     })
     .map((condition) => `(${condition})`)
     .join(" AND ");
@@ -194,15 +205,17 @@ export function mysqlGridExport(
       .join("\n");
   if (format === "sql") {
     if (!target) throw new Error("当前结果无法确定来源表，不能导出 SQL INSERT");
+    const { quote } = databaseDialect(target.engine);
     return rows
       .map(
         (row) =>
-          `INSERT INTO ${quoteMysqlIdentifier(target.database)}.${quoteMysqlIdentifier(target.table)} (${columns.map(quoteMysqlIdentifier).join(", ")}) VALUES (${row
+          `INSERT INTO ${quote(target.database)}.${quote(target.table)} (${columns.map(quote).join(", ")}) VALUES (${row
             .map((value, index) =>
               mysqlValueSql(
                 value,
                 target.columns.find((column) => column.name === columns[index])
                   ?.type,
+                target.engine,
               ),
             )
             .join(", ")});`,

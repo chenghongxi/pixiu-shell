@@ -17,7 +17,7 @@ export function readMysqlSample(result: MysqlResult, at: number): MysqlSample {
     }
   }
   const uptime = counters.get("uptime");
-  if (uptime == null) throw new Error("无法读取 MySQL 实例运行时间");
+  if (uptime == null) throw new Error("无法读取数据库实例运行时间");
   return {
     at,
     uptime,
@@ -45,9 +45,19 @@ export function mysqlRates(previous: MysqlSample, current: MysqlSample) {
   const rollbacks = delta("com_rollback");
   const requests = delta("innodb_buffer_pool_read_requests");
   const reads = delta("innodb_buffer_pool_reads");
+  const hits = delta("blocks_hit");
+  const disk = delta("blocks_read");
   return {
     at: current.at,
     qps: rate("questions"),
+    commits: rate("com_commit"),
+    rollbacks: rate("com_rollback"),
+    hits: rate("blocks_hit"),
+    disk: rate("blocks_read"),
+    returned: rate("rows_returned"),
+    inserted: rate("rows_inserted"),
+    updated: rate("rows_updated"),
+    deleted: rate("rows_deleted"),
     tps:
       commits != null && rollbacks != null
         ? (commits + rollbacks) / seconds
@@ -59,8 +69,10 @@ export function mysqlRates(previous: MysqlSample, current: MysqlSample) {
     update: rate("com_update"),
     delete: rate("com_delete"),
     hitRate:
-      requests && reads != null && reads <= requests
-        ? 100 * (1 - reads / requests)
-        : undefined,
+      hits != null && disk != null && hits + disk > 0
+        ? (100 * hits) / (hits + disk)
+        : requests && reads != null && reads <= requests
+          ? 100 * (1 - reads / requests)
+          : undefined,
   };
 }

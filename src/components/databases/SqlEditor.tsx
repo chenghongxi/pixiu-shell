@@ -5,18 +5,20 @@ import { basicSetup } from "codemirror";
 import { Compartment, EditorState, Prec, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
-import { MySQL, sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, sql } from "@codemirror/lang-sql";
+import { useDatabaseDialect } from "@/lib/databases";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { mysqlStatements } from "@/lib/mysql-statements";
 
-const statements = StateField.define({
-  create: (state) => mysqlStatements(state.doc.toString()),
-  update: (value, transaction) =>
-    transaction.docChanged
-      ? mysqlStatements(transaction.newDoc.toString())
-      : value,
-});
+const statementField = (pg: boolean) =>
+  StateField.define({
+    create: (state) => mysqlStatements(state.doc.toString(), pg),
+    update: (value, transaction) =>
+      transaction.docChanged
+        ? mysqlStatements(transaction.newDoc.toString(), pg)
+        : value,
+  });
 const markerRoots = new WeakMap<Node, Root>();
 class RunStatementMarker extends WidgetType {
   private readonly statement: string;
@@ -75,7 +77,8 @@ const theme = EditorView.theme({
   ".cm-content": { caretColor: "var(--foreground)", padding: "8px 0" },
   ".cm-line": { padding: "0 8px" },
   ".dark &": {
-    "--sql-selection": "color-mix(in srgb, var(--primary) 34%, var(--card-solid))",
+    "--sql-selection":
+      "color-mix(in srgb, var(--primary) 34%, var(--card-solid))",
   },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection":
     { backgroundColor: "var(--sql-selection, var(--active)) !important" },
@@ -101,6 +104,7 @@ const highlighting = syntaxHighlighting(
 );
 
 export function SqlPreview({ value }: { value: string }) {
+  const { pg } = useDatabaseDialect();
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!root.current) return;
@@ -110,14 +114,14 @@ export function SqlPreview({ value }: { value: string }) {
       extensions: [
         theme,
         highlighting,
-        sql({ dialect: MySQL }),
+        sql({ dialect: pg ? PostgreSQL : MySQL }),
         EditorView.lineWrapping,
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
       ],
     });
     return () => editor.destroy();
-  }, [value]);
+  }, [value, pg]);
   return <div ref={root} className="min-h-0 flex-1 overflow-hidden" />;
 }
 
@@ -143,6 +147,8 @@ export function SqlEditor({
   const root = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const language = useRef(new Compartment());
+  const { pg } = useDatabaseDialect();
+  const dialect = pg ? PostgreSQL : MySQL;
   const editable = useRef(new Compartment());
   const change = useEffectEvent(onChange);
   const execute = useEffectEvent(onExecute);
@@ -153,6 +159,7 @@ export function SqlEditor({
   useEffect(() => {
     if (!root.current) return;
     const start = initial();
+    const statements = statementField(pg);
     const runWidgets = (state: EditorState) =>
       Decoration.set(
         state.field(statements).map((statement) =>
@@ -185,7 +192,7 @@ export function SqlEditor({
             role: "textbox",
             "aria-multiline": "true",
           }),
-          language.current.of(sql({ dialect: MySQL })),
+          language.current.of(sql({ dialect })),
           editable.current.of(EditorView.editable.of(!start.disabled)),
           Prec.highest(
             keymap.of([
@@ -218,7 +225,7 @@ export function SqlEditor({
       view.current = null;
       editor.destroy();
     };
-  }, []);
+  }, [pg, dialect]);
   useEffect(() => {
     const editor = view.current;
     if (editor && editor.state.doc.toString() !== value) {
@@ -233,7 +240,7 @@ export function SqlEditor({
     view.current?.dispatch({
       effects: language.current.reconfigure(
         sql({
-          dialect: MySQL,
+          dialect,
           defaultSchema: database || undefined,
           schema: database
             ? {
@@ -245,7 +252,7 @@ export function SqlEditor({
         }),
       ),
     });
-  }, [database, tableNames, tableFields]);
+  }, [database, tableNames, tableFields, dialect]);
   useEffect(() => {
     const editor = view.current;
     editor?.dispatch({

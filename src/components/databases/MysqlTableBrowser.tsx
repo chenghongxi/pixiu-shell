@@ -21,7 +21,7 @@ import { errorMessage } from "@/lib/api";
 import { startQueryTimer } from "@/lib/mysql-history";
 import {
   mysqlInspect,
-  quoteMysqlIdentifier,
+  useDatabaseDialect,
   type DatabaseTarget,
   type MysqlResult,
   type MysqlTableView,
@@ -271,12 +271,13 @@ export function MysqlTableBrowser({
   readOnly?: boolean;
 }) {
   const [result, setResult] = useState<MysqlResult | null>(null);
+  const { quote, engine } = useDatabaseDialect();
   const [columns, setColumns] = useState<MysqlColumn[]>([]);
   const [completeStructure, setCompleteStructure] = useState(false);
   const editTarget = useMemo(
     () =>
-      readOnly || !completeStructure ? undefined : { database, table, columns },
-    [readOnly, completeStructure, database, table, columns],
+      readOnly || !completeStructure ? undefined : { engine, database, table, columns },
+    [readOnly, completeStructure, database, table, columns, engine],
   );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -305,12 +306,6 @@ export function MysqlTableBrowser({
     useState<HTMLDivElement | null>(null);
   const historyKey = `pixiu-mysql-conditions:${JSON.stringify([connectionId, database, table])}`;
   const dirty = useRef(false);
-  const generation = useRef(0);
-  const structure = useRef<{
-    key: string;
-    promise: Promise<MysqlResult>;
-  } | null>(null);
-  const available = useRef(enabled);
   const onApplyRef = useRef(onApply);
   const onDirtyRef = useRef(onDirty);
   const whereRef = useRef(where);
@@ -343,9 +338,9 @@ export function MysqlTableBrowser({
     size,
     filter.where,
     filter.order,
+    engine,
   );
   useLayoutEffect(() => {
-    available.current = enabled;
     onApplyRef.current = onApply;
     onDirtyRef.current = onDirty;
     whereRef.current = where;
@@ -360,16 +355,16 @@ export function MysqlTableBrowser({
     dirty.current = value;
     onDirtyRef.current(value);
   }, []);
-  const runGuarded = useCallback((action: () => void) => {
+  const guard = useCallback((action: () => void) => {
     if (busyRef.current || !enabledRef.current) return;
     if (dirty.current) setDiscard(() => action);
     else action();
   }, []);
   const loadFilterValues = useCallback(
     async (column: string) => {
-      const name = quoteMysqlIdentifier(column);
+      const name = quote(column);
       const output = await runSql(
-        `SELECT ${name}, COUNT(*) FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
+        `SELECT ${name}, COUNT(*) FROM ${quote(database)}.${quote(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
         { maxRows: 500 },
       );
       if (!output?.[0]) throw new Error("筛选值未能加载，请重试");
@@ -377,30 +372,25 @@ export function MysqlTableBrowser({
         .map((row) => row[0])
         .filter((value): value is string => value !== null);
     },
-    [runSql, database, table],
+    [runSql, database, table, quote],
   );
-  function guard(action: () => void) {
-    if (busy || !enabled) return;
-    if (dirty.current) setDiscard(() => action);
-    else action();
-  }
   const refreshGrid = useCallback(() => {
-    runGuarded(() => setRevision((value) => value + 1));
-  }, [runGuarded]);
+    guard(() => setRevision((value) => value + 1));
+  }, [guard]);
   const handleSort = useCallback(
     (name: string, direction: "ASC" | "DESC") => {
-      runGuarded(() => {
-        const next = `${quoteMysqlIdentifier(name)} ${direction}`;
+      guard(() => {
+        const next = `${quote(name)} ${direction}`;
         setOrder(next);
         setFilter((value) => ({ ...value, order: next }));
         setPage(1);
       });
     },
-    [runGuarded],
+    [guard, quote],
   );
   const handleFilter = useCallback(
     (expression: string) => {
-      runGuarded(() => {
+      guard(() => {
         const current = whereRef.current;
         const next = current.trim()
           ? `(${current.trim()}) AND (${expression})`
@@ -410,16 +400,13 @@ export function MysqlTableBrowser({
         setPage(1);
       });
     },
-    [runGuarded],
+    [guard],
   );
   const reportBrowse = useEffectEvent(onBrowse);
   useEffect(() => {
     if (!enabled || !visible || dirty.current) return;
     if (loadedData.current === dataKey) return;
-    const id = ++generation.current;
     let disposed = false;
-    let followUpFrame = 0;
-    let followUpTimer = 0;
     const options = {
       whereClause: filter.where,
       orderBy: filter.order,
@@ -430,130 +417,63 @@ export function MysqlTableBrowser({
         setError("");
       }
     });
-    const structureKey = JSON.stringify([connectionId, database, table]);
-    if (structure.current?.key !== structureKey) {
-      structure.current = null;
-      appliedStructure.current = "";
-      setCompleteStructure(false);
-    }
+    const structureKey = JSON.stringify([connectionId, database, table, revision]);
     const elapsed = startQueryTimer();
-    void mysqlInspect(
-      connectionId,
-      "data",
-      database,
-      table,
-      page - 1,
-      size,
-      options,
-    )
-      .then((data) => {
-        if (!disposed && available.current && id === generation.current) {
-          loadedData.current = dataKey;
-          reportBrowse(lastSql, data.elapsedMs);
-          setResult(data);
-          setAppliedFilter({ where: filter.where, order: filter.order });
+    void Promise.all([
+      mysqlInspect(connectionId, "data", database, table, page - 1, size, options),
+      appliedStructure.current === structureKey
+        ? undefined
+        : mysqlInspect(connectionId, "columns", database, table).catch(() => null),
+    ])
+      .then(([data, details]) => {
+        if (disposed) return;
+        if (details !== undefined) {
+          appliedStructure.current = details ? structureKey : "";
+          setColumns(details ? mysqlColumns(details) : []);
+          setCompleteStructure(!!details && !details.truncated);
         }
-        return data;
+        loadedData.current = dataKey;
+        reportBrowse(lastSql, data.elapsedMs);
+        setResult(data);
+        setAppliedFilter({ where: filter.where, order: filter.order });
       })
       .catch((value) => {
-        if (!disposed && id === generation.current) {
-          const message = errorMessage(value);
-          reportBrowse(lastSql, elapsed(), message);
-          setResult(null);
-          setError(message);
-        }
-        throw value;
+        if (disposed) return;
+        const message = errorMessage(value);
+        reportBrowse(lastSql, elapsed(), message);
+        loadedData.current = "";
+        setResult(null);
+        setError(message);
       })
       .finally(() => {
-        if (!disposed && id === generation.current) setBusy(false);
-      })
-      .then(() => {
-        if (disposed || id !== generation.current) return;
-        if (
-          appliedStructure.current === structureKey &&
-          loadedCount.current === countKey
-        ) {
-          return;
-        }
-        const runFollowUps = async () => {
-          if (disposed || id !== generation.current) return;
-          if (structure.current?.key !== structureKey) {
-            const promise = mysqlInspect(
-              connectionId,
-              "columns",
-              database,
-              table,
-            ).catch((error) => {
-              if (structure.current?.promise === promise)
-                structure.current = null;
-              throw error;
-            });
-            structure.current = { key: structureKey, promise };
-          }
-          const structureRequest = structure.current;
-          if (
-            structureRequest &&
-            appliedStructure.current !== structureKey
-          ) {
-            try {
-              const details = await structureRequest.promise;
-              if (
-                !disposed &&
-                available.current &&
-                structureRequest.key === structureKey &&
-                appliedStructure.current !== structureKey
-              ) {
-                appliedStructure.current = structureKey;
-                setColumns(mysqlColumns(details));
-                setCompleteStructure(!details.truncated);
-              }
-            } catch {
-              if (!disposed && structureRequest.key === structureKey) {
-                setCompleteStructure(false);
-              }
-            }
-          }
-          if (disposed || id !== generation.current) return;
-          if (loadedCount.current === countKey) return;
-          try {
-            const count = await mysqlInspect(
-              connectionId,
-              "count",
-              database,
-              table,
-              0,
-              100,
-              { whereClause: filter.where },
-            );
-            if (!disposed) {
-              loadedCount.current = countKey;
-              setTotal(count.rows[0]?.[0] ?? "0");
-              setCountError("");
-            }
-          } catch (value) {
-            if (!disposed) {
-              setTotal("0");
-              setCountError(errorMessage(value));
-            }
-          }
-        };
-        const startFollowUps = () => {
-          followUpTimer = window.setTimeout(() => {
-            void runFollowUps();
-          }, 0);
-        };
-        if (typeof requestAnimationFrame === "function") {
-          followUpFrame = requestAnimationFrame(startFollowUps);
-        } else {
-          startFollowUps();
-        }
-      }, () => {});
+        if (!disposed) setBusy(false);
+      });
     return () => {
       disposed = true;
-      if (followUpFrame) cancelAnimationFrame(followUpFrame);
-      if (followUpTimer) window.clearTimeout(followUpTimer);
     };
-  }, [connectionId, database, table, page, size, filter.where, filter.order, revision, enabled, visible, dataKey, countKey, lastSql]);
+  }, [connectionId, database, table, page, size, filter.where, filter.order, revision, enabled, visible, dataKey, lastSql]);
+  useEffect(() => {
+    if (!enabled || !visible || !result || loadedData.current !== dataKey || loadedCount.current === countKey) return;
+    let disposed = false;
+    void mysqlInspect(connectionId, "count", database, table, 0, 100, {
+      whereClause: filter.where,
+    }).then(
+      (count) => {
+        if (disposed) return;
+        loadedCount.current = countKey;
+        setTotal(count.rows[0]?.[0] ?? "0");
+        setCountError("");
+      },
+      (value) => {
+        if (disposed) return;
+        setTotal("0");
+        setCountError(errorMessage(value));
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [connectionId, database, table, filter.where, enabled, visible, result, dataKey, countKey]);
   useEffect(() => {
     if (view === "data") return;
     queueMicrotask(() => {
@@ -612,17 +532,7 @@ export function MysqlTableBrowser({
                 ),
               ];
             }}
-            loadValues={async (column) => {
-              const name = quoteMysqlIdentifier(column);
-              const output = await runSql(
-                `SELECT ${name}, COUNT(*) FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} GROUP BY ${name} ORDER BY COUNT(*) DESC LIMIT 500;`,
-                { maxRows: 500 },
-              );
-              if (!output?.[0]) throw new Error("筛选值未能加载，请重试");
-              return output[0].rows
-                .map((row) => row[0])
-                .filter((value): value is string => value !== null);
-            }}
+            loadValues={loadFilterValues}
             onApply={(expression) => {
               guard(() => {
                 setWhere(expression);

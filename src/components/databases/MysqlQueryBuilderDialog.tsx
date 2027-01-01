@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Check, X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { quoteMysqlIdentifier } from "@/lib/databases";
+import { useDatabaseDialect } from "@/lib/databases";
 import {
   mysqlColumnFilterSql,
   mysqlFilterLabels,
@@ -58,6 +58,7 @@ export function MysqlQueryBuilderDialog({
     () => [...new Set(columns.filter(Boolean))],
     [columns],
   );
+  const { engine, quote } = useDatabaseDialect();
   function apply() {
     if (!columnOptions.length) {
       setError("暂无可用字段");
@@ -72,7 +73,7 @@ export function MysqlQueryBuilderDialog({
       }
       onApply(
         orderRows
-          .map((row) => `${quoteMysqlIdentifier(row.column)} ${row.direction}`)
+          .map((row) => `${quote(row.column)} ${row.direction}`)
           .join(", "),
       );
       onClose();
@@ -109,7 +110,7 @@ export function MysqlQueryBuilderDialog({
       }
       filters.push(filter);
     }
-    onApply(mysqlColumnFilterSql(filters));
+    onApply(mysqlColumnFilterSql(filters, engine));
     onClose();
   }
   function addRow() {

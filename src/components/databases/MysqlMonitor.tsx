@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { mysqlInspect, type DatabaseConnection } from "@/lib/databases";
+import {
+  mysqlInspect,
+  databaseDialect,
+  type DatabaseConnection,
+} from "@/lib/databases";
 import {
   mysqlRates,
   readMysqlSample,
@@ -107,6 +111,7 @@ export function MysqlMonitor({
   onClose: () => void;
 }) {
   const { samples, error } = useSamples(connection.id);
+  const { pg, label } = databaseDialect(connection.engine);
   const latest = samples.at(-1);
   const rates = samples
     .slice(1)
@@ -120,11 +125,11 @@ export function MysqlMonitor({
   ]);
   const hit = rates.at(-1)?.hitRate;
   return (
-    <section className="ai-panel monitor-panel" aria-label="MySQL 监控">
+    <section className="ai-panel monitor-panel" aria-label={`${label} 监控`}>
       <header>
         <div>
           <MonitorIcon />
-          <strong>MySQL 监控</strong>
+          <strong>{label} 监控</strong>
           <span title={connection.name}>{connection.name}</span>
         </div>
         <div className="monitor-actions">
@@ -163,8 +168,13 @@ export function MysqlMonitor({
               value={latest?.connected?.toLocaleString() ?? "-"}
             />
             <Metric
-              label="慢查询累计"
-              value={latest?.slow?.toLocaleString() ?? "-"}
+              label={pg ? "死锁累计" : "慢查询累计"}
+              value={
+                (pg
+                  ? latest?.counters.get("deadlocks")
+                  : latest?.slow
+                )?.toLocaleString() ?? "-"
+              }
             />
             <Metric
               label="缓冲池命中率"
@@ -172,51 +182,89 @@ export function MysqlMonitor({
             />
           </div>
           <Trend
-            title="连接与活跃线程"
+            title={pg ? "连接与活跃会话" : "连接与活跃线程"}
             labels={labels}
             lines={[
               ["连接数", points.map((s) => s.connected)],
-              ["活跃线程", points.map((s) => s.running)],
+              [pg ? "活跃会话" : "活跃线程", points.map((s) => s.running)],
             ]}
           />
-          <Trend
-            title="实时性能"
-            labels={labels}
-            lines={[
-              ["QPS", rates.map((r) => r.qps)],
-              ["TPS", rates.map((r) => r.tps)],
-            ]}
-          />
-          <Trend
-            title="网络流量"
-            labels={labels}
-            unit={network.unit}
-            lines={[
-              [
-                "接收",
-                rates.map((r) =>
-                  r.received == null ? undefined : network.convert(r.received),
-                ),
-              ],
-              [
-                "发送",
-                rates.map((r) =>
-                  r.sent == null ? undefined : network.convert(r.sent),
-                ),
-              ],
-            ]}
-          />
-          <Trend
-            title="语句类型"
-            labels={labels}
-            unit="次/s"
-            lines={[
-              ["SELECT", rates.map((r) => r.select)],
-              ["INSERT", rates.map((r) => r.insert)],
-              ["UPDATE", rates.map((r) => r.update)],
-              ["DELETE", rates.map((r) => r.delete)],
-            ]}
-          />
+          {pg ? (
+            <>
+              <Trend
+                title="事务速率"
+                unit="次/s"
+                labels={labels}
+                lines={[
+                  ["提交", rates.map((r) => r.commits)],
+                  ["回滚", rates.map((r) => r.rollbacks)],
+                ]}
+              />
+              <Trend
+                title="数据块读取"
+                unit="块/s"
+                labels={labels}
+                lines={[
+                  ["缓存命中", rates.map((r) => r.hits)],
+                  ["磁盘读取", rates.map((r) => r.disk)],
+                ]}
+              />
+              <Trend
+                title="行读写"
+                unit="行/s"
+                labels={labels}
+                lines={[
+                  ["返回", rates.map((r) => r.returned)],
+                  ["新增", rates.map((r) => r.inserted)],
+                  ["更新", rates.map((r) => r.updated)],
+                  ["删除", rates.map((r) => r.deleted)],
+                ]}
+              />
+            </>
+          ) : (
+            <>
+              <Trend
+                title="实时性能"
+                labels={labels}
+                lines={[
+                  ["QPS", rates.map((r) => r.qps)],
+                  ["TPS", rates.map((r) => r.tps)],
+                ]}
+              />
+              <Trend
+                title="网络流量"
+                labels={labels}
+                unit={network.unit}
+                lines={[
+                  [
+                    "接收",
+                    rates.map((r) =>
+                      r.received == null
+                        ? undefined
+                        : network.convert(r.received),
+                    ),
+                  ],
+                  [
+                    "发送",
+                    rates.map((r) =>
+                      r.sent == null ? undefined : network.convert(r.sent),
+                    ),
+                  ],
+                ]}
+              />
+              <Trend
+                title="语句类型"
+                labels={labels}
+                unit="次/s"
+                lines={[
+                  ["SELECT", rates.map((r) => r.select)],
+                  ["INSERT", rates.map((r) => r.insert)],
+                  ["UPDATE", rates.map((r) => r.update)],
+                  ["DELETE", rates.map((r) => r.delete)],
+                ]}
+              />
+            </>
+          )}
         </div>
       </div>
     </section>

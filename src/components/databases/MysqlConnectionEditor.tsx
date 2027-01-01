@@ -5,7 +5,8 @@ import { errorMessage } from "@/lib/api";
 import {
   DATABASE_ENGINES,
   databaseDriver,
-  type MysqlConnection,
+  databaseEngineLabel,
+  type DatabaseConnection,
 } from "@/lib/databases";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,13 +53,13 @@ export function MysqlConnectionEditor({
   onClose,
   onSaved,
 }: {
-  connection?: MysqlConnection;
+  connection?: DatabaseConnection;
   defaultGroup?: string;
   groups?: string[];
   onClose: () => void;
-  onSaved: (connection: MysqlConnection) => Promise<void>;
+  onSaved: (connection: DatabaseConnection) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<MysqlConnection>(
+  const [draft, setDraft] = useState<DatabaseConnection>(
     () =>
       connection ?? {
         id: crypto.randomUUID(),
@@ -84,7 +85,7 @@ export function MysqlConnectionEditor({
   const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState("");
-  const patch = (change: Partial<MysqlConnection>) =>
+  const patch = (change: Partial<DatabaseConnection>) =>
     setDraft((value) => ({ ...value, ...change }));
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -112,9 +113,15 @@ export function MysqlConnectionEditor({
           password || null,
           clearPassword,
         );
-        toast.success(`连接成功 · MySQL ${result.rows[0]?.[0] ?? ""}`);
+        toast.success(
+          `连接成功 · ${databaseEngineLabel(draft.engine)} ${result.rows[0]?.[0] ?? ""}`,
+        );
       } else {
-        const saved = await driver.save(payload, password || null, clearPassword);
+        const saved = await driver.save(
+          payload,
+          password || null,
+          clearPassword,
+        );
         setPassword("");
         await onSaved(saved);
         toast.success("连接已保存");
@@ -148,7 +155,33 @@ export function MysqlConnectionEditor({
           <div className="host-form">
             <fieldset className="contents" disabled={!!busy}>
               <Row id="database-engine" label="数据库类型">
-                <Select value={draft.engine} disabled={!!connection || !!busy}>
+                <Select
+                  value={draft.engine}
+                  disabled={!!connection || !!busy}
+                  onValueChange={(engine) => {
+                    if (engine !== "postgresql" && engine !== "mysql") return;
+                    const pg = engine === "postgresql";
+                    patch({
+                      engine,
+                      port: [3306, 5432].includes(draft.port)
+                        ? pg
+                          ? 5432
+                          : 3306
+                        : draft.port,
+                      username: ["root", "postgres"].includes(draft.username)
+                        ? pg
+                          ? "postgres"
+                          : "root"
+                        : draft.username,
+                      database: ["", "postgres"].includes(draft.database)
+                        ? pg
+                          ? "postgres"
+                          : ""
+                        : draft.database,
+                    });
+                    setError("");
+                  }}
+                >
                   <SelectTrigger id="database-engine" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
@@ -227,7 +260,7 @@ export function MysqlConnectionEditor({
               <Row id="mysql-tags" label="标签">
                 <Input
                   id="mysql-tags"
-                  placeholder="生产, MySQL, 核心"
+                  placeholder={`生产, ${databaseEngineLabel(draft.engine)}, 核心`}
                   value={tags}
                   onChange={(event) => setTags(event.target.value)}
                 />
@@ -294,7 +327,9 @@ export function MysqlConnectionEditor({
                           min={1}
                           value={draft.connectTimeoutSeconds || ""}
                           onChange={(e) =>
-                            patch({ connectTimeoutSeconds: Number(e.target.value) })
+                            patch({
+                              connectTimeoutSeconds: Number(e.target.value),
+                            })
                           }
                         />
                         <span className="text-muted-foreground">秒</span>

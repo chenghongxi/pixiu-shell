@@ -60,7 +60,15 @@ export function MysqlSqlConfirmation({
             <dt>实例</dt>
             <dd>{request?.connection.name}</dd>
             <dt>数据库</dt>
-            <dd>{request?.database || "连接默认库"}</dd>
+            {request?.connection.engine === "postgresql" ? (
+              <>
+                <dd>{request.connection.database}</dd>
+                <dt>模式</dt>
+                <dd>{request.database || "默认搜索路径"}</dd>
+              </>
+            ) : (
+              <dd>{request?.database || "连接默认库"}</dd>
+            )}
             <dt>表</dt>
             <dd className="mysql-sql-confirmation__tables">
               {inspection?.tables.length

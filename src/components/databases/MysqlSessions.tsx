@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { command, errorMessage } from "@/lib/api";
-import { mysqlInspect, type MysqlResult } from "@/lib/databases";
+import { mysqlInspect, useDatabaseDialect, type MysqlResult } from "@/lib/databases";
 import { downloadMysqlFile } from "@/lib/mysql-data";
 import { mysqlGridExport } from "@/lib/mysql-grid";
 import { DatabaseListPagination } from "./DatabaseListPagination";
@@ -102,6 +102,7 @@ export function MysqlSessions({
   onRefresh: () => void;
 }) {
   const [database, setDatabase] = useState("all");
+  const { pg } = useDatabaseDialect();
   const [keyword, setKeyword] = useState("");
   const [mode, setMode] = useState(modes[0]);
   const [columns, setColumns] = useState(fields);
@@ -187,7 +188,7 @@ export function MysqlSessions({
       await command("mysql_execute", {
         id: connectionId,
         database: "",
-        sql: `KILL CONNECTION ${id}`,
+        sql: pg ? `SELECT pg_terminate_backend(${id})` : `KILL CONNECTION ${id}`,
         confirmed: true,
       });
       toast.success(`已发送会话 ${id} 的终止请求`);

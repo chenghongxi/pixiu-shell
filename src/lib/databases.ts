@@ -1,8 +1,9 @@
+import { createContext, useContext } from "react";
 import { command } from "./api";
 
 export const DATABASE_ENGINES = [
   { id: "mysql", label: "MySQL", available: true },
-  { id: "postgresql", label: "PostgreSQL", available: false },
+  { id: "postgresql", label: "PostgreSQL", available: true },
   { id: "dameng", label: "达梦", available: false },
 ] as const;
 
@@ -26,7 +27,29 @@ export interface DatabaseConnection {
   tags: string[];
 }
 
-export type MysqlConnection = DatabaseConnection & { engine: "mysql" };
+export const DatabaseEngineContext = createContext<DatabaseEngine>("mysql");
+
+export function useDatabaseDialect() {
+  const engine = useContext(DatabaseEngineContext);
+  return databaseDialect(engine);
+}
+
+export function databaseDialect(engine: DatabaseEngine) {
+  const pg = engine === "postgresql";
+  return {
+    pg,
+    engine,
+    label: databaseEngineLabel(engine),
+    namespace: pg ? "模式" : "数据库",
+    quote: pg ? quotePgIdentifier : quoteMysqlIdentifier,
+    equals: pg ? "IS NOT DISTINCT FROM" : "<=>",
+    limitOne: pg ? "" : " LIMIT 1",
+  };
+}
+
+function quotePgIdentifier(value: string) {
+  return `"${value.replaceAll('"', '""')}"`;
+}
 
 const mysqlSystemDatabases = new Set([
   "information_schema",
@@ -35,7 +58,12 @@ const mysqlSystemDatabases = new Set([
   "sys",
 ]);
 
-export function isMysqlSystemDatabase(database: string) {
+export function isMysqlSystemDatabase(
+  database: string,
+  engine: DatabaseEngine = "mysql",
+) {
+  if (engine === "postgresql")
+    return database === "information_schema" || database.startsWith("pg_");
   return mysqlSystemDatabases.has(database.toLowerCase());
 }
 
@@ -65,23 +93,24 @@ export function databaseInGroup(
   return path === group || path.startsWith(`${group}/`);
 }
 
-export function databaseDriver(engine: DatabaseEngine) {
-  if (engine !== "mysql")
+export function databaseDriver(engine?: DatabaseEngine) {
+  if (engine === "dameng")
     throw new Error(`${databaseEngineLabel(engine)} 驱动尚未接入`);
   return {
     list: async () =>
-      (await command<MysqlConnection[]>("mysql_connections")).map((item) => ({
-        ...item,
-        engine: "mysql" as const,
-        group: databaseGroupPath(item.group),
-        tags: item.tags ?? [],
-      })),
+      (await command<DatabaseConnection[]>("mysql_connections")).map(
+        (item) => ({
+          ...item,
+          group: databaseGroupPath(item.group),
+          tags: item.tags ?? [],
+        }),
+      ),
     save: (
       connection: DatabaseConnection,
       password: string | null = null,
       clearPassword = false,
     ) =>
-      command<MysqlConnection>("mysql_connection_save", {
+      command<DatabaseConnection>("mysql_connection_save", {
         connection: {
           ...connection,
           group: databaseGroupPath(connection.group),
@@ -191,20 +220,14 @@ export function databaseObjectCategory(type: string | null) {
   );
 }
 
-export function mysqlTableSql(
+export function tableSampleSql(
+  engine: DatabaseEngine,
   database: string,
   table: string,
   limit = 100,
-  page = 0,
 ) {
-  const size = Number.isFinite(limit)
-    ? Math.min(1000, Math.max(1, Math.floor(limit)))
-    : 100;
-  const offset =
-    (Number.isFinite(page)
-      ? Math.max(0, Math.min(0xffffffff, Math.floor(page)))
-      : 0) * size;
-  return `SELECT * FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)} LIMIT ${size}${offset ? ` OFFSET ${offset}` : ""};`;
+  const { quote } = databaseDialect(engine);
+  return `SELECT * FROM ${quote(database)}.${quote(table)} LIMIT ${limit};`;
 }
 
 const inspections = new Map<

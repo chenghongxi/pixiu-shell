@@ -33,7 +33,7 @@ pub(super) fn get(db: &Connection, id: Uuid) -> Result<ConnectionConfig> {
             |row| row.get(0),
         )
         .optional()?;
-    Ok(serde_json::from_str(&config.context("MySQL 连接不存在")?)?)
+    Ok(serde_json::from_str(&config.context("数据库连接不存在")?)?)
 }
 
 pub(super) fn exists(db: &Connection, id: Uuid) -> Result<bool> {

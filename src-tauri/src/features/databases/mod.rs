@@ -1,5 +1,6 @@
 mod client;
 mod model;
+mod postgres;
 mod repository;
 mod service;
 

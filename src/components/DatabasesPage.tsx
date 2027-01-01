@@ -609,9 +609,7 @@ export function DatabasesPage({
       {enabled && editor ? (
         <MysqlConnectionEditor
           connection={
-            "defaultGroup" in editor || editor.engine !== "mysql"
-              ? undefined
-              : { ...editor, engine: "mysql" }
+            "defaultGroup" in editor ? undefined : editor
           }
           defaultGroup={"defaultGroup" in editor ? editor.defaultGroup : ""}
           groups={[...state.groups.keys()].filter(Boolean)}

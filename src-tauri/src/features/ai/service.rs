@@ -732,7 +732,7 @@ pub(super) async fn run_local_chat(
     channel.send(json!({"eventType":"status","payload":{"message":phase}}))?;
     let (gateway_id, endpoint) = chat_endpoint(preferences, request)?;
     if matches!(request.action, Action::Explain) {
-        ensure!(preferences.ai_mysql_explain, "MySQL 执行计划工具已关闭");
+        ensure!(preferences.ai_mysql_explain, "数据库执行计划工具已关闭");
     }
     let mut compatibility = preferences.ai_agent_compatibility || request.context.compatibility;
     let key_task =

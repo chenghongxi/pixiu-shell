@@ -188,7 +188,7 @@ export function MysqlResultTable({
         </p>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="data-table mysql-table" aria-label="MySQL 结果">
+        <table className="data-table mysql-table" aria-label="查询结果">
           <thead>
             <tr>
               <th className="sticky top-0 w-8 bg-background">

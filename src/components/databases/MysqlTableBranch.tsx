@@ -13,8 +13,8 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
-  mysqlTableSql,
-  quoteMysqlIdentifier,
+  tableSampleSql,
+  databaseDialect,
   type DatabaseConnection,
   type DatabaseOpenOptions,
   type MysqlResult,
@@ -178,7 +178,8 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
   const [revision, setRevision] = useState(0);
   const ddlBusy = useRef(false);
   const target = { kind: "table" as const, database, name: table };
-  const qualified = `${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)}`;
+  const { quote } = databaseDialect(connection.engine);
+  const qualified = `${quote(database)}.${quote(table)}`;
   function open(options?: DatabaseOpenOptions) {
     onNavigateRef.current();
     stateRef.current.openResource(connection, target, options);
@@ -200,7 +201,7 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
       const index = result.columns.findIndex((name) => /^Create /i.test(name));
       const text = result.rows[0]?.[index];
       if (!text || result.truncated) throw new Error("未获取到完整的建表语句");
-      if (exportFile) downloadMysqlFile(`${table}.sql`, `${text};\n`);
+      if (exportFile) downloadMysqlFile(`${table}.sql`, `${text.replace(/;\s*$/, "")};\n`);
       else await navigator.clipboard.writeText(text);
     } catch (error) {
       toast.error(errorMessage(error));
@@ -255,7 +256,7 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
           </ContextMenu.Item>
           <ContextMenu.Item
             className={itemClass}
-            onSelect={() => query(mysqlTableSql(database, table))}
+            onSelect={() => query(tableSampleSql(connection.engine, database, table))}
           >
             SQL 控制台
           </ContextMenu.Item>
@@ -308,7 +309,7 @@ export const MysqlTableBranch = memo(function MysqlTableBranch({
                 </ContextMenu.Item>
                 <ContextMenu.Item
                   className={itemClass}
-                  onSelect={() => copy(mysqlTableSql(database, table))}
+                  onSelect={() => copy(tableSampleSql(connection.engine, database, table))}
                 >
                   SELECT 语句
                 </ContextMenu.Item>

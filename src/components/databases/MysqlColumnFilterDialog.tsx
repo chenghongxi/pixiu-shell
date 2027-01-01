@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlFilterLabels,
@@ -274,9 +274,9 @@ export function MysqlColumnFilterDialog({
           </p>
         )}
         <DialogFooter className="mysql-column-filter__footer">
-          <Button
-            variant="ghost"
-            size="sm"
+          <button
+            type="button"
+            className="mysql-query-builder__add"
             onClick={() =>
               setConditions((items) => [
                 ...items,
@@ -290,9 +290,8 @@ export function MysqlColumnFilterDialog({
               ])
             }
           >
-            <Plus />
             添加筛选
-          </Button>
+          </button>
           {initial.length > 0 && (
             <Button
               variant="ghost"

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Pencil, RefreshCw, X } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
+  useDatabaseDialect,
   type MysqlResult,
   type MysqlTableView,
 } from "@/lib/databases";
@@ -19,6 +20,18 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export type MysqlProperty = "overview" | Exclude<MysqlTableView, "data">;
+
+const propertyTabs = [
+  ["overview", "概览"],
+  ["ddl", "DDL"],
+  ["columns", "字段"],
+  ["indexes", "索引"],
+  ["foreignKeys", "外键"],
+  ["tableTriggers", "触发器"],
+  ["partitions", "分区"],
+] as const;
+
+type PropertyPage = { result: MysqlResult } | { error: string };
 
 function formatMysqlBytes(value: string | null | undefined) {
   const amount = Number(value);
@@ -111,65 +124,46 @@ export function MysqlTableInspector({
   onClose: () => void;
   onEdit?: () => void;
 }) {
+  const { pg, namespace } = useDatabaseDialect();
   const [tab, setTab] = useState(initialTab);
   const [refresh, setRefresh] = useState(0);
   const [width, setWidth] = useState(380);
   const scope = JSON.stringify([connectionId, database, table, refresh, revision]);
   const [cache, setCache] = useState<{
     scope: string;
-    tabs: Partial<Record<MysqlProperty, { result?: MysqlResult; error?: string }>>;
+    tabs: Partial<Record<MysqlProperty, PropertyPage>>;
   }>({ scope: "", tabs: {} });
   const pages = cache.scope === scope ? cache.tabs : {};
   const current = pages[tab];
-  const tabRef = useRef(tab);
-  tabRef.current = tab;
+  const activeTab = useEffectEvent(() => tab);
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
-    setCache({ scope, tabs: {} });
-    const tabs: MysqlProperty[] = [
-      "overview",
-      "ddl",
-      "columns",
-      "indexes",
-      "foreignKeys",
-      "tableTriggers",
-      "partitions",
-    ];
-    const active = tabRef.current;
-    for (const item of [active, ...tabs.filter((tab) => tab !== active)]) {
+    const active = activeTab();
+    const tabs = propertyTabs.map(([key]) => key);
+    for (const item of [active, ...tabs.filter((key) => key !== active)]) {
+      const update = (page: PropertyPage) => {
+        if (disposed) return;
+        setCache((previous) => ({
+          scope,
+          tabs: { ...(previous.scope === scope ? previous.tabs : {}), [item]: page },
+        }));
+      };
       void mysqlInspect(
         connectionId,
         item === "overview" ? "tableStatus" : item,
         database,
         table,
       ).then(
-        (result) => {
-          if (disposed) return;
-          setCache((current) =>
-            current.scope !== scope
-              ? current
-              : { scope, tabs: { ...current.tabs, [item]: { result } } },
-          );
-        },
-        (error) => {
-          if (disposed) return;
-          setCache((current) =>
-            current.scope !== scope
-              ? current
-              : {
-                  scope,
-                  tabs: { ...current.tabs, [item]: { error: errorMessage(error) } },
-                },
-          );
-        },
+        (result) => update({ result }),
+        (error) => update({ error: errorMessage(error) }),
       );
     }
     return () => {
       disposed = true;
     };
   }, [scope, enabled, connectionId, database, table]);
-  const result = current?.result;
+  const result = current && "result" in current ? current.result : undefined;
   const ddlIndex =
     result?.columns.findIndex((column) => /^Create /i.test(column)) ?? -1;
   const ddl = result?.rows.map((row) => row[ddlIndex] ?? "").join("\n") ?? "";
@@ -260,17 +254,7 @@ export function MysqlTableInspector({
         onValueChange={(value) => setTab(value as MysqlProperty)}
       >
         <TabsList variant="line">
-          {(
-            [
-              ["overview", "概览"],
-              ["ddl", "DDL"],
-              ["columns", "字段"],
-              ["indexes", "索引"],
-              ["foreignKeys", "外键"],
-              ["tableTriggers", "触发器"],
-              ["partitions", "分区"],
-            ] as const
-          ).map(([value, label]) => (
+          {propertyTabs.map(([value, label]) => (
             <TabsTrigger key={value} value={value}>
               {label}
             </TabsTrigger>
@@ -282,7 +266,7 @@ export function MysqlTableInspector({
         role="tabpanel"
         aria-label={`${table} ${tab}`}
       >
-        {current?.error ? (
+        {current && "error" in current ? (
           <Alert variant="destructive">
             <AlertDescription>{current.error}</AlertDescription>
           </Alert>
@@ -306,6 +290,7 @@ export function MysqlTableInspector({
           <dl className="mysql-inspector-facts">
             {overviewFields.map(([name, label]) => {
               const index = result.columns.indexOf(name);
+              if (pg && index < 0) return null;
               const value =
                 index >= 0
                   ? overview?.[index]
@@ -317,7 +302,7 @@ export function MysqlTableInspector({
               const empty = value === null || value === undefined || value === "";
               return (
                 <div className="contents" key={name}>
-                  <dt>{label}</dt>
+                  <dt>{name === "database" ? namespace : label}</dt>
                   <dd>
                     {empty
                       ? "—"
@@ -332,7 +317,7 @@ export function MysqlTableInspector({
         ) : (
           <table
             className="data-table mysql-table mysql-inspector-table"
-            aria-label="MySQL 结果"
+            aria-label="查询结果"
           >
             <thead>
               <tr>

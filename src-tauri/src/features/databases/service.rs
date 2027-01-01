@@ -1,4 +1,7 @@
-use super::{ConnectionConfig, ExecuteOptions, InspectRequest, QueryResult, client, repository};
+use super::{
+    ConnectionConfig, ExecuteOptions, InspectRequest, QueryResult, client, model::DatabaseEngine,
+    postgres, repository,
+};
 use crate::infra::credentials;
 use anyhow::{Result, ensure};
 use mysql::Conn;
@@ -21,12 +24,21 @@ struct LiveSession {
     connection: ConnectionConfig,
     password: Option<Zeroizing<String>>,
     idle: Option<IdleConn>,
+    pg: Option<postgres::Session>,
 }
 
-struct QueryTarget {
-    connection: ConnectionConfig,
-    password: Option<Zeroizing<String>>,
-    thread_id: u32,
+enum QueryTarget {
+    Mysql {
+        connection: ConnectionConfig,
+        password: Option<Zeroizing<String>>,
+        thread_id: u32,
+    },
+    Postgres(postgres::Cancel),
+}
+
+enum QueryConnection {
+    Mysql(Conn),
+    Postgres(postgres::Session),
 }
 
 enum Execution {
@@ -89,6 +101,7 @@ fn cached_credentials(
             connection: connection.clone(),
             password: password.clone(),
             idle: None,
+            pg: None,
         });
     }
     Ok((connection, password))
@@ -101,6 +114,22 @@ fn inspect_cached(
     password: Option<&str>,
     request: InspectRequest,
 ) -> Result<QueryResult> {
+    if connection.engine == DatabaseEngine::Postgresql {
+        let idle = live
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .and_then(|session| session.pg.take());
+        let pg = match idle {
+            Some(pg) if !pg.closed() => pg,
+            _ => postgres::open(connection, password, "")?,
+        };
+        let result = pg.inspect(&request)?;
+        if let Some(session) = live.lock().unwrap().get_mut(&id) {
+            session.pg = Some(pg);
+        }
+        return Ok(result);
+    }
     let mut scoped = connection.clone();
     if !request.database.is_empty() {
         scoped.database = request.database.clone();
@@ -252,7 +281,11 @@ pub(crate) async fn test_connection(
             }
             _ => None,
         };
-        client::test(&connection, password.as_deref().map(String::as_str))
+        let password = password.as_deref().map(String::as_str);
+        if connection.engine == DatabaseEngine::Postgresql {
+            return postgres::open(&connection, password, "")?.test();
+        }
+        client::test(&connection, password)
     })
     .await?
 }
@@ -270,10 +303,18 @@ pub(crate) async fn inspect(
         if matches!(request.kind, super::model::InspectKind::Explain) {
             ensure!(
                 crate::features::settings::load(&path)?.ai_mysql_explain,
-                "MySQL 执行计划工具已关闭"
+                "数据库执行计划工具已关闭"
             );
             let (mut connection, password) = cached_credentials(&live, &path, id)?;
             connection.io_timeout_seconds = 15;
+            if connection.engine == DatabaseEngine::Postgresql {
+                return postgres::open(
+                    &connection,
+                    password.as_deref().map(String::as_str),
+                    &request.database,
+                )?
+                .inspect(&request);
+            }
             let mut conn = client::open(&connection, password.as_deref().map(String::as_str))?;
             return client::inspect_on(&mut conn, &request);
         }
@@ -320,14 +361,23 @@ pub(crate) async fn execute(
         let permit = state.queries.clone().acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
             let (mut connection, password) = cached_credentials(&live, &path, id)?;
+            if connection.engine == DatabaseEngine::Postgresql {
+                let pg = postgres::open(
+                    &connection,
+                    password.as_deref().map(String::as_str),
+                    &database,
+                )?;
+                let target = QueryTarget::Postgres(pg.cancel());
+                return Ok((permit, QueryConnection::Postgres(pg), target));
+            }
             connection.database = database;
             let conn = client::open(&connection, password.as_deref().map(String::as_str))?;
-            let target = QueryTarget {
+            let target = QueryTarget::Mysql {
                 connection,
                 password,
                 thread_id: conn.connection_id(),
             };
-            Ok::<_, anyhow::Error>((permit, conn, target))
+            Ok::<_, anyhow::Error>((permit, QueryConnection::Mysql(conn), target))
         })
         .await?
     };
@@ -345,7 +395,10 @@ pub(crate) async fn execute(
         }
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            client::execute(&mut conn, &sql, options.max_rows)
+            match &mut conn {
+                QueryConnection::Mysql(conn) => client::execute(conn, &sql, options.max_rows),
+                QueryConnection::Postgres(pg) => pg.execute(&sql, options.max_rows),
+            }
         })
         .await?
     }
@@ -369,12 +422,18 @@ pub(crate) async fn stop(state: &DatabaseService, execution_id: Uuid) -> Result<
         }
     };
     // Cancellation needs its own connection even when all query slots are in use.
-    let control = target.clone();
+    let (mut config, password, thread_id) = match target.as_ref() {
+        QueryTarget::Postgres(cancel) => return cancel.stop().await,
+        QueryTarget::Mysql {
+            connection,
+            password,
+            thread_id,
+        } => (connection.clone(), password.clone(), *thread_id),
+    };
     let mut conn = tokio::task::spawn_blocking(move || {
-        let mut config = control.connection.clone();
         config.database.clear();
         config.io_timeout_seconds = config.connect_timeout_seconds;
-        client::open(&config, control.password.as_deref().map(String::as_str))
+        client::open(&config, password.as_deref().map(String::as_str))
     })
     .await??;
     if !matches!(state.executions.lock().unwrap().get(&execution_id),
@@ -382,7 +441,7 @@ pub(crate) async fn stop(state: &DatabaseService, execution_id: Uuid) -> Result<
     {
         return Ok(());
     }
-    tokio::task::spawn_blocking(move || client::stop(&mut conn, target.thread_id)).await?
+    tokio::task::spawn_blocking(move || client::stop(&mut conn, thread_id)).await?
 }
 
 pub(crate) async fn groups(state: &DatabaseService) -> Result<Vec<String>> {

@@ -46,11 +46,14 @@ fn default_connect_timeout() -> u32 {
 
 impl ConnectionConfig {
     pub(super) fn validate(&mut self) -> Result<()> {
-        ensure!(self.engine == DatabaseEngine::Mysql, "数据库驱动尚未接入");
+        ensure!(self.engine != DatabaseEngine::Dameng, "数据库驱动尚未接入");
         self.name = self.name.trim().into();
         self.address = self.address.trim().into();
         self.username = self.username.trim().into();
         self.database = self.database.trim().into();
+        if self.engine == DatabaseEngine::Postgresql && self.database.is_empty() {
+            self.database = "postgres".into();
+        }
         self.group = self
             .group
             .split('/')

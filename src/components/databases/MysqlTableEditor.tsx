@@ -3,7 +3,7 @@ import { LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
-  quoteMysqlIdentifier,
+  useDatabaseDialect,
   type MysqlResult,
 } from "@/lib/databases";
 import { Button } from "@/components/ui/button";
@@ -39,7 +39,7 @@ const columnTypes = [
 interface NewColumn {
   id: string;
   name: string;
-  type: (typeof columnTypes)[number];
+  type: string;
   nullable: boolean;
 }
 
@@ -57,6 +57,23 @@ export function MysqlTableEditor({
   onApply: (sql: string) => void;
 }) {
   const [name, setName] = useState(table);
+  const { pg, quote } = useDatabaseDialect();
+  const types = pg
+    ? [
+        "BIGINT",
+        "INTEGER",
+        "VARCHAR(255)",
+        "TEXT",
+        "NUMERIC(18,2)",
+        "BOOLEAN",
+        "DATE",
+        "TIMESTAMP",
+        "TIMESTAMPTZ",
+        "JSONB",
+        "UUID",
+        "BYTEA",
+      ]
+    : columnTypes;
   const [metadata, setMetadata] = useState<MysqlResult | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -87,12 +104,15 @@ export function MysqlTableEditor({
       type: row[metadata.columns.indexOf("Type")] ?? "",
     })) ?? [];
   const identifierValid = (text: string) =>
-    !!text.trim() && text.length <= 64 && !/[\0\r\n]/.test(text);
+    !!text.trim() &&
+    (pg ? new TextEncoder().encode(text).length <= 63 : text.length <= 64) &&
+    !/[\0\r\n]/.test(text);
+  const normalize = (name: string) => (pg ? name : name.toLowerCase());
   const names = [
     ...fields
       .filter((field) => !removed.has(field.name))
-      .map((field) => field.name.toLowerCase()),
-    ...added.map((column) => column.name.toLowerCase()),
+      .map((field) => normalize(field.name)),
+    ...added.map((column) => normalize(column.name)),
   ];
   const valid =
     identifierValid(name) &&
@@ -102,20 +122,22 @@ export function MysqlTableEditor({
   const clauses = [
     ...fields
       .filter((field) => removed.has(field.name))
-      .map((field) => `DROP COLUMN ${quoteMysqlIdentifier(field.name)}`),
+      .map((field) => `DROP COLUMN ${quote(field.name)}`),
     ...added.map(
       (column) =>
-        `ADD COLUMN ${quoteMysqlIdentifier(column.name)} ${column.type}${column.nullable ? " NULL" : " NOT NULL"}`,
+        `ADD COLUMN ${quote(column.name)} ${column.type}${column.nullable ? " NULL" : " NOT NULL"}`,
     ),
-    ...(name !== table
-      ? [
-          `RENAME TO ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(name)}`,
-        ]
+    ...(!pg && name !== table
+      ? [`RENAME TO ${quote(database)}.${quote(name)}`]
       : []),
   ];
-  const sql = clauses.length
-    ? `ALTER TABLE ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)}\n  ${clauses.join(",\n  ")};`
-    : "";
+  const alter = `ALTER TABLE ${quote(database)}.${quote(table)}`;
+  const sql = [
+    clauses.length ? `${alter}\n  ${clauses.join(",\n  ")};` : "",
+    pg && name !== table ? `${alter} RENAME TO ${quote(name)};` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   const patch = (id: string, update: Partial<NewColumn>) =>
     setAdded((items) =>
       items.map((column) =>
@@ -239,7 +261,7 @@ export function MysqlTableEditor({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent position="popper">
-                      {columnTypes.map((type) => (
+                      {types.map((type) => (
                         <SelectItem key={type} value={type}>
                           {type}
                         </SelectItem>

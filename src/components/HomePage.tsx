@@ -312,7 +312,7 @@ export function HomePage({ entries, searchRef, ...props }: HomePageProps) {
                   <Database />
                 </span>
                 新建连接
-                <small>MySQL</small>
+                <small>MySQL / PostgreSQL</small>
                 <ChevronRight />
               </button>
             </div>

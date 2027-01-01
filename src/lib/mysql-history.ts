@@ -1,9 +1,11 @@
-import { MySQL } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL } from "@codemirror/lang-sql";
+import type { DatabaseEngine } from "./databases";
 
 export interface QueryRecord {
   id: string;
   connectionId: string;
   connectionName: string;
+  engine: DatabaseEngine;
   database: string;
   source: "SQL 控制台" | "数据表";
   time: number;
@@ -38,28 +40,36 @@ export function describeQuery(item: QueryRecord) {
   return description;
 }
 
-function parseQuery({ sql, database }: QueryRecord) {
+function parseQuery({ sql, database, engine }: QueryRecord) {
+  const pg = engine === "postgresql";
+  const quote = pg ? '"' : "`";
   let table = "";
   let expectTable = false;
   let quotedEnd = -1;
-  const cursor = MySQL.language.parser.parse(sql).cursor();
+  const cursor = (pg ? PostgreSQL : MySQL).language.parser.parse(sql).cursor();
   while (cursor.next()) {
     const { name, from, to } = cursor;
     if (name === "Statement") expectTable = false;
     if (name.endsWith("Comment") || cursor.node.firstChild) continue;
     const text = sql.slice(from, to);
     if (table) {
-      // CodeMirror splits a doubled backtick into adjacent quoted identifiers.
+      // CodeMirror splits doubled quotes into adjacent quoted identifiers.
       if (from === quotedEnd && name === "QuotedIdentifier") {
-        table += "`" + text.slice(1, -1);
+        table += quote + text.slice(1, -1);
         quotedEnd = to;
-      } else if (text === "." && cursor.node.parent?.name === "CompositeIdentifier") {
+      } else if (
+        text === "." &&
+        cursor.node.parent?.name === "CompositeIdentifier"
+      ) {
         database ||= table;
         table = "";
         expectTable = true;
       } else break;
-    } else if (expectTable && (name.endsWith("Identifier") || name === "Keyword")) {
-      table = text.replace(/^`|`$/g, "");
+    } else if (
+      expectTable &&
+      (name.endsWith("Identifier") || name === "Keyword")
+    ) {
+      table = name === "QuotedIdentifier" ? text.slice(1, -1) : text;
       quotedEnd = name === "QuotedIdentifier" ? to : -1;
       expectTable = false;
     } else {

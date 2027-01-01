@@ -72,7 +72,7 @@ function DatabaseBranch({
     >
       {entry?.loading && <CatalogLoading />}
       {entry?.data
-        ? databaseObjectCategories.map(({ kind, label, type }) => {
+        ? databaseObjectCategories.filter(({kind}) => connection.engine !== "postgresql" || kind !== "event").map(({ kind, label, type }) => {
             const Icon = categoryIcons[kind];
             const objects = entry.data!.rows.filter(
               (row) =>

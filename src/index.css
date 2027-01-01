@@ -7486,10 +7486,6 @@ body,
   padding: 10px 8px 2px;
   border-top: 0;
 }
-.host-search-dialog footer > button {
-  font-size: inherit;
-  font-weight: 400;
-}
 .host-search-dialog footer span {
   display: flex;
   gap: 4px;
@@ -13095,8 +13091,7 @@ body .host-search-dialog > .host-search-results {
   color: var(--destructive);
   text-decoration: line-through;
 }
-.mysql-data-grid tr[data-change="new"] td,
-.mysql-data-grid td[data-modified="true"] {
+.mysql-data-grid tr[data-change="new"] td {
   box-shadow: inset 0 -2px var(--primary);
 }
 .mysql-data-grid .mysql-data-rownum {
@@ -13173,19 +13168,25 @@ body .host-search-dialog > .host-search-results {
 .mysql-data-cell:focus {
   outline: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
 }
-.mysql-data-cell:has(input) {
+.mysql-data-cell:has(> input, > [data-slot="select-trigger"]) {
   padding: 0;
 }
-.mysql-data-cell > input {
-  display: block;
+.mysql-data-cell > input,
+.mysql-data-cell > [data-slot="select-trigger"] {
   width: 100%;
   height: calc(var(--mysql-row-height, 34px) - 1px);
+  min-height: 0;
   padding: 6px 9px;
   border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  border-radius: 0;
   background: var(--background);
+  box-shadow: none;
   outline: 0;
   color: var(--foreground);
   font: inherit;
+}
+.mysql-data-cell > input {
+  display: block;
 }
 .mysql-null {
   color: var(--muted-foreground);
@@ -13497,18 +13498,7 @@ body .host-search-dialog > .host-search-results {
 .mysql-properties.mysql-table-dialog[data-slot="dialog-content"] {
   width: min(960px, calc(100vw - 48px));
 }
-.mysql-data-cell [data-slot="select-trigger"] {
-  width: 100%;
-  height: calc(var(--mysql-row-height, 34px) - 1px);
-  min-height: 0;
-  padding: 0 8px;
-  border-radius: 0;
-  font-size: 12px;
-}
 .mysql-column-filter.mysql-table-dialog[data-slot="dialog-content"] {
-  width: min(480px, calc(100vw - 48px));
-}
-.mysql-column-filter[data-slot="dialog-content"] {
   width: min(480px, calc(100vw - 48px));
 }
 .mysql-column-filter__conditions {
@@ -13541,6 +13531,10 @@ body .host-search-dialog > .host-search-results {
   min-width: 0;
   height: 32px;
   font-size: 12px;
+}
+.mysql-column-filter__field > :is([data-slot="select-trigger"], [data-slot="input"]):focus-visible {
+  border-color: var(--primary);
+  box-shadow: none;
 }
 .mysql-column-filter__values {
   flex: 1;

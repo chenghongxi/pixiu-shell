@@ -4,6 +4,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   isMysqlSystemDatabase,
+  databaseDialect,
   type DatabaseConnection,
   type MysqlResult,
 } from "@/lib/databases";
@@ -28,13 +29,13 @@ function capacity(bytes: number) {
   return `${Number(bytes.toFixed(2))} ${units[unit]}`;
 }
 
-function summarize(data: MysqlResult | undefined) {
+function summarize(data: MysqlResult | undefined, engine: DatabaseConnection["engine"]) {
   if (!data || data.truncated || data.hasMore) return null;
   const databases = [];
   let total = 0;
   let tables = 0;
   for (const [name, charset, collation, count, size] of data.rows) {
-    if (!name || isMysqlSystemDatabase(name)) continue;
+    if (!name || isMysqlSystemDatabase(name, engine)) continue;
     const tableCount = Number(count);
     const bytes = Number(size);
     if (
@@ -89,12 +90,13 @@ export function MysqlOverview({
     (result && row?.[result.columns.indexOf(key)]) || "-";
   const mode = value("read_only");
   const data = catalog?.data;
-  const summary = useMemo(() => summarize(data), [data]);
+  const { pg, namespace, label } = databaseDialect(connection.engine);
+  const summary = useMemo(() => summarize(data, connection.engine), [data, connection.engine]);
   const single = summary?.databases.length === 1 ? summary.databases[0] : null;
   const metrics = [
-    { label: "MySQL 版本", icon: Database, text: value("version") },
+    { label: `${label} 版本`, icon: Database, text: value("version") },
     {
-      label: "用户库",
+      label: pg ? "用户模式" : "用户库",
       icon: Layers,
       text: summary?.databases.length.toLocaleString() ?? "-",
     },
@@ -177,13 +179,13 @@ export function MysqlOverview({
             </section>
             <section className="min-w-0">
               <h3 className="mb-4 border-b pb-3 text-[13px] font-medium">
-                {single ? "数据库信息" : "数据库容量分布"}
+                {namespace}{single ? "信息" : "容量分布"}
                 {summary && summary.databases.length > 5 && " · 前 5 名"}
               </h3>
               {single ? (
                 <Facts
                   items={[
-                    ["数据库名", single.name],
+                    [`${namespace}名`, single.name],
                     ["数据表", `${single.tables.toLocaleString()} 张`],
                     ["字符集", single.charset],
                     ["排序规则", single.collation],

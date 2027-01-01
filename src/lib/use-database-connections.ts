@@ -68,7 +68,7 @@ export function useDatabaseConnections(enabled: boolean) {
     setLoading(true);
     setError("");
     try {
-      const result = await databaseDriver("mysql").list();
+      const result = await databaseDriver().list();
       if (version === refreshVersion.current) {
         setConnections(result);
         setFolders(await command<string[]>("mysql_groups"));
@@ -284,9 +284,10 @@ export function useDatabaseConnections(enabled: boolean) {
     enabled,
     catalog,
     databaseRows(connectionId: string) {
+      const engine = connections.find((item) => item.id === connectionId)?.engine;
       return (
         catalog.entries[catalogKey(connectionId)]?.data?.rows ?? []
-      ).filter(([name]) => name && !isMysqlSystemDatabase(name));
+      ).filter(([name]) => name && !isMysqlSystemDatabase(name, engine));
     },
     request,
     selection,

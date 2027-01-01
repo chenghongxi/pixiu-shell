@@ -4,6 +4,7 @@ import { HoverCard } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useDatabaseDialect } from "@/lib/databases";
 import { formatMysqlSql } from "@/lib/mysql-statements";
 import { SqlPreview } from "./SqlEditor";
 
@@ -62,14 +63,15 @@ export function MysqlSqlDetail({
   const heading = useRef<HTMLHeadingElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [original, setOriginal] = useState(false);
+  const { pg } = useDatabaseDialect();
   const formatted = useMemo(() => {
     if (!sql) return "";
     try {
-      return formatMysqlSql(sql);
+      return formatMysqlSql(sql, pg);
     } catch {
       return sql;
     }
-  }, [sql]);
+  }, [sql, pg]);
   const toggle = `${expanded ? "还原" : "展开"}${title}`;
   return (
     <DialogContent

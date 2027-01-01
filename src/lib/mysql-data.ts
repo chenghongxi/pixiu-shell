@@ -1,4 +1,8 @@
-import { quoteMysqlIdentifier, type MysqlResult } from "./databases";
+import {
+  databaseDialect,
+  type DatabaseEngine,
+  type MysqlResult,
+} from "./databases";
 
 export interface MysqlColumn {
   name: string;
@@ -9,6 +13,7 @@ export interface MysqlColumn {
   defaultValue: string | null;
 }
 export interface MysqlEditTarget {
+  engine: DatabaseEngine;
   database: string;
   table: string;
   columns: MysqlColumn[];
@@ -52,8 +57,13 @@ export function mysqlColumnWidth(name: string, type = "") {
 }
 
 // Hex-encoded UTF-8 expressions do not depend on NO_BACKSLASH_ESCAPES or quote modes.
-export function mysqlValueSql(value: string | null, type = ""): string {
+export function mysqlValueSql(
+  value: string | null,
+  type = "",
+  engine: DatabaseEngine = "mysql",
+): string {
   if (value === null) return "NULL";
+  if (engine === "postgresql") return `'${value.replaceAll("'", "''")}'`;
   if (
     /^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|year)\b/i.test(
       type,
@@ -119,6 +129,23 @@ export function mysqlCanEdit(result: MysqlResult, target?: MysqlEditTarget) {
   });
 }
 
+// PostgreSQL executes the generated grid edits as one implicit transaction.
+export function postgresChangeError(message: string) {
+  const code = /\[([A-Z0-9]{5})\]$/.exec(message)?.[1];
+  switch (code) {
+    case "23503":
+      return "未保存：关联记录不存在，或仍被其他记录引用。请检查外键。";
+    case "23505":
+      return "未保存：主键或唯一字段的值已存在。";
+    case "23502":
+      return "未保存：必填字段不能为 NULL。";
+    case "23514":
+      return "未保存：字段值不符合表的检查约束。";
+    default:
+      return code?.startsWith("22") ? `未保存：字段值无效。${message}` : null;
+  }
+}
+
 export function mysqlChangesSql(
   result: MysqlResult,
   target: MysqlEditTarget,
@@ -129,7 +156,10 @@ export function mysqlChangesSql(
     changes.some((change) => change.row !== null)
   )
     throw new Error("此结果缺少可靠主键，不能修改已有行");
-  const qualified = `${quoteMysqlIdentifier(target.database)}.${quoteMysqlIdentifier(target.table)}`;
+  const { quote, pg, equals, limitOne } = databaseDialect(target.engine);
+  const qualified = `${quote(target.database)}.${quote(target.table)}`;
+  const literal = (value: string | null, type: string) =>
+    mysqlValueSql(value, type, target.engine);
   const primary = target.columns.filter((column) => column.key === "PRI");
   const statements: string[] = [];
   for (const change of changes) {
@@ -148,8 +178,8 @@ export function mysqlChangesSql(
       if (change.deleted) continue;
       statements.push(
         entries.length
-          ? `INSERT INTO ${qualified} (${entries.map(({ column }) => quoteMysqlIdentifier(column.name)).join(", ")}) VALUES (${entries.map(({ column, value }) => mysqlValueSql(value, column.type)).join(", ")});`
-          : `INSERT INTO ${qualified} () VALUES ();`,
+          ? `INSERT INTO ${qualified} (${entries.map(({ column }) => quote(column.name)).join(", ")}) VALUES (${entries.map(({ column, value }) => literal(value, column.type)).join(", ")});`
+          : `INSERT INTO ${qualified} ${pg ? "DEFAULT VALUES" : "() VALUES ()"};`,
       );
       continue;
     }
@@ -170,14 +200,14 @@ export function mysqlChangesSql(
     const guard = guardColumns
       .map(
         (column) =>
-          `${quoteMysqlIdentifier(column.name)} <=> ${mysqlValueSql(originalValue(column), column.type)}`,
+          `${quote(column.name)} ${equals} ${literal(originalValue(column), column.type)}`,
       )
       .join(" AND ");
     if (change.deleted)
-      statements.push(`DELETE FROM ${qualified} WHERE ${guard} LIMIT 1;`);
+      statements.push(`DELETE FROM ${qualified} WHERE ${guard}${limitOne};`);
     else if (changed.length)
       statements.push(
-        `UPDATE ${qualified} SET ${changed.map(({ column, value }) => `${quoteMysqlIdentifier(column.name)} = ${mysqlValueSql(value, column.type)}`).join(", ")} WHERE ${guard} LIMIT 1;`,
+        `UPDATE ${qualified} SET ${changed.map(({ column, value }) => `${quote(column.name)} = ${literal(value, column.type)}`).join(", ")} WHERE ${guard}${limitOne};`,
       );
   }
   return statements.join("\n");
@@ -190,8 +220,10 @@ export function mysqlPreviewSql(
   size: number,
   where = "",
   orderBy = "",
+  engine: DatabaseEngine = "mysql",
 ) {
-  return `SELECT * FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(table)}${where.trim() ? ` WHERE (${where.trim()})` : ""}${orderBy.trim() ? ` ORDER BY ${orderBy.trim()}` : ""} LIMIT ${size} OFFSET ${(page - 1) * size};`;
+  const { quote } = databaseDialect(engine);
+  return `SELECT * FROM ${quote(database)}.${quote(table)}${where.trim() ? ` WHERE (${where.trim()})` : ""}${orderBy.trim() ? ` ORDER BY ${orderBy.trim()}` : ""} LIMIT ${size} OFFSET ${(page - 1) * size};`;
 }
 
 export function downloadMysqlFile(

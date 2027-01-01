@@ -19,6 +19,8 @@ import {
 import { command, errorMessage } from "@/lib/api";
 import {
   mysqlInspect,
+  DatabaseEngineContext,
+  databaseEngineLabel,
   type DatabaseConnection,
   type DatabaseTarget,
   type MysqlInspectKind,
@@ -115,7 +117,7 @@ export function MysqlWorkspace({
     current.connectionId === active?.id &&
     current.target.kind !== "connection"
       ? current.target.database
-      : (active?.database ?? "");
+      : (active?.engine === "postgresql" ? "" : active?.database ?? "");
   const catalogLoad = state.catalog.load;
   function record(item: Omit<QueryRecord, "id" | "time">) {
     const entry = createQueryRecord(item);
@@ -327,7 +329,7 @@ export function MysqlWorkspace({
       !sql.trim()
     )
       return Promise.resolve(null);
-    const inspection = inspectSqlExecution(sql, "mysql");
+    const inspection = inspectSqlExecution(sql, connection.engine === "postgresql" ? "postgres" : "mysql");
     if (!inspection.count && !inspection.operations.length)
       return Promise.resolve(null);
     return new Promise((resolve, reject) => {
@@ -355,6 +357,7 @@ export function MysqlWorkspace({
     const entry = {
       connectionId: request.connection.id,
       connectionName: request.connection.name,
+      engine: request.connection.engine,
       database: request.database,
       source: request.source,
       sql: request.sql,
@@ -440,7 +443,7 @@ export function MysqlWorkspace({
   return (
     <section
       hidden={!active}
-      aria-label={`MySQL 工作区 ${active?.name ?? ""}`}
+      aria-label={`${active ? databaseEngineLabel(active.engine) : "数据库"} 工作区 ${active?.name ?? ""}`}
       className="mysql-list absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background text-xs"
     >
       {tabSlot && createPortal(workTabs, tabSlot)}
@@ -519,8 +522,8 @@ export function MysqlWorkspace({
           name && (kind === "BASE TABLE" || kind === "VIEW") ? [name] : [],
         );
         return (
+          <DatabaseEngineContext key={tab.id} value={connection.engine}>
           <div
-            key={tab.id}
             hidden={!visible}
             inert={!visible}
             className="mysql-work-pane"
@@ -580,6 +583,7 @@ export function MysqlWorkspace({
                   record({
                     connectionId: connection.id,
                     connectionName: connection.name,
+                    engine: connection.engine,
                     database: target.database,
                     source: "数据表",
                     sql,
@@ -635,6 +639,7 @@ export function MysqlWorkspace({
               />
             )}
           </div>
+          </DatabaseEngineContext>
         );
       })}
       <MysqlSqlConfirmation
@@ -643,6 +648,7 @@ export function MysqlWorkspace({
         onConfirm={() => finishPending(true)}
       />
       {editing && enabled && (
+        <DatabaseEngineContext value={editing.connection.engine}>
         <MysqlTableEditor
           connectionId={editing.connection.id}
           database={editing.target.database}
@@ -657,6 +663,7 @@ export function MysqlWorkspace({
             setEditing(null);
           }}
         />
+        </DatabaseEngineContext>
       )}
     </section>
   );

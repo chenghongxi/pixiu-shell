@@ -32,13 +32,14 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   mysqlCsv,
-  quoteMysqlIdentifier,
+  useDatabaseDialect,
   type MysqlResult,
 } from "@/lib/databases";
 import {
   downloadMysqlFile,
   mysqlCanEdit,
   mysqlChangesSql,
+  postgresChangeError,
   mysqlColumnWidth,
   mysqlValueSql,
   type MysqlEditTarget,
@@ -455,6 +456,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
     null: boolean;
   } | null>(null);
   const busy = disabled || submitting;
+  const { quote, equals, limitOne, engine, label, pg } = useDatabaseDialect();
   const canEdit = useMemo(() => mysqlCanEdit(result, target), [result, target]);
   const dirty = changes.length > 0;
   const notifyDirty = useEffectEvent((value: boolean) => onDirty?.(value));
@@ -794,7 +796,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
           .filter((item) => item.row !== null)
           .map(
             (item) =>
-              `UPDATE ${quoteMysqlIdentifier(target.database)}.${quoteMysqlIdentifier(target.table)} SET ${names.map((name) => `${quoteMysqlIdentifier(name)} = ${mysqlValueSql(item.values[columnIndex(name)], type(name))}`).join(", ")} WHERE ${keys.map((key) => `${quoteMysqlIdentifier(key.name)} <=> ${mysqlValueSql(result.rows[item.row!][columnIndex(key.name)], key.type)}`).join(" AND ")} LIMIT 1;`,
+              `UPDATE ${quote(target.database)}.${quote(target.table)} SET ${names.map((name) => `${quote(name)} = ${mysqlValueSql(item.values[columnIndex(name)], type(name), engine)}`).join(", ")} WHERE ${keys.map((key) => `${quote(key.name)} ${equals} ${mysqlValueSql(result.rows[item.row!][columnIndex(key.name)], key.type, engine)}`).join(" AND ")}${limitOne};`,
           )
           .join("\n"),
       );
@@ -811,7 +813,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
           target.columns
             .filter(
               (column) =>
-                !/auto_increment|generated/i.test(column.extra) &&
+                !/auto_increment|generated|identity/i.test(column.extra) &&
                 (!consoleMode || !excludePrimary || column.key !== "PRI") &&
                 writable(column.name, null) &&
                 result.columns.includes(column.name),
@@ -893,12 +895,18 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
   }
   async function apply() {
     if (!target || !dirty || busy || uncertain) return;
+    let sql: string;
     try {
-      const sql = mysqlChangesSql(result, target, changes);
-      if (!sql) {
-        change(() => []);
-        return;
-      }
+      sql = mysqlChangesSql(result, target, changes);
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+    if (!sql) {
+      change(() => []);
+      return;
+    }
+    try {
       setSubmitting(true);
       const output = await onApply(sql);
       if (!output) return;
@@ -916,10 +924,14 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
       toast.success("已提交变更");
       onRefresh();
     } catch (error) {
+      const message = errorMessage(error);
+      const rejected = engine === "postgresql" && postgresChangeError(message);
+      if (rejected) {
+        toast.error(rejected);
+        return;
+      }
       setUncertain(true);
-      toast.error(
-        `${errorMessage(error)}。执行可能部分完成，请刷新核对后再编辑。`,
-      );
+      toast.error(`${message}。执行可能部分完成，请刷新核对后再编辑。`);
     } finally {
       setSubmitting(false);
     }
@@ -942,7 +954,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
     if (!target || dirty || busy || uncertain) return;
     try {
       const output = await onApply(
-        `ALTER TABLE ${quoteMysqlIdentifier(target.database)}.${quoteMysqlIdentifier(target.table)} DROP COLUMN ${quoteMysqlIdentifier(name)};`,
+        `ALTER TABLE ${quote(target.database)}.${quote(target.table)} DROP COLUMN ${quote(name)};`,
       );
       if (output) onRefresh();
     } catch (error) {
@@ -1263,7 +1275,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
         <table
           ref={tableRef}
           className="mysql-data-grid"
-          aria-label="MySQL 数据表格"
+          aria-label={`${label} 数据表格`}
           style={
             {
               ...Object.fromEntries(
@@ -1649,9 +1661,6 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                   return (
                     <td
                       key={name}
-                      data-modified={
-                        row.change && Object.hasOwn(row.change.values, name)
-                      }
                       data-range={
                         consoleMode &&
                         bounds &&
@@ -1765,13 +1774,15 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                             }}
                           >
                             {edit?.id === row.id && edit.column === name ? (
-                              consoleMode &&
-                              (/^enum\(/i.test(type(name)) ||
-                                /^(bool|boolean|tinyint\(1\))$/i.test(
-                                  type(name),
-                                )) ? (
+                              ((pg || consoleMode) &&
+                                /^bool(?:ean)?$/i.test(type(name))) ||
+                              (consoleMode &&
+                                /^(enum\(|tinyint\(1\)$)/i.test(type(name))) ? (
                                 <Select
-                                  value={edit.value || "__empty__"}
+                                  value={value === null ? "" : edit.value || "__empty__"}
+                                  onOpenChange={(open) => {
+                                    if (!open) setEdit(null);
+                                  }}
                                   onValueChange={(value) => {
                                     valueChange(
                                       row.id,
@@ -1785,7 +1796,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                                     autoFocus
                                     aria-label={`编辑 ${name}`}
                                   >
-                                    <SelectValue />
+                                    <SelectValue placeholder="NULL" />
                                   </SelectTrigger>
                                   <SelectContent position="popper" className="mysql-table-select-content">
                                     {(/^enum\(/i.test(type(name))
@@ -1798,7 +1809,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                                               .replace(/''/g, "'")
                                               .replace(/\\(.)/g, "$1"),
                                         )
-                                      : ["0", "1"]
+                                      : pg ? ["f", "t"] : ["0", "1"]
                                     ).map((value) => (
                                       <SelectItem
                                         key={value}
@@ -2094,7 +2105,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                                   resetSelection();
                                 } else
                                   onFilter?.(
-                                    `${quoteMysqlIdentifier(name)} <=> ${mysqlValueSql(value, type(name))}`,
+                                    `${quote(name)} ${equals} ${mysqlValueSql(value, type(name), engine)}`,
                                   );
                               }}
                             >
@@ -2296,7 +2307,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                 ...conditions,
               ]);
               resetSelection();
-            } else onFilter?.(mysqlColumnFilterSql(conditions));
+            } else onFilter?.(mysqlColumnFilterSql(conditions, engine));
           }}
           onClear={() => {
             setFilters((items) =>
@@ -2427,7 +2438,7 @@ export const MysqlDataGrid = memo(function MysqlDataGrid({
                     (name) =>
                       writable(name, null) &&
                       (!skipAuto ||
-                        !/auto_increment/i.test(columnInfo(name)?.extra ?? "")),
+                        !/auto_increment|identity/i.test(columnInfo(name)?.extra ?? "")),
                   );
                   const input = mysqlPasteRows(paste ?? "");
                   if (

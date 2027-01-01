@@ -45,7 +45,7 @@ import {
   validateFiles,
   type AiAttachment,
 } from "@/lib/ai-attachments";
-import type { DatabaseConnection, MysqlResult } from "@/lib/databases";
+import { databaseEngineLabel, type DatabaseConnection, type MysqlResult } from "@/lib/databases";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -154,10 +154,10 @@ const welcome = {
   database: {
     description: "从一条 SQL 开始，看看查询为什么慢，索引是否合适。",
     questions: [
-      "如何用 EXPLAIN 分析 MySQL 慢查询？",
+      "如何用 EXPLAIN 分析慢查询？",
       "帮我写一条查看当前锁等待的 SQL",
       "联合索引的字段顺序怎么选？",
-      "怎么排查 MySQL 连接数过高？",
+      "怎么排查数据库连接数过高？",
     ],
   },
   chat: {
@@ -224,6 +224,7 @@ export function AiAssistant({
   onClose,
   onContinue,
   database,
+  schema,
   preferences,
   onSelectModel,
   resume,
@@ -243,6 +244,7 @@ export function AiAssistant({
   onClose: () => void;
   onContinue: (item: AiConversation) => boolean;
   database?: DatabaseConnection;
+  schema?: string;
   preferences: Preferences;
   onSelectModel: (gatewayId: string, model: string) => Promise<void>;
   resume?: AiConversation | null;
@@ -262,11 +264,11 @@ export function AiAssistant({
       (server) => !server.hostId && server.enabled && server.tools.length,
     );
   const databaseName = database?.name;
-  const mysqlAgent = database?.engine === "mysql" && preferences.aiMysqlExplain;
+  const mysqlAgent = !!database && preferences.aiMysqlExplain;
   const source = host
     ? `${localShell ? "本机终端" : "SSH"} · ${host.name}`
     : database
-      ? `MySQL · ${database.name}${database.database ? ` / ${database.database}` : ""}`
+      ? `${databaseEngineLabel(database.engine)} · ${database.name}${database.database ? ` / ${database.database}` : ""}`
       : "独立问答";
   const agentAction = mysqlAgent
     ? "explain"
@@ -739,7 +741,7 @@ export function AiAssistant({
   const greeting =
     welcome[hostAgent ? "host" : scope === "database" ? "database" : "chat"];
   async function explainMysql(draft: AiSnapshot): Promise<AiSnapshot | null> {
-    if (!mysqlAgent || !database) throw new Error("MySQL 执行计划不可用");
+    if (!mysqlAgent || !database) throw new Error("数据库执行计划不可用");
     const sql = prompt.trim().replace(/;$/, "").trimEnd();
     if (!/^select\s/i.test(sql) || sql.includes(";"))
       throw new Error("请输入一条 SELECT 语句");
@@ -751,7 +753,7 @@ export function AiAssistant({
       const step = {
         callId: crypto.randomUUID(),
         name: "mysql_explain",
-        label: "MySQL 执行计划",
+        label: `${databaseEngineLabel(database.engine)} 执行计划`,
         command: `EXPLAIN ${sql}`,
       };
       const selected = await confirmCommands(
@@ -764,7 +766,7 @@ export function AiAssistant({
       setStatus("正在读取执行计划…");
       const result = await command<MysqlResult>("mysql_inspect", {
         id: database.id,
-        request: { kind: "explain", sql },
+        request: { kind: "explain", sql, database: schema ?? "" },
       });
       if (controller.signal.aborted) return null;
       const evidence = [result.columns, ...result.rows]
@@ -772,7 +774,7 @@ export function AiAssistant({
         .join("\n");
       return approvedSnapshot({
         ...draft,
-        evidence: redactContext(evidence).slice(0, 10000),
+        evidence: `${databaseEngineLabel(database.engine)} EXPLAIN${schema ? ` · ${schema}` : ""}\n${redactContext(evidence).slice(0, 10000)}`,
         include: { ...draft.include, evidence: true },
       });
     } catch (error) {

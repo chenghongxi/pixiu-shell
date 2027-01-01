@@ -14,7 +14,8 @@ import { command, errorMessage } from "@/lib/api";
 import type { MysqlTab } from "@/lib/workspaces";
 import {
   mysqlInspect,
-  quoteMysqlIdentifier,
+  tableSampleSql,
+  useDatabaseDialect,
   type MysqlResult,
 } from "@/lib/databases";
 import {
@@ -194,6 +195,7 @@ export function MysqlConsole({
   onHistory: () => void;
 }) {
   const [table, setTable] = useState("");
+  const { pg, engine, namespace } = useDatabaseDialect();
   const [limit, setLimit] = useState(500);
   const busy = !!running;
   const [results, setResults] = useState<MysqlResult[]>([]);
@@ -246,7 +248,7 @@ export function MysqlConsole({
   }
   function sample(nextTable: string, nextLimit: number) {
     const next = nextTable
-      ? `SELECT * FROM ${quoteMysqlIdentifier(database)}.${quoteMysqlIdentifier(nextTable)} LIMIT ${nextLimit};`
+      ? tableSampleSql(engine, database, nextTable, nextLimit)
       : "";
     if (!sql.trim() || sql === generated.current) {
       onChange(next);
@@ -294,7 +296,7 @@ export function MysqlConsole({
           if (structure.truncated) return null;
           return [
             index,
-            { ...origin, columns: mysqlColumns(structure) },
+            { ...origin, engine, columns: mysqlColumns(structure) },
           ] as const;
         } catch {
           return null;
@@ -309,7 +311,7 @@ export function MysqlConsole({
     return () => {
       disposed = true;
     };
-  }, [connectionId, results, visitedResults, visible]);
+  }, [connectionId, results, visitedResults, visible, engine]);
   const tabs = (
     <Tabs
       className="mysql-result-tabs"
@@ -337,9 +339,9 @@ export function MysqlConsole({
           options={[
             ...new Set([...databases, ...(database ? [database] : [])]),
           ]}
-          label="当前数据库"
+          label={`当前${namespace}`}
           placeholder="执行库（可选，实例级）"
-          empty="无匹配数据库"
+          empty={`无匹配${namespace}`}
           className="mysql-console-db"
           disabled={busy || !enabled}
           onChange={(value) =>
@@ -395,7 +397,7 @@ export function MysqlConsole({
                 disabled={!sql.trim()}
                 onClick={() => {
                   try {
-                    onChange(formatMysqlSql(sql));
+                    onChange(formatMysqlSql(sql, pg));
                   } catch (value) {
                     toast.error(errorMessage(value));
                   }
@@ -410,7 +412,7 @@ export function MysqlConsole({
                 title="EXPLAIN：查看优化器的执行计划"
                 onClick={() => {
                   try {
-                    const plan = mysqlExplainSql(selection.current || sql);
+                    const plan = mysqlExplainSql(selection.current || sql, pg);
                     guard(() => void execute(plan));
                   } catch (value) {
                     toast.error(errorMessage(value));

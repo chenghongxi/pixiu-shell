@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { DatabaseEngineContext, databaseDialect } from "@/lib/databases";
 import { downloadMysqlFile } from "@/lib/mysql-data";
 import { mysqlGridExport } from "@/lib/mysql-grid";
 import { describeQuery, type QueryRecord } from "@/lib/mysql-history";
@@ -71,7 +72,7 @@ function QueryDetail({
           <dd title={item.connectionName}>{item.connectionName}</dd>
         </div>
         <div>
-          <dt>数据库</dt>
+          <dt>{databaseDialect(item.engine).namespace}</dt>
           <dd title={item.database}>{item.database || "实例级"}</dd>
         </div>
         <div>
@@ -177,7 +178,7 @@ export function MysqlQueryHistory({
           time: queryTime.format(item.time),
           database:
             scope === "全部连接" ? `${item.connectionName} / ${db}` : db,
-          table: table || "—",
+          table: table || "-",
           duration: `${Number(item.elapsedMs.toFixed(2))} ms`,
           source: item.source,
           status: item.error === undefined ? "成功" : "失败",
@@ -488,13 +489,15 @@ export function MysqlQueryHistory({
         }}
       >
         {detail && (
-          <QueryDetail
-            row={detail}
-            onOpen={() => {
-              setDetail(null);
-              onOpen(detail.item);
-            }}
-          />
+          <DatabaseEngineContext value={detail.item.engine}>
+            <QueryDetail
+              row={detail}
+              onOpen={() => {
+                setDetail(null);
+                onOpen(detail.item);
+              }}
+            />
+          </DatabaseEngineContext>
         )}
       </Dialog>
     </section>

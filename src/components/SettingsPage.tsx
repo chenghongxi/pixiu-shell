@@ -482,7 +482,7 @@ export function SettingsPage({
                     </label>
                     <label className="identity-list__row">
                       <span className="identity-list__detail">
-                        <strong>MySQL 执行计划</strong>
+                        <strong>数据库执行计划</strong>
                         <span>确认后对单条 SELECT 执行 EXPLAIN。</span>
                       </span>
                       <input

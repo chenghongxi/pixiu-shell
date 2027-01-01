@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Database, LayoutPanelTop, Pencil, Save, Server, TerminalSquare, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { command, errorMessage, type Host } from "@/lib/api";
-import type { DatabaseConnection } from "@/lib/databases";
+import { databaseEngineLabel, type DatabaseConnection } from "@/lib/databases";
 import { resolveWorkspace, type ResolvedWorkspace, type WorkspaceLayout } from "@/lib/workspaces";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -64,7 +64,7 @@ function RestorePreview({ terminals, mysql }: ResolvedWorkspace) {
           icon={Database}
           name={tab.title}
           endpoint={connection}
-          detail={connection ? "MySQL" : "连接不存在，将跳过"}
+          detail={connection ? databaseEngineLabel(connection.engine) : "连接不存在，将跳过"}
         />
       ))}
     </ul>
