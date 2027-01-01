@@ -93,6 +93,7 @@ fn log_stats(clean: &str) -> (usize, String) {
 
 #[derive(Default)]
 pub(super) struct Views {
+    pub focus: Vec<super::evidence::ResourceRef>,
     pub meters: Vec<Value>,
     pub tables: Vec<Value>,
     pub services: Vec<Value>,
@@ -279,9 +280,16 @@ impl Views {
                         .unwrap_or_default();
                     let mut tables = Vec::new();
                     let mut targets = Vec::new();
-                    if let Some((text, partial)) =
-                        metrics::process_sample(name, &data, &mut tables, false, &mut targets)
-                    {
+                    let mut samples = metrics::Samples::default();
+                    if let Some((text, partial)) = metrics::process_sample(
+                        name,
+                        &data,
+                        &mut tables,
+                        false,
+                        &mut targets,
+                        &mut samples,
+                    ) {
+                        entry.step["metrics"] = json!(samples.points);
                         registry.profiles.bind(&mut entry.step, targets);
                         entry.text = text;
                         entry.partial = partial;
@@ -394,9 +402,24 @@ impl Views {
         let clean = policy::redact(output);
         let mut readings = Vec::new();
         let mut tables = Vec::new();
-        if let Some(text) = metrics::summary(step, &clean, &mut readings, &mut tables) {
+        let mut samples = metrics::Samples {
+            focus: &self.focus,
+            ..Default::default()
+        };
+        if let Some(text) = metrics::summary(step, &clean, &mut readings, &mut tables, &mut samples)
+        {
+            entry.step["metrics"] = json!(samples.points);
+            if !samples.subjects.is_empty() {
+                entry.step["subjects"] = json!(samples.subjects);
+            }
+            if let [table] = tables.as_slice()
+                && table["title"].is_string()
+                && entry.step["repeatable"] == true
+            {
+                entry.step["label"] = table["title"].clone();
+            }
             for mut table in tables {
-                table["at"] = step["observedAt"].clone();
+                table["at"] = entry.step["observedAt"].clone();
                 self.tables.push(table);
             }
             for meter in readings {
@@ -404,7 +427,10 @@ impl Views {
                 self.meters.push(meter);
             }
             entry.text = text;
-            return None;
+            if samples.document.is_some() {
+                entry.step["previewOnly"] = json!(true);
+            }
+            return samples.document;
         }
         if let policy::Release::Log { excerpts } = release {
             let clean = policy::mask_log(&clean);

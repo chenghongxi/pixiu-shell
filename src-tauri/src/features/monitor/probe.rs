@@ -3,7 +3,7 @@ use crate::infra::ssh::Connection;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{Read, Write},
     path::Path,
 };
@@ -48,6 +48,69 @@ printf '__PIXIU_PROCESSES__\n'
 (LC_ALL=C ps -eo pid=,user=,pcpu=,pmem=,rss=,stat=,nlwp=,args= --sort=-pcpu 2>/dev/null || printf '__PIXIU_PROCESS_UNAVAILABLE__\n') |
   awk 'NR <= 200 { print substr($0, 1, 512) }'
 "#;
+
+// sadf -p uses stable field names; discard host and device names on the host.
+const HISTORY_SCRIPT: &str = r#"
+if command -v sadf >/dev/null && command -v timeout >/dev/null; then
+  echo __PIXIU_HISTORY__
+  now=$(date +%s)
+  {
+    if [ "$(date +%s)" -lt "$(( $(date -d 'today 00:00' +%s) + history_seconds ))" ]; then LC_ALL=C timeout 2 sadf -p -U -1 -- -u -r -b -n DEV; fi
+    LC_ALL=C timeout 2 sadf -p -U -- -u -r -b -n DEV
+  } 2>/dev/null | awk -v now="$now" -v span="$history_seconds" '
+    $3 > now-span && $3 <= now && $4 != "lo" &&
+    ($4 == "all" || $4 == "-" || $5 ~ /^(rx|tx)kB\/s$/) &&
+    $5 ~ /^(%idle|%iowait|kbavail|bread\/s|bwrtn\/s|rxkB\/s|txkB\/s)$/ {
+      sum[$3,$5]+=$6; interval[$3]=$2
+    }
+    END {for(k in sum) {split(k,a,SUBSEP); print a[1],interval[a[1]],a[2],sum[k]}}'
+fi
+true
+"#;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryPoint {
+    at: u64,
+    interval: u64,
+    cpu: Option<f64>,
+    available: Option<f64>,
+    io: Option<[f64; 2]>,
+    network: Option<[f64; 2]>,
+}
+
+fn history(text: &str) -> Vec<HistoryPoint> {
+    let mut rows = BTreeMap::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(at), Some(interval), Some(field), Some(value)) = (
+            parts.next().and_then(|s| s.parse::<u64>().ok()),
+            parts.next().and_then(|s| s.parse::<u64>().ok()),
+            parts.next(),
+            parts.next().and_then(|s| s.parse::<f64>().ok()),
+        ) {
+            rows.entry((at, interval))
+                .or_insert_with(HashMap::new)
+                .insert(field, value);
+        }
+    }
+    rows.into_iter()
+        .map(|((at, interval), fields)| {
+            let pair = |a: &str, b: &str, scale: f64| {
+                Some([fields.get(a)? * scale, fields.get(b)? * scale])
+            };
+            HistoryPoint {
+                at: at * 1000,
+                interval,
+                cpu: pair("%idle", "%iowait", 1.)
+                    .map(|[idle, wait]| (100. - idle - wait).clamp(0., 100.)),
+                available: fields.get("kbavail").copied(),
+                io: pair("bread/s", "bwrtn/s", 512.),
+                network: pair("rxkB/s", "txkB/s", 1024.),
+            }
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +164,8 @@ pub(crate) struct HostMetrics {
     tcp_listen: u32,
     tcp_total: u32,
     processes: Option<Vec<ProcessMetrics>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    history: Vec<HistoryPoint>,
 }
 
 pub(crate) struct Probe {
@@ -127,9 +192,10 @@ pub(crate) fn probe(
     host: &LocalHost,
     known_hosts: &Path,
     thread_pid: Option<u32>,
+    history_seconds: u32,
 ) -> Result<Probe> {
     if let Some(session) = cached {
-        if let Ok(output) = exec(&session, thread_pid) {
+        if let Ok(output) = exec(&session, thread_pid, 0) {
             return Ok(Probe {
                 session,
                 metrics: parse(&output, thread_pid)?,
@@ -137,14 +203,14 @@ pub(crate) fn probe(
         }
     }
     let session = crate::infra::ssh::connect_session(host, known_hosts, None, None, None)?;
-    let output = exec(&session, thread_pid).context("远程采集失败")?;
+    let output = exec(&session, thread_pid, history_seconds).context("远程采集失败")?;
     Ok(Probe {
         session,
         metrics: parse(&output, thread_pid)?,
     })
 }
 
-fn exec(session: &Connection, thread_pid: Option<u32>) -> Result<String> {
+fn exec(session: &Connection, thread_pid: Option<u32>, history_seconds: u32) -> Result<String> {
     let mut channel = session.channel_session().context("无法打开 SSH 通道")?;
     channel.exec("sh").context("无法启动远程 shell")?;
     channel.write_all(PROBE_SCRIPT.as_bytes())?;
@@ -153,6 +219,10 @@ fn exec(session: &Connection, thread_pid: Option<u32>) -> Result<String> {
             channel,
             "echo __PIXIU_THREADS__\nLC_ALL=C ps -L -p {pid} -o lwp=,pcpu=,state=,comm= 2>/dev/null || :"
         )?;
+    }
+    if history_seconds > 0 {
+        writeln!(channel, "history_seconds={history_seconds}")?;
+        channel.write_all(HISTORY_SCRIPT.as_bytes())?;
     }
     channel.send_eof()?;
     let mut stdout = String::new();
@@ -171,6 +241,9 @@ fn exec(session: &Connection, thread_pid: Option<u32>) -> Result<String> {
 }
 
 fn parse(output: &str, thread_pid: Option<u32>) -> Result<HostMetrics> {
+    let (output, archive) = output
+        .split_once("__PIXIU_HISTORY__\n")
+        .unwrap_or((output, ""));
     let line = output
         .lines()
         .find(|line| line.starts_with("uptime="))
@@ -239,6 +312,7 @@ fn parse(output: &str, thread_pid: Option<u32>) -> Result<HostMetrics> {
         tcp_listen: size("tcpListen") as u32,
         tcp_total: size("tcpTotal") as u32,
         processes,
+        history: history(archive),
     })
 }
 

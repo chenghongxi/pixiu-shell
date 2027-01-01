@@ -1582,7 +1582,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
               data-active={view === "settings"}
               onClick={() => settings()}
             >
-              <Settings viewBox="1 1 22 22" />
+              <Settings />
             </Button>
           </div>
         </header>
@@ -1961,6 +1961,7 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                       reviewTarget={reviewTarget(session)}
                       onCommands={(item) => void openCommand(session.id, item)}
                       onAiCommand={(task) => askCommand(session.id, task)}
+                      onFill={(text, source) => void fillTerminal(session.id, text, source)}
                       onTitleUpdate={(title) =>
                         updateTerminal(session.id, "terminalTitle", title || undefined)
                       }
@@ -2561,15 +2562,20 @@ export default function App({ initialPreferences }: { initialPreferences: Prefer
                   </Suspense>}
                 </div>
                 <div className="ai-panels" hidden={!monitorPanelOpen}>
-                  {activeSession && activeSession.target.mode !== "shell" ? (
-                    <HostMonitor
-                      key={activeSession.id}
-                      host={activeSession.host}
-                      terminalId={terminalHandles.current.get(activeSession.id)?.sessionId() ?? undefined}
-                      visible={monitorPanelOpen}
-                      onClose={() => setMonitorOpen(false)}
-                    />
-                  ) : null}
+                  {openedSessions.map((session) => {
+                    if (session.target.mode === "shell") return null;
+                    const terminalId = terminalHandles.current.get(session.id)?.sessionId();
+                    return (
+                      <HostMonitor
+                        key={terminalId ?? session.id}
+                        onAnalyze={(task) => askCommand(session.id, task)}
+                        host={session.host}
+                        terminalId={terminalId ?? undefined}
+                        visible={monitorPanelOpen && active === session.id}
+                        onClose={() => setMonitorOpen(false)}
+                      />
+                    );
+                  })}
                 </div>
                 {monitoredMysql && (
                   <div className="ai-panels">

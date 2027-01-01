@@ -765,7 +765,20 @@ fn supports_directory_reporting(session: &Session) -> Result<bool> {
     ))
 }
 
-pub(crate) fn open_shell(session: &Session, cols: u16, rows: u16) -> Result<ssh2::Channel> {
+pub(crate) fn shell_script(blocks: bool) -> String {
+    format!(
+        "_pixiu_blocks={}\n{}",
+        u8::from(blocks),
+        include_str!("ssh/directory.sh")
+    )
+}
+
+pub(crate) fn open_shell(
+    session: &Session,
+    cols: u16,
+    rows: u16,
+    blocks: bool,
+) -> Result<ssh2::Channel> {
     let report_directory = supports_directory_reporting(session).unwrap_or(false);
     let mut channel = session.channel_session().context("无法打开 SSH 通道")?;
     channel
@@ -773,7 +786,7 @@ pub(crate) fn open_shell(session: &Session, cols: u16, rows: u16) -> Result<ssh2
         .context("服务器拒绝了 PTY 请求，请确认该账户允许交互式登录")?;
     if report_directory {
         channel
-            .exec(include_str!("ssh/directory.sh"))
+            .exec(&shell_script(blocks))
             .context("无法启动远程 Shell")?;
     } else {
         channel.shell().context("无法启动远程 Shell")?;

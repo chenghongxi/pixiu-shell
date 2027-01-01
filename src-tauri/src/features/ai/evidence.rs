@@ -47,12 +47,65 @@ pub(super) const DIAGNOSIS_TAGS: &[&str] = &[
     "原因待核实",
 ];
 
+#[derive(Clone, serde::Serialize)]
+pub(super) struct ResourceRef {
+    pub kind: String,
+    pub subject: String,
+    tool: String,
+    at: i64,
+}
+
+impl ResourceRef {
+    pub(super) fn from_step(step: &Value) -> Option<Self> {
+        let kind = step["subjectKind"].as_str()?;
+        Some(Self {
+            kind: kind.into(),
+            subject: step["arguments"][kind].as_str()?.into(),
+            tool: step["name"].as_str()?.into(),
+            at: step["observedAt"].as_i64().unwrap_or_default(),
+        })
+    }
+}
+
+pub(super) struct History {
+    pub data: Value,
+    verified: Vec<ResourceRef>,
+}
+
+impl Context {
+    pub fn verified(&self, tool: &Value, subject: &str) -> bool {
+        self.previous.as_ref().is_some_and(|history| {
+            history
+                .verified
+                .iter()
+                .any(|r| tool == &r.tool && r.subject == subject)
+        })
+    }
+
+    pub fn resources(&self, steps: &[Value]) -> Vec<ResourceRef> {
+        let mut current: Vec<_> = steps
+            .iter()
+            .chain(self.entries().filter(|o| o.trusted()).map(|o| &o.step))
+            .filter_map(ResourceRef::from_step)
+            .collect();
+        if let Some(history) = &self.previous {
+            for resource in &history.verified {
+                if !current.iter().any(|c| c.kind == resource.kind) {
+                    current.push(resource.clone());
+                }
+            }
+        }
+        current
+    }
+}
+
 struct Records {
     scope: Value,
     updated: Instant,
     samples: VecDeque<Value>,
     baselines: VecDeque<Value>,
     diagnoses: VecDeque<Value>,
+    verified_targets: Vec<ResourceRef>,
     target: Option<Candidate>,
 }
 
@@ -67,7 +120,7 @@ impl Store {
             .retain(|id, _| terminal.is_some_and(|t| *id != t));
     }
 
-    pub fn restore(&self, request: &AiRequest, prior: &mut Option<Candidate>) -> Option<Value> {
+    pub fn restore(&self, request: &AiRequest, prior: &mut Option<Candidate>) -> Option<History> {
         *prior = None;
         let mut cache = self.0.lock().unwrap();
         cache.retain(|_, r| r.updated.elapsed() < TTL);
@@ -99,7 +152,12 @@ impl Store {
         }
         r.diagnoses
             .retain(|d| d["at"].as_i64().is_some_and(|t| t >= cutoff));
-        if samples.is_empty() && baselines.is_empty() && target.is_none() && r.diagnoses.is_empty()
+        r.verified_targets.retain(|v| v.at >= cutoff);
+        if samples.is_empty()
+            && baselines.is_empty()
+            && target.is_none()
+            && r.diagnoses.is_empty()
+            && r.verified_targets.is_empty()
         {
             return None;
         }
@@ -107,11 +165,14 @@ impl Store {
         if !r.diagnoses.is_empty() {
             history["diagnoses"] = json!(r.diagnoses);
         }
-        Some(history)
+        Some(History {
+            data: history,
+            verified: r.verified_targets.clone(),
+        })
     }
 
     pub fn save(&self, request: &AiRequest, views: &[Value], selection: Option<Candidate>) {
-        let Some(scope) = request.environment_scope() else {
+        let Some(scope) = request.evidence_scope() else {
             return;
         };
         if !request.context.can_remember() {
@@ -128,9 +189,29 @@ impl Store {
             samples: VecDeque::new(),
             baselines: VecDeque::new(),
             diagnoses: VecDeque::new(),
+            verified_targets: Vec::new(),
             target: None,
         });
         r.updated = now;
+        if request.history.trim().is_empty() || request.diagnoses_logs() {
+            r.verified_targets.clear();
+        }
+        for resource in request
+            .context
+            .entries()
+            .filter(|o| {
+                o.trusted() && o.origin == Origin::Summary && o.step["requiresSource"] == true
+            })
+            .filter_map(|o| ResourceRef::from_step(&o.step))
+        {
+            r.verified_targets
+                .retain(|v| v.tool != resource.tool || v.subject != resource.subject);
+            r.verified_targets.insert(0, resource);
+        }
+        r.verified_targets.truncate(8);
+        if request.diagnoses_logs() {
+            return;
+        }
         for note in &mut r.diagnoses {
             mark_replaced(note, &request.context);
         }
@@ -341,8 +422,11 @@ pub fn rankings(batch: &mut [Value]) -> Vec<Value> {
 }
 
 // Keep point arrays local even when their chart metadata is sent for a follow-up.
-pub fn history_preview(previous: &Value, context: &Context) -> Value {
-    let mut preview = previous.clone();
+pub(super) fn history_preview(previous: &History, context: &Context) -> Value {
+    let mut preview = previous.data.clone();
+    if !previous.verified.is_empty() {
+        preview["verifiedTargets"] = json!(previous.verified);
+    }
     if let Some(notes) = preview.get_mut("diagnoses").and_then(Value::as_array_mut) {
         for note in notes {
             mark_replaced(note, context);

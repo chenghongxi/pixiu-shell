@@ -8,7 +8,7 @@ pub(super) struct Context {
     pub goal: Option<super::planning::Goal>,
     pub investigate: bool,
     pub remaining: Option<usize>,
-    pub previous: Option<Value>,
+    pub previous: Option<super::evidence::History>,
     pub derived: Vec<Value>,
     rounds: Vec<Vec<Observation>>,
     pub guidance: String,
@@ -27,12 +27,10 @@ impl Observation {
             return false;
         }
         let args = &step["arguments"];
-        if step["name"] == "profile_process" {
-            return self.step["targets"].as_array().is_some_and(|targets| {
-                targets
-                    .iter()
-                    .any(|t| t[0] == args["pid"] && t[1] == step["startTicks"])
-            });
+        if step["instance"].is_array() {
+            return self.step["targets"]
+                .as_array()
+                .is_some_and(|targets| targets.contains(&step["instance"]));
         }
         let (kind, name) = match step["name"].as_str() {
             Some("get_pod_logs" | "get_pod_profile") => ("pods", &args["pod"]),
@@ -181,29 +179,12 @@ impl Observation {
             }
             return subjects;
         }
-        let args = &self.step["arguments"];
-        match self.step["name"].as_str() {
-            Some("get_pod_logs" | "get_pod_profile") => ["namespace", "pod", "container"]
-                .iter()
-                .filter_map(|&key| args[key].as_str())
-                .collect(),
-            Some("get_process_usage") => args["process"].as_str().into_iter().collect(),
-            Some("get_service_status" | "read_logs") => {
-                args["service"].as_str().into_iter().collect()
-            }
-            Some("get_directory_usage") => args["path"].as_str().into_iter().collect(),
-            Some("get_service_inventory" | "get_process_groups") => {
-                args["prefix"].as_str().into_iter().collect()
-            }
-            Some("get_system_info") => args["programs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect(),
-            Some("get_disk_usage") => vec!["/"],
-            _ => Vec::new(),
-        }
+        self.step["subjects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
     }
 
     fn source(&self) -> Option<(&str, Source<'_>)> {
@@ -273,6 +254,7 @@ impl Observation {
             "get_disk_usage" if self.step["arguments"]["metric"] == "inode" => &["inode"],
             "get_disk_usage" => &["space"],
             "get_directory_usage" => &["directories"],
+            "get_path_metadata" => &["path_metadata"],
             "get_container_stats" => &["container_stats"],
             "get_containers" => &["container_status"],
             "get_listening_ports" => &["ports"],
@@ -320,7 +302,7 @@ impl Context {
     pub fn charts(&self) -> Vec<&Value> {
         self.previous
             .as_ref()
-            .and_then(|p| p["samples"].as_array())
+            .and_then(|p| p.data["samples"].as_array())
             .into_iter()
             .flatten()
             .filter(|s| s["chartId"].is_u64())
@@ -692,7 +674,11 @@ impl Context {
             .enumerate()
             .filter(|(_, item)| !item.text.is_empty())
             .map(|(index, item)| json!({
-                "id":index+1,"text":item.text,"at":item.step["observedAt"],"status":item.status()
+                  "id":index+1,"text":item.text,"at":item.step["observedAt"],"status":item.status(),
+                  "metrics":item.step["metrics"],
+                  "check":if item.trusted() && item.step["repeatable"] == true {
+                      json!({"name":item.step["name"],"arguments":item.step["arguments"],"label":item.step["label"]})
+                  } else { Value::Null }
             }))
             .collect()
     }
@@ -849,7 +835,7 @@ impl Context {
                             .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                     });
                 let mut content = json!({"id":id,"subjects":item.subjects(),"observedAt":observed_at,"status":item.status(),
-                    "truncated":item.partial || item.text.chars().count()>limit,
+                    "truncated":item.partial || step["previewOnly"] == true || item.text.chars().count()>limit,
                     "result":item.text.chars().take(limit).collect::<String>()});
                 let citations = Self::citations(id, item, limit);
                 if step["startup"].is_object() {

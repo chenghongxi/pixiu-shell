@@ -45,12 +45,9 @@ export function UpdateButton({
       }}
     >
       {busy || installing ? (
-        <LoaderCircle viewBox="1 1 22 22" className="about-spinning" />
+        <LoaderCircle className="about-spinning" />
       ) : (
-        <ArrowUpCircle
-          viewBox="1 1 22 22"
-          className={version ? "stroke-primary" : undefined}
-        />
+        <ArrowUpCircle className={version ? "stroke-primary" : undefined} />
       )}
     </Button>
   );

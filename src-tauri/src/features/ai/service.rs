@@ -93,13 +93,15 @@ pub(crate) async fn ai_chat(
         matches!(request.action, Action::Diagnose) && !request.comparison && !request.mcp_only,
     )?;
     let mut cancelled = run.receiver.clone();
+    let stopped =
+        || channel.send(json!({"eventType":"run_finished","payload":{"status":"stopped"}}));
     if *cancelled.borrow() {
-        return Ok(());
+        return stopped();
     }
     let request_id = request.request_id;
     let result = tokio::select! {
         biased;
-        _ = cancelled.changed() => Ok(()),
+        _ = cancelled.changed() => stopped(),
         result = runtime::run(state,known_hosts,request,&channel,run.receiver.clone(), &mut run.instructions) => result,
     };
     state.pending.clear(request_id);
@@ -223,6 +225,61 @@ impl Output {
             payload["localDirectory"] = json!(detail);
         }
         channel.send(json!({"eventType":"tool_result","payload":payload}))
+    }
+}
+
+fn path_metadata(session: &ssh2::Session, path: &str) -> Output {
+    let Ok(sftp) = session.sftp() else {
+        return Output::Unavailable("当前 SSH 会话无法读取 SFTP 属性。".into());
+    };
+    let mut lines = vec!["当前 SSH 用户视角，不代表应用运行身份或 ACL。".to_owned()];
+    let mut current = String::new();
+    let mut partial = false;
+    for part in path.split('/').skip(1) {
+        if part.is_empty() && !current.is_empty() {
+            continue;
+        }
+        current.push('/');
+        current.push_str(part);
+        let stat = match sftp.lstat(std::path::Path::new(&current)) {
+            Ok(stat) => stat,
+            Err(error) => {
+                let reason = match error.code() {
+                    ssh2::ErrorCode::SFTP(2 | 10) => "路径不存在",
+                    ssh2::ErrorCode::SFTP(3) => "无权读取属性",
+                    _ => "未能读取属性",
+                };
+                partial = !matches!(error.code(), ssh2::ErrorCode::SFTP(2 | 10));
+                lines.push(format!("{current}：{reason}"));
+                break;
+            }
+        };
+        let kind = stat.file_type();
+        let label = if kind.is_dir() {
+            "目录"
+        } else if kind.is_symlink() {
+            "符号链接，未跟随"
+        } else {
+            "文件"
+        };
+        let id = |n: Option<u32>| n.map_or_else(|| "?".into(), |v| v.to_string());
+        let mode = stat
+            .perm
+            .map_or_else(|| "?".into(), |v| format!("{:04o}", v & 0o7777));
+        lines.push(format!(
+            "{current} {label} UID={} GID={} mode={mode}",
+            id(stat.uid),
+            id(stat.gid)
+        ));
+        if !kind.is_dir() {
+            partial = current != path;
+            break;
+        }
+    }
+    Output::Summary {
+        text: super::policy::redact(&lines.join("\n")),
+        partial,
+        local: None,
     }
 }
 
@@ -478,6 +535,9 @@ pub(super) async fn collect(
                 }}))
             };
             let read = || -> Result<Output> {
+                if step["kind"] == "builtin" && step["name"] == "get_path_metadata" {
+                    return Ok(path_metadata(&session, step["arguments"]["path"].as_str().context("缺少路径")?));
+                }
                 if step["kind"] == "builtin" && step["name"] == "profile_process" {
                     return super::profiling::query(&session, &step, &trace);
                 }
@@ -767,10 +827,16 @@ pub(super) async fn run_local_chat(
         let response = response.context("AI 网关响应格式错误")?;
         let message = &response["choices"][0]["message"];
         if let Some(tools) = registry {
-            let mut plan = tools.plan(message, compatibility).unwrap_or_else(|error| {
-                let reason = super::tools::plan_error(&error);
-                json!({"invalid":true,"reason":reason})
-            });
+            let mut plan = tools
+                .plan(message, compatibility, request.needs_target())
+                .and_then(|plan| {
+                    request.check_targets(&plan)?;
+                    Ok(plan)
+                })
+                .unwrap_or_else(|error| {
+                    let reason = super::tools::plan_error(&error);
+                    json!({"invalid":true,"reason":reason})
+                });
             plan["compatibility"] = json!(compatibility);
             return Ok(plan);
         }
@@ -957,6 +1023,152 @@ mod tests {
     }
 
     #[test]
+    fn repeat_check_resolves_the_registered_query_only() {
+        let registry = Registry::host(true);
+        let plan = registry
+            .repeat_plan(&json!({
+                "name":"get_disk_usage","arguments":{"metric":"inode"},"command":"ignored"
+            }))
+            .unwrap();
+        assert_eq!(plan["steps"][0]["command"], "df -i");
+        let mut prefs = crate::features::settings::Preferences {
+            ai_agent_enabled: true,
+            ai_agent_auto_run: false,
+            ..Default::default()
+        };
+        assert!(!super::super::policy::automatic(
+            &plan["steps"][0],
+            &prefs,
+            &registry
+        ));
+        prefs.ai_agent_auto_run = true;
+        assert!(super::super::policy::automatic(
+            &plan["steps"][0],
+            &prefs,
+            &registry
+        ));
+        let ranked =
+            json!({"name":"get_processes","arguments":{"sort":"memory","limit":5,"otherLimit":3}});
+        let repeated = registry.repeat_plan(&ranked).unwrap();
+        assert_eq!(repeated["steps"][0]["arguments"], ranked["arguments"]);
+        for check in [
+            json!({"name":"get_disk_usage","arguments":{"metric":"invalid"}}),
+            json!({"name":"get_cpu_usage","arguments":{"observeSeconds":60}}),
+            json!({"name":"read_logs","arguments":{"service":"example"}}),
+            json!({"name":"run_command","arguments":{"command":"pwd"}}),
+            json!({"name":"get_system_info","arguments":{}}),
+        ] {
+            assert!(registry.repeat_plan(&check).is_none());
+        }
+    }
+
+    #[test]
+    fn path_lookup_requires_an_explicit_target() -> Result<()> {
+        let mut input = fixture("diagnose", "none");
+        input["logSummary"] = json!({"samples":[{"line":1,"text":"open '/srv/data/job.pid'"}]});
+        input["include"] = json!({"attachments":true});
+        let request: AiRequest = serde_json::from_value(input)?;
+        let registry = Registry::host(false);
+        let plan = |path: &str, target: &str| {
+            let call = json!({"name":"get_path_metadata","arguments":{
+                "path":path,"evidenceTarget":target,"evidenceGoal":"current"
+            }});
+            registry.plan(
+                &json!({"tool_calls":[{"type":"function","function":call}]}),
+                false,
+                request.needs_target(),
+            )
+        };
+        let path = "/srv/data/job.pid";
+        let lookup = plan(path, path)?;
+        request.check_targets(&lookup)?;
+        assert_eq!(lookup["steps"][0]["arguments"], json!({"path":path}));
+        assert!(request.check_targets(&plan(path, "unknown")?).is_err());
+        assert!(request.check_targets(&plan(path, "pen")?).is_err());
+        let unrelated = registry.plan(
+            &json!({"tool_calls":[{"type":"function","function":{
+                "name":"get_service_status","arguments":{"service":"unrelated","evidenceTarget":path}
+            }}]}),
+            false,
+            request.needs_target(),
+        )?;
+        assert!(request.check_targets(&unrelated).is_err());
+        assert!(
+            request
+                .check_targets(&plan("/data/job.pid", path)?)
+                .is_err()
+        );
+        assert!(
+            request
+                .check_targets(&plan("/srv/data/job", path)?)
+                .is_err()
+        );
+        assert!(plan("/srv/../job.pid", path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn follow_up_reuses_only_verified_targets_in_the_same_session() -> Result<()> {
+        use super::super::context::{Observation, Origin};
+        let store = super::super::evidence::Store::default();
+        let mut input = fixture("diagnose", "none");
+        input["environmentId"] = json!(Uuid::new_v4());
+        let path = "/srv/job.pid";
+        let mut logs = input.clone();
+        logs["logSummary"] = json!({"samples":[{"text":path}]});
+        logs["include"]["attachments"] = json!(true);
+        let mut initial: AiRequest = serde_json::from_value(logs)?;
+        initial.validate()?;
+        assert!(initial.environment_scope().is_none());
+        let registry = Registry::host(false);
+        let lookup = |name: &str| {
+            registry
+                .builtin_plan("get_path_metadata", json!({"path":name}))
+                .unwrap()
+        };
+        let plan = lookup(path);
+        let mut step = plan["steps"][0].clone();
+        step["observedAt"] = json!(chrono::Utc::now().timestamp_millis());
+        initial.context.record(vec![Observation {
+            step,
+            text: "已核实".into(),
+            origin: Origin::Summary,
+            partial: false,
+        }]);
+        store.save(&initial, &[], None);
+        input["history"] = json!("曾讨论 /srv/other");
+        input["include"]["history"] = json!(true);
+        let mut next: AiRequest = serde_json::from_value(input.clone())?;
+        next.context.previous = store.restore(&next, &mut None);
+        next.check_targets(&plan)?;
+        next.context.record(vec![Observation {
+            step: json!({"kind":"builtin","name":"get_processes"}),
+            text: "进程采样".into(),
+            origin: Origin::Summary,
+            partial: false,
+        }]);
+        store.save(&next, &[], None);
+        let mut next: AiRequest = serde_json::from_value(input.clone())?;
+        next.context.previous = store.restore(&next, &mut None);
+        next.check_targets(&plan)?;
+        assert_eq!(next.context.resources(&[])[0].subject, path);
+        let current = lookup("/srv/other");
+        let focus = next.context.resources(current["steps"].as_array().unwrap());
+        assert_eq!(focus.len(), 1);
+        assert_eq!(focus[0].subject, "/srv/other");
+        assert!(!next.context.verified(&json!("get_directory_usage"), path));
+        assert!(next.check_targets(&lookup("/srv/other")).is_err());
+        assert!(next.check_targets(&lookup("/srv")).is_err());
+        for key in ["terminalId", "environmentId", "gatewayId"] {
+            let mut changed = input.clone();
+            changed[key] = json!(Uuid::new_v4());
+            let other = serde_json::from_value(changed)?;
+            assert!(store.restore(&other, &mut None).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn log_diagnosis_checks_evidence_before_finishing() -> Result<()> {
         let mut input = fixture("diagnose", "none");
         let registry = Registry::host(false);
@@ -983,9 +1195,13 @@ mod tests {
             let native = json!({"tool_calls":[{"type":"function","function":{
                 "name":"answer_from_context","arguments":args.to_string()
             }}]});
-            let plan = registry.plan(&native, false)?;
+            let plan = registry.plan(&native, false, request.needs_target())?;
             assert_eq!(
-                registry.plan(&json!({"content":args.to_string()}), true)?,
+                registry.plan(
+                    &json!({"content":args.to_string()}),
+                    true,
+                    request.needs_target()
+                )?,
                 plan
             );
             assert_eq!(plan["finding"], finding);
@@ -1019,6 +1235,7 @@ mod tests {
         }});
         let plan = registry.plan(
             &json!({"tool_calls":[{"type":"function","function":call}]}),
+            false,
             false,
         )?;
         assert_eq!(plan["goal"], "history");

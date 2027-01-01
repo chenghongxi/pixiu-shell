@@ -11,10 +11,18 @@ pub(crate) async fn host_metrics_probe(
     monitor_id: Uuid,
     terminal_id: Option<Uuid>,
     thread_pid: Option<u32>,
+    history_seconds: u32,
 ) -> CommandResult<monitor::HostMetrics> {
-    monitor::host_metrics_probe(&state.monitor, host_id, monitor_id, terminal_id, thread_pid)
-        .await
-        .map_err(error)
+    monitor::host_metrics_probe(
+        &state.monitor,
+        host_id,
+        monitor_id,
+        terminal_id,
+        thread_pid,
+        history_seconds,
+    )
+    .await
+    .map_err(error)
 }
 
 #[tauri::command]

@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import type { CheckReport, CheckSample, MonitorCheck, ToolCheck } from "./metric-comparison";
 import { command } from "./api";
 import { diagnosisText, type DiagnosisAnswer } from "./ai-markdown";
 import type { ChartSelection, Relation, ServiceSample } from "./ai-service-samples";
@@ -34,15 +35,17 @@ export interface TraceEvent {
 }
 
 export interface AgentResult {
-  evidence: {
+  source?: string;
+  report?: CheckReport;
+  monitor?: MonitorCheck;
+  evidence: (CheckSample & {
     id: number;
-    text: string;
-    at: number;
+    check?: ToolCheck & { label: string };
     status: "complete" | "partial" | "empty" | "failed" | "withheld";
-  }[];
+  })[];
   answer?: DiagnosisAnswer;
   meters: { label: string; percent: number }[];
-  tables?: { title: string; at: number; columns: string[]; rows: string[][] }[];
+  tables?: SampleTableData[];
   services?: ServiceSample[];
   relations?: Relation[];
   localDirectories?: string[];
@@ -51,6 +54,13 @@ export interface AgentResult {
   selectedService?: string;
   references?: { name: string; facts: string[]; at: number }[];
 }
+
+export type SampleTableData = {
+  title: string;
+  at: number;
+  columns: string[];
+  rows: string[][];
+};
 
 interface AgentSession {
   requestId?: string;
@@ -106,7 +116,32 @@ type RuntimeEvent =
       payload: { steps: ToolStep[]; reason: string | null };
     };
 
-// One channel per run. The desktop runtime owns execution, budgets and cancellation.
+// Large channel payloads may arrive after the IPC command resolves.
+export async function sendChat<T extends RuntimeEvent>(
+  request: AiSnapshot & { requestId: string },
+  channel: Channel<T>,
+) {
+  const receive = channel.onmessage;
+  const finished = new Promise<void>((resolve) => {
+    channel.onmessage = (event) => {
+      receive(event);
+      if (event.eventType === "run_finished") resolve();
+    };
+  });
+  await command("ai_chat", { request, channel });
+  let timer: number | undefined;
+  try {
+    await Promise.race([
+      finished,
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error("未收到完整的 AI 结果，请重新发起请求")), 10000);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function runAgent(
   initial: AiSnapshot,
   session: AgentSession,
@@ -118,7 +153,6 @@ export async function runAgent(
   const localDirectories: string[] = [];
   let content = "";
   let stopped = "";
-  let finished = false;
   let partial = false;
   let partialReason = "";
   let failure: unknown;
@@ -222,7 +256,6 @@ export async function runAgent(
         return;
       }
       case "run_finished":
-        finished = true;
         partial = event.payload.status === "partial";
         partialReason = event.payload.reason ?? "";
         if (event.payload.status === "stopped") stopped ||= "已停止排查";
@@ -333,9 +366,9 @@ export async function runAgent(
   try {
     checkSource(initial);
     progress("AI 正在分析问题");
-    await command("ai_chat", { request: { ...initial, requestId }, channel });
+    await sendChat({ ...initial, requestId }, channel);
     if (failure) throw failure;
-    if (signal.aborted || stopped || !finished) {
+    if (signal.aborted || stopped) {
       emit("stopped", stopped || "已停止排查");
       return "排查已停止。";
     }

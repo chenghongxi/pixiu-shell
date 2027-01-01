@@ -8,6 +8,8 @@ import {
 import { Input } from "./ui/input";
 import { TerminalInputReview, type ReviewKind } from "./TerminalInputReview";
 import { TerminalCommandMenu } from "./TerminalCommandMenu";
+import { CommandBlocks } from "./CommandBlocks";
+import { trackCommands, blockStatus, type CommandBlock } from "@/lib/command-blocks";
 import type { LibraryCommand } from "@/lib/command-library";
 import { inspectInput, normalizeInput, type InputTarget } from "@/lib/terminal-input";
 import { recordVisit } from "@/lib/recent-connections";
@@ -223,6 +225,7 @@ export function TerminalPane({
   hostName,
   reviewTarget,
   onCommands,
+  onFill,
   onAiCommand,
   onTitleUpdate,
   onDirectoryChange,
@@ -239,6 +242,7 @@ export function TerminalPane({
   hostName?: string;
   reviewTarget: InputTarget;
   onCommands: (item?: LibraryCommand) => void;
+  onFill: (text: string, session: string) => void;
   onAiCommand: (task: AssistantTask) => void;
   onTitleUpdate?: (title: string | null) => void;
   onDirectoryChange: (cwd?: string) => void;
@@ -266,6 +270,15 @@ export function TerminalPane({
   const highlighter = useRef<TerminalHighlighter | null>(null);
   const visibleRef = useRef(visible);
   const id = useRef<string | null>(null);
+  const [blocks, setBlocks] = useState<CommandBlock[]>([]);
+  const [blockSource, setBlockSource] = useState<{ terminal: Terminal; session: string }>();
+  const [selectedBlock, selectBlock] = useState<number>();
+  function revealBlock(marker: number) {
+    const block = blocks.find((item) => item.marker.id === marker);
+    if (!block) return toast.error("命令块已过期");
+    selectBlock(marker);
+    if (!block.marker.isDisposed) terminal.current?.scrollToLine(Math.max(0, block.marker.line - 1));
+  }
   const directory = useRef<string | undefined>(undefined);
   const reportDirectory = useEffectEvent((cwd?: string) => {
     if (directory.current === cwd) return;
@@ -686,6 +699,7 @@ export function TerminalPane({
     };
   }, [status, loadHistoryCache]);
   useImperativeHandle(ref, () => ({
+    revealBlock,
     sessionId: () => (statusRef.current === "connected" ? id.current : null),
     prepareLibraryInput(value, execute) {
       const instance = terminal.current;
@@ -859,9 +873,10 @@ export function TerminalPane({
     shellTitleRevision.current = 0;
     commandTitleRevision.current = 0;
     commandTitleActive.current = false;
+    let stopTracking: (() => void) | undefined;
     const onDirectory = instance.parser.registerOscHandler(7, (uri) => {
       const cwd = reportedDirectory(uri);
-      if (cwd && !closed && target.mode === "local") reportDirectory(cwd);
+      if (cwd && !closed) reportDirectory(cwd);
       return true;
     });
     const onTerminalTitle = instance.onTitleChange((title) => {
@@ -1190,6 +1205,16 @@ export function TerminalPane({
       if (disposed || connecting) return;
       const attempt = ++generation;
       connecting = true;
+      stopTracking?.();
+      setBlocks([]);
+      setBlockSource(undefined);
+      selectBlock(undefined);
+      if (preferencesRef.current.commandBlocks) {
+        stopTracking = trackCommands(instance, () => directory.current, setBlocks, (block) => {
+          if (preferencesRef.current.notifyLongCommands)
+            toast(`${baseTitle} · ${blockStatus(block)}`);
+        });
+      }
       reportDirectory();
       inputBuffer.current = "";
       inputNeedsSnapshot.current = false;
@@ -1225,6 +1250,7 @@ export function TerminalPane({
             return;
           }
           id.current = sessionId;
+          if (stopTracking) setBlockSource({ terminal: instance, session: sessionId });
           setStatus("connected");
           // The pane may have been resized while the tab was disconnected,
           // and xterm keeps the new size instead of the old PTY's.
@@ -1265,6 +1291,7 @@ export function TerminalPane({
       onResize.dispose();
       onSearchResults.dispose();
       onDirectory.dispose();
+      stopTracking?.();
       onTerminalTitle.dispose();
       onWriteParsed.dispose();
       onCursorMove.dispose();
@@ -1608,6 +1635,11 @@ export function TerminalPane({
         }}
       >
         <TerminalCommandMenu
+          onBlock={blocks.length ? (failed) => {
+            const block = failed ? blocks.findLast((item) => !!item.code) : blocks.at(-1);
+            if (block) revealBlock(block.marker.id);
+            else toast("暂无失败命令");
+          } : undefined}
           terminal={terminal}
           recording={recording}
           connected={status === "connected"}
@@ -1639,6 +1671,16 @@ export function TerminalPane({
             }}
           />
         </TerminalCommandMenu>
+        {blocks.length > 0 && blockSource && status === "connected" && (
+          <CommandBlocks
+            {...blockSource}
+            blocks={blocks}
+            selected={selectedBlock}
+            select={selectBlock}
+            fill={onFill}
+            ask={onAiCommand}
+          />
+        )}
         {recording && (
           <span
             role="status"

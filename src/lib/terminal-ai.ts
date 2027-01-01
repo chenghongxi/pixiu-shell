@@ -1,5 +1,6 @@
 import type { AiAttachment } from "./ai-attachments";
 import type { LogSource, LogSummary } from "./log-analysis";
+import type { ToolCheck } from "./metric-comparison";
 import { redactContext } from "./credentials";
 import { isAutomaticReadOnly } from "./diagnosis";
 export { redactContext, unsafeTemplate } from "./credentials";
@@ -44,6 +45,7 @@ export function scopeTerminalContext(
 }
 
 export interface AiSnapshot extends TerminalContext {
+  repeatCheck?: ToolCheck;
   commandIntent?: (typeof commandIntent)[CommandTask["intent"]];
   attachments?: AiAttachment[];
   logSummary?: LogSummary;
@@ -136,6 +138,7 @@ export function recentDialogue(
 }
 
 export interface TerminalHandle {
+  revealBlock: (marker: number) => void;
   sessionId: () => string | null;
   prepareLibraryInput: (text: string, execute: boolean) => () => Promise<void>;
   focus: () => void;

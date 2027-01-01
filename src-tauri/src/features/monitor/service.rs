@@ -62,6 +62,7 @@ pub(crate) async fn host_metrics_probe(
     monitor_id: Uuid,
     terminal_id: Option<Uuid>,
     thread_pid: Option<u32>,
+    history_seconds: u32,
 ) -> Result<monitor::HostMetrics> {
     let database = state.database.to_path_buf();
     let known = state.known_hosts.to_path_buf();
@@ -76,7 +77,7 @@ pub(crate) async fn host_metrics_probe(
                 && serde_json::to_value(&source).ok()? == serde_json::to_value(&host).ok()?)
             .then_some(id)
         });
-        let probe = monitor::probe(cached, &host, &known, thread_pid)?;
+        let probe = monitor::probe(cached, &host, &known, thread_pid, history_seconds)?;
         Ok((probe.metrics, probe.session, terminal))
     })
     .await??;

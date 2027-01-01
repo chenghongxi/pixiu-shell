@@ -24,32 +24,44 @@ struct Request {
     mode: String,
 }
 
-type Mode = (&'static str, &'static str, Permission);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    Threads,
+    Native,
+    Application,
+}
+
+type Mode = (&'static str, &'static str, Permission, Detail);
 const MODES: &[Mode] = &[
     (
         "threads",
         "线程 CPU 增量、等待点与可用剖析器",
         Permission::READ,
+        Detail::Threads,
     ),
     (
         "cpu",
-        "perf 用户态函数采样 2 秒，回传热点符号",
+        "perf 采样 2 秒，解析热点调用栈、符号和可用行号",
         Permission::READ,
+        Detail::Native,
     ),
     (
         "jvm",
         "附加 JVM 读取线程栈，可能短暂停顿，回传栈帧摘要",
         Permission::new(Execution::Confirm, Disclosure::Summary),
+        Detail::Application,
     ),
     (
         "python",
         "读取 Python 运行栈，回传栈帧摘要",
         Permission::READ,
+        Detail::Application,
     ),
     (
         "entry",
         "读取直接入口脚本前 8 KiB，回传脱敏正文",
         Permission::REVIEW,
+        Detail::Application,
     ),
 ];
 
@@ -109,8 +121,9 @@ fn threads(output: &str) -> Option<Threads> {
         .next()
         .and_then(|s| s.strip_prefix("modes "))
         .unwrap_or_default();
-    let modes = MODES[1..]
+    let modes = MODES
         .iter()
+        .filter(|mode| mode.3 != Detail::Threads)
         .filter_map(|&(m, ..)| discovered.split_whitespace().any(|v| v == m).then_some(m))
         .collect();
     if scanned > 512 {
@@ -181,7 +194,7 @@ impl Targets {
             text.push_str("\n未发现可用的增强剖析方式。可关联同一实例的日志、配置或指标，不能据此推断具体函数。");
         } else {
             if !idle {
-                step["profileModes"] = json!(modes);
+                step["followUps"] = json!(modes);
             }
             text.push_str(&format!(
                 "\n候选方式：{}。按证据缺口选择，不必逐个尝试。",
@@ -202,7 +215,7 @@ impl Targets {
             .collect::<Vec<_>>();
         let modes = available
             .iter()
-            .map(|(k, v, _)| format!("{k}: {v}"))
+            .map(|(k, v, ..)| format!("{k}: {v}"))
             .collect::<Vec<_>>()
             .join("；");
         Some(json!({"type":"function","function":{
@@ -220,12 +233,22 @@ impl Targets {
             .targets
             .get(&req.pid)
             .context("只能剖析本轮采样中的 PID")?;
-        let (_, title, _) = self
+        let (_, title, _, detail) = self
             .mode(req.pid, &req.mode)
             .context("请先查看该 PID 的 threads 采样并选择已发现的候选方式")?;
         let label = format!("{} · PID {} · {title}", target.name, target.pid);
+        let follow_ups = MODES
+            .iter()
+            .filter(|m| {
+                *detail != Detail::Threads && m.3 > *detail && self.mode(req.pid, m.0).is_some()
+            })
+            .map(|m| m.0)
+            .collect::<Vec<_>>();
         Ok(
             json!({"kind":"builtin","name":"profile_process","arguments":args,
+            "instance":[target.pid,target.start],"capability":req.mode,"followUps":follow_ups,
+            "behaviorEvidence":*detail != Detail::Threads,
+            "indirect":*detail == Detail::Native && !follow_ups.is_empty(),
             "startTicks":target.start,"processName":target.name,"label":label,"command":label}),
         )
     }
@@ -271,8 +294,8 @@ pub(super) fn query(
         (command, display)
     } else {
         let method = match req.mode.as_str() {
-            "cpu" => format!("perf record … -p {pid} … -- sleep 2 | perf script …"),
-            "jvm" => format!("jcmd {pid} Thread.print"),
+            "cpu" => format!("perf record --call-graph fp … -p {pid} … -- sleep 2 | perf script …"),
+            "jvm" => format!("JVM PID {pid} · jcmd Thread.print 或 jstack（含运行时自带诊断模块）"),
             "python" => "py-spy 或 Python RemoteUnwinder".to_owned(),
             "entry" => format!("读取 /proc/{pid}/cmdline 指向的入口脚本"),
             _ => anyhow::bail!("未知剖析方式"),

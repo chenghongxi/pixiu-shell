@@ -28,7 +28,9 @@ pub(super) fn plan_error(error: &anyhow::Error) -> &str {
 enum Command {
     Snapshot,
     Environment,
+    PathMetadata,
     PodProfile,
+    Repeatable(fn(&Value) -> String),
     BuiltinReadOnly(fn(&Value) -> String),
     Freeform,
     Review,
@@ -40,9 +42,18 @@ impl Command {
             Self::Freeform => "freeform",
             Self::Review => "review",
             Self::Snapshot => "snapshot",
-            Self::Environment | Self::PodProfile | Self::BuiltinReadOnly(_) => "builtin",
+            Self::Environment
+            | Self::PodProfile
+            | Self::PathMetadata
+            | Self::Repeatable(_)
+            | Self::BuiltinReadOnly(_) => "builtin",
         }
     }
+}
+
+enum Subjects {
+    Fields(&'static [&'static str]),
+    Explicit(&'static str),
 }
 
 struct Tool {
@@ -52,10 +63,11 @@ struct Tool {
     label: &'static str,
     properties: Value,
     required: &'static [&'static str],
+    subjects: Subjects,
     command: Command,
 }
 
-fn fixed(
+fn measurement(
     name: &'static str,
     permission: Permission,
     label: &'static str,
@@ -69,7 +81,8 @@ fn fixed(
         label,
         properties: json!({}),
         required: &[],
-        command: Command::BuiltinReadOnly(command),
+        subjects: Subjects::Fields(&[]),
+        command: Command::Repeatable(command),
     }
 }
 
@@ -162,12 +175,13 @@ fn combine_samples(steps: &mut Vec<Value>) {
     let mut memory = 0;
     for step in steps.iter().filter(|step| step["name"] == "get_processes") {
         let args = &step["arguments"];
-        let target = if args["sort"] == "memory" {
-            &mut memory
+        let (target, other) = if args["sort"] == "memory" {
+            (&mut memory, &mut cpu)
         } else {
-            &mut cpu
+            (&mut cpu, &mut memory)
         };
         *target = (*target).max(args["limit"].as_u64().unwrap_or(10));
+        *other = (*other).max(args["otherLimit"].as_u64().unwrap_or_default());
     }
     if cpu + memory == 0 {
         if steps.iter().any(|step| step["name"] == "get_cpu_usage") {
@@ -225,6 +239,7 @@ impl Registry {
             properties: json!({"command":{"type":"string","maxLength":2000}}),
             required: &["command"],
             command: Command::Review,
+            subjects: Subjects::Fields(&[]),
         });
     }
 
@@ -233,6 +248,7 @@ impl Registry {
             permission: Permission::READ,
             name:"get_monitor_snapshot", label:"读取本终端最近 20 秒的监控数值（CPU、负载、可用内存、网络和磁盘速率）。不是新采样；用户要求刷新时禁止使用。",
             needs:&[], properties:json!({}), required:&[], command:Command::Snapshot,
+            subjects: Subjects::Fields(&[]),
         });
     }
     pub fn host(allow_command: bool) -> Self {
@@ -251,6 +267,7 @@ impl Registry {
                 }),
                 required: &[],
                 command: Command::Environment,
+                subjects: Subjects::Fields(&["programs"]),
             },
             Tool {
                 name: "get_service_inventory",
@@ -259,7 +276,8 @@ impl Registry {
                 needs: &["systemctl", "/run/systemd/system", "awk"],
                 properties: filter.clone(),
                 required: &[],
-                command: Command::BuiltinReadOnly(super::inventory::services),
+                command: Command::Repeatable(super::inventory::services),
+                subjects: Subjects::Fields(&["prefix"]),
             },
             Tool {
                 name: "get_process_groups",
@@ -268,9 +286,10 @@ impl Registry {
                 needs: &["ps", "awk"],
                 properties: filter,
                 required: &[],
-                command: Command::BuiltinReadOnly(super::inventory::processes),
+                command: Command::Repeatable(super::inventory::processes),
+                subjects: Subjects::Fields(&["prefix"]),
             },
-            fixed(
+            measurement(
                 "get_load",
                 Permission::READ,
                 "查看系统负载和逻辑 CPU 数",
@@ -279,14 +298,14 @@ impl Registry {
                     r#"awk '/^cpu[0-9]+ / {n++} END {if (!n || (getline < "/proc/loadavg") != 1) exit 1; print "load", n, $1, $2, $3}' /proc/stat"#.into()
                 },
             ),
-            fixed(
+            measurement(
                 "get_cpu_usage",
                 Permission::WATCH,
                 "查看整机 CPU 使用率、逻辑 CPU 数和负载",
                 &["awk", "sleep", "/proc"],
                 |_| cpu_command(0, 0),
             ),
-            fixed(
+            measurement(
                 "get_memory_usage",
                 Permission::WATCH,
                 "查看内存和交换空间",
@@ -300,7 +319,8 @@ impl Registry {
                 needs: &["awk", "sleep", "/proc"],
                 properties: json!({"process":{"type":"string","description":"Linux 进程短名，区分大小写；未知先用 get_process_groups 确认","maxLength":15,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]*$"}}),
                 required: &["process"],
-                command: Command::BuiltinReadOnly(|args| {
+                subjects: Subjects::Fields(&["process"]),
+                command: Command::Repeatable(|args| {
                     let name = args["process"].as_str().unwrap();
                     cpu_script(&format!("-v target='{name}'"))
                 }),
@@ -312,19 +332,22 @@ impl Registry {
                 label: "整机进程排行（按 CPU 或内存降序）、整机 CPU 和负载，不适用于指定进程",
                 properties: json!({
                     "sort":{"type":"string","enum":["cpu","memory"]},
+                    "otherLimit":{"type":"integer","minimum":1,"maximum":20,"description":"同时采集另一排序的条数"},
                     "limit":{"type":"integer","minimum":1,"maximum":20}
                 }),
                 required: &[],
-                command: Command::BuiltinReadOnly(process_command),
+                command: Command::Repeatable(process_command),
+                subjects: Subjects::Fields(&[]),
             },
             Tool {
                 name: "get_disk_usage",
+                subjects: Subjects::Fields(&[]),
                 permission: Permission::READ,
                 needs: &["df"],
                 label: "查看磁盘空间或 inode 使用情况",
                 properties: json!({"metric":{"type":"string","enum":["space","inode"]}}),
                 required: &[],
-                command: Command::BuiltinReadOnly(|args| {
+                command: Command::Repeatable(|args| {
                     if args["metric"] == "inode" {
                         "df -i"
                     } else {
@@ -334,15 +357,26 @@ impl Registry {
                 }),
             },
             Tool {
+                name: "get_path_metadata",
+                permission: Permission::READ,
+                needs: &[],
+                label: "通过 SFTP 核实用户所给路径及父目录的类型、属主 UID、组 GID 和权限。只读属性，不读取文件内容，不跟随符号链接。",
+                properties: json!({"path":{"type":"string","maxLength":512,"description":"用户问题、所选材料或历史 verifiedTargets 中该工具核实过的原始绝对路径，不得扩展"}}),
+                required: &["path"],
+                command: Command::PathMetadata,
+                subjects: Subjects::Explicit("path"),
+            },
+            Tool {
                 name: "get_directory_usage",
                 permission: Permission::new(Execution::Directory, Disclosure::Summary),
                 needs: &["du", "timeout", "nice"],
                 label: "统计指定目录同文件系统下的一级子目录占用排行（最多 10 项）。根目录会遍历整个文件系统，小范围检查必须明确子目录",
                 properties: json!({"path":{"type":"string","enum":["/","/var","/var/log","/var/lib","/usr","/opt"]}}),
                 required: &["path"],
-                command: Command::BuiltinReadOnly(directory_command),
+                command: Command::Repeatable(directory_command),
+                subjects: Subjects::Fields(&["path"]),
             },
-            fixed(
+            measurement(
                 "get_failed_services",
                 Permission::READ,
                 "列出失败的服务",
@@ -356,7 +390,8 @@ impl Registry {
                 label: "查看指定服务状态、systemd 重启计数和执行结果（如可用）",
                 properties: json!({"service":service}),
                 required: &["service"],
-                command: Command::BuiltinReadOnly(service_status),
+                command: Command::Repeatable(service_status),
+                subjects: Subjects::Fields(&["service"]),
             },
             Tool {
                 name: "get_pod_profile",
@@ -371,6 +406,7 @@ impl Registry {
                 }),
                 required: &["namespace", "pod"],
                 command: Command::PodProfile,
+                subjects: Subjects::Fields(&["pod", "namespace", "container"]),
             },
             Tool {
                 name: "get_pod_logs",
@@ -387,9 +423,11 @@ impl Registry {
                 }),
                 required: &["namespace", "pod"],
                 command: Command::BuiltinReadOnly(pod_logs),
+                subjects: Subjects::Fields(&["pod", "namespace", "container"]),
             },
             Tool {
                 name: "read_logs",
+                subjects: Subjects::Fields(&["service"]),
                 permission: Permission::LOG,
                 needs: &["journalctl"],
                 label: "查看指定服务的最近日志",
@@ -403,21 +441,21 @@ impl Registry {
                     )
                 }),
             },
-            fixed(
+            measurement(
                 "get_listening_ports",
                 Permission::READ,
                 "查看监听端口",
                 &["ss"],
                 |_| "ss -tuln".into(),
             ),
-            fixed(
+            measurement(
                 "get_containers",
                 Permission::READ,
                 "查看 Docker 容器名称、运行状态和访问端口映射（宿主机到容器）",
                 &["docker"],
                 |_| "docker ps -a --format '{{.Names}} {{.State}} {{.Ports}}'".into(),
             ),
-            fixed(
+            measurement(
                 "get_container_stats",
                 Permission::READ,
                 "查看运行中的 Docker 容器各自的 CPU、内存用量和上限",
@@ -445,6 +483,7 @@ impl Registry {
                 properties: json!({"command":{"type":"string","maxLength":2000}}),
                 required: &["command"],
                 command: Command::Freeform,
+                subjects: Subjects::Fields(&[]),
             });
         }
         Self {
@@ -635,7 +674,7 @@ impl Registry {
             tools.push(read);
         }
         if !request.final_only && request.context.goal.is_none() {
-            super::planning::Goal::advertise(&mut tools);
+            super::planning::Goal::advertise(&mut tools, request.needs_target());
         }
         if !request.context.has_results() && !request.final_only {
             if self.environment.is_none()
@@ -816,8 +855,20 @@ impl Registry {
                 format!("Pod {mode} · {target}")
             }
             Command::Snapshot => "读取本终端监控快照".to_owned(),
+            Command::PathMetadata => {
+                let path = args["path"].as_str().unwrap();
+                ensure!(
+                    path.starts_with('/')
+                        && !path.contains('\\')
+                        && !path.contains("//")
+                        && path.split('/').count() <= 33
+                        && !path.split('/').any(|part| matches!(part, "." | "..")),
+                    "请提供未含相对路径段的绝对路径"
+                );
+                format!("SFTP · 路径属性 {path}")
+            }
             Command::Environment => environment::probe(&self.programs(&call.arguments)),
-            Command::BuiltinReadOnly(build) => build(&call.arguments),
+            Command::BuiltinReadOnly(build) | Command::Repeatable(build) => build(&call.arguments),
             Command::Freeform => super::pipeline::compile(args["command"].as_str().unwrap())?,
             Command::Review => super::pipeline::review(args["command"].as_str().unwrap())?,
         };
@@ -825,7 +876,7 @@ impl Registry {
             "无法验证只读，可能更改主机状态。请核对完整命令及参数。".to_owned()
         } else if kind == "freeform" {
             "额外只读查询".to_owned()
-        } else if tool.name == "get_pod_profile" {
+        } else if matches!(tool.command, Command::PodProfile | Command::PathMetadata) {
             command.clone()
         } else if tool.name == "get_pod_logs" {
             format!(
@@ -878,14 +929,30 @@ impl Registry {
         } else {
             tool.label.to_owned()
         };
+        let (fields, explicit) = match &tool.subjects {
+            Subjects::Fields(fields) => (*fields, false),
+            Subjects::Explicit(field) => (std::slice::from_ref(field), true),
+        };
+        let subjects = fields
+            .iter()
+            .filter_map(|key| args.get(*key))
+            .flat_map(|value| {
+                value
+                    .as_array()
+                    .map_or(std::slice::from_ref(value), Vec::as_slice)
+            })
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
         Ok(json!({
             "name":tool.name, "label":label, "command":command,
+            "subjects":subjects,"subjectKind":fields.first(),"requiresSource":explicit,
+            "repeatable":matches!(tool.command, Command::Repeatable(_)) && !args.contains_key("observeSeconds"),
             "kind":kind, "arguments":call.arguments
         }))
     }
 
     // Both transports terminate here. Never treat model text as an executable plan.
-    pub fn plan(&self, message: &Value, compatibility: bool) -> Result<Value> {
+    pub fn plan(&self, message: &Value, compatibility: bool, needs_target: bool) -> Result<Value> {
         let text = message["content"].as_str().unwrap_or_default().trim();
         let (reason, calls) = if let Some(native) =
             message["tool_calls"].as_array().filter(|v| !v.is_empty())
@@ -962,7 +1029,7 @@ impl Registry {
                 "coverage":args["coverage"],"finding":args["finding"],"results":args["results"],"diagnoses":args["diagnoses"]}),
             );
         }
-        self.resolve_plan(message, &reason, calls)
+        self.resolve_plan(message, &reason, calls, needs_target)
     }
 
     pub(super) fn builtin_plan(&self, name: &str, arguments: Value) -> Option<Value> {
@@ -970,15 +1037,33 @@ impl Registry {
             name: name.into(),
             arguments,
         };
-        let plan = self.resolve_plan(&Value::Null, "", vec![call]).ok()?;
+        let plan = self
+            .resolve_plan(&Value::Null, "", vec![call], false)
+            .ok()?;
         (plan["steps"][0]["kind"] == "builtin").then_some(plan)
     }
 
-    fn resolve_plan(&self, message: &Value, reason: &str, calls: Vec<Call>) -> Result<Value> {
+    pub(super) fn repeat_plan(&self, check: &Value) -> Option<Value> {
+        let mut plan = self.builtin_plan(check["name"].as_str()?, check["arguments"].clone())?;
+        if plan["steps"][0]["repeatable"] != true {
+            return None;
+        }
+        plan["reason"] = json!("复查原只读指标，核对处理前后的变化");
+        Some(plan)
+    }
+
+    fn resolve_plan(
+        &self,
+        message: &Value,
+        reason: &str,
+        calls: Vec<Call>,
+        needs_target: bool,
+    ) -> Result<Value> {
         let mut discover = Vec::new();
         let mut steps = Vec::new();
         let mut goal = None;
         let mut investigate = false;
+        let mut targets = Vec::new();
         let mut follow = None;
         let count = calls.len();
         if count > 1
@@ -1006,27 +1091,29 @@ impl Registry {
                 discover.push(entry.to_owned());
                 continue;
             }
-            if !call.name.starts_with("mcp_")
-                && let Some(value) = call
+            let external = call.name.starts_with("mcp_");
+            let mut target = None;
+            if !external || needs_target {
+                let args = call
                     .arguments
                     .as_object_mut()
-                    .and_then(|a| a.remove("investigate"))
-            {
-                investigate |= value.as_bool().context("排查目标无效")?;
-            }
-            if !call.name.starts_with("mcp_")
-                && let Some(value) = call
-                    .arguments
-                    .as_object_mut()
-                    .and_then(|a| a.remove("evidenceGoal"))
-            {
-                let next: super::planning::Goal =
-                    serde_json::from_value(value).context("排查时间目标无效")?;
-                ensure!(
-                    goal.is_none_or(|g| g == next),
-                    "同一批次应使用一致的排查时间目标"
-                );
-                goal = Some(next);
+                    .context("工具参数必须是对象")?;
+                target = args.remove("evidenceTarget");
+                if let Some(value) = args.remove("investigate") {
+                    investigate |= value.as_bool().context("排查目标无效")?;
+                }
+                if let Some(value) = args.remove("evidenceGoal") {
+                    let next: super::planning::Goal =
+                        serde_json::from_value(value).context("排查时间目标无效")?;
+                    ensure!(
+                        goal.is_none_or(|g| g == next),
+                        "同一批次应使用一致的排查时间目标"
+                    );
+                    goal = Some(next);
+                }
+                if external {
+                    call.arguments = args.remove("arguments").context("缺少 MCP 工具参数")?;
+                }
             }
             if call.name == "get_system_info"
                 && let Some(name) = call
@@ -1069,6 +1156,9 @@ impl Registry {
                 let hint = self.call_hint(&call, plan_error(&error));
                 error.context(CallHint(format!("第 {} 项：{hint}", index + 1)))
             })?;
+            if needs_target || step["requiresSource"] == true {
+                targets.push(json!({"tool":step["name"],"quote":target,"subjects":step["subjects"],"explicit":step["requiresSource"]}));
+            }
             if step["name"] == "get_system_info" && count != 1 {
                 step["arguments"]
                     .as_object_mut()
@@ -1109,7 +1199,7 @@ impl Registry {
             combined["sources"] = Value::Array(sources);
         }
         Ok(
-            json!({"reason":reason, "steps":steps, "discover":discover,"goal":goal,"investigate":investigate,"follow":follow}),
+            json!({"reason":reason, "steps":steps, "discover":discover,"goal":goal,"targets":targets,"investigate":investigate,"follow":follow}),
         )
     }
 

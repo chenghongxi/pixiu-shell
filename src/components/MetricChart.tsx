@@ -2,8 +2,11 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { Info, Maximize, Maximize2, Minimize, Minimize2, Triangle } from "lucide-react";
 import { Tooltip } from "radix-ui";
+import { clock } from "@/lib/monitor";
 import { Hint } from "./ui/hint";
 import { ProgressBar } from "./ui/progress-bar";
+import { AssistantIcon } from "./MonitorIcon";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 export function Metric({ label, value, percent }: { label: string; value: string; percent?: number }) {
   return (
@@ -83,19 +86,23 @@ export function MetricChart({
   title,
   series,
   labels,
+  timeline,
   unit = "",
   max,
   height = 112,
   note,
+  onAnalyze,
   legend = false,
 }: {
   title: string;
   series: MetricSeries[];
   labels: string[];
+  timeline?: { times: number[]; start: number; end: number; gaps: number[] };
   unit?: string;
   max?: number;
   height?: number;
   note?: string;
+  onAnalyze?: (range: "latest" | "minute" | "all") => void;
   legend?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -155,7 +162,7 @@ export function MetricChart({
   }, [expanded, clearHover]);
 
   const chartHeight = expanded ? 380 : height;
-  const { pad, plotWidth, plotHeight, count, x, y, paths, ticks, axisLabels, tickLabel } =
+  const { pad, plotWidth, plotHeight, count, x, y, paths, ticks, axisLabels, tickLabel, timeAt } =
     useMemo(() => {
       const count = Math.max(
         ...series.map((item) => item.values.length),
@@ -175,22 +182,28 @@ export function MetricChart({
         : { top: 10, right: 10, bottom: 16, left: 20 };
       const plotWidth = Math.max(width - pad.left - pad.right, 10);
       const plotHeight = Math.max(chartHeight - pad.top - pad.bottom, 10);
-      const x = (index: number) =>
-        pad.left +
-        (count <= 1 ? plotWidth / 2 : (index / (count - 1)) * plotWidth);
+      const span = timeline ? timeline.end - timeline.start : 0;
+      const timeAt = (ratio: number) => (timeline?.start ?? 0) + ratio * span;
+      const x = (index: number) => {
+        const ratio = timeline ? (timeline.times[index] - timeline.start) / span
+          : count > 1 ? index / (count - 1) : 0.5;
+        return pad.left + ratio * plotWidth;
+      };
       const y = (value: number) =>
         pad.top +
         plotHeight -
         (Math.min(value, ceiling) / ceiling) * plotHeight;
-      const path = (values: number[]) => {
+      const path = (values: number[], offset: number) => {
         const points = values.map(
-          (value, index) => [x(index), y(value)] as const,
+          (value, index) => [x(index + offset), y(value)] as const,
         );
         if (!points.length) return "";
         if (points.length === 1) {
           const [px, py] = points[0];
-          return `M ${px - 6} ${py} L ${px + 6} ${py}`;
+          const radius = timeline ? 1 : 6;
+          return `M ${px - radius} ${py} L ${px + radius} ${py}`;
         }
+        if (timeline) return `M ${points.join(" L ")}`;
         let d = `M ${points[0][0]} ${points[0][1]}`;
         for (let i = 0; i < points.length - 1; i++) {
           const previous = points[i - 1] ?? points[i];
@@ -205,27 +218,40 @@ export function MetricChart({
         }
         return d;
       };
+      // 断采区间不连线，面积也按连续采样段分别闭合。
+      const starts = [0];
+      if (timeline) {
+        timeline.times.forEach((at, i) => {
+          if (i && at - timeline.times[i - 1] > Math.max(timeline.gaps[i], timeline.gaps[i - 1])) starts.push(i);
+        });
+      }
+      const base = pad.top + plotHeight;
       const paths = visible.map(({ values }) => {
-        const line = path(values);
-        const base = pad.top + plotHeight;
-        return {
-          line,
-          area:
-            values.length < 2
-              ? ""
-              : `${line} L ${x(values.length - 1)} ${base} L ${x(0)} ${base} Z`,
-        };
+        let line = "";
+        let area = "";
+        starts.forEach((start, i) => {
+          const end = starts[i + 1] ?? values.length;
+          const segment = path(values.slice(start, end), start);
+          line += segment;
+          if (end - start > 1)
+            area += `${segment} L ${x(end - 1)} ${base} L ${x(start)} ${base} Z`;
+        });
+        return { line, area };
       });
       const divisions = legend
         ? [12, 10, 8, 6, 5, 4, 3, 2].find(
             (n) => (count - 1) % n === 0 && (n + 1) * 46 <= plotWidth,
           ) ?? 1
         : plotWidth < 160 ? 1 : plotWidth < 300 ? 2 : 4;
-      const axisLabels = count
-        ? Array.from({ length: divisions + 1 }, (_, index) =>
-            Math.round((index / divisions) * (count - 1)),
-          ).filter((index, position, all) => all.indexOf(index) === position)
-        : [];
+      const steps = timeline && count ? divisions : Math.min(divisions, count - 1);
+      const axisLabels = Array.from({ length: steps + 1 }, (_, i) => {
+        const ratio = steps ? i / steps : 0.5;
+        const index = Math.round(ratio * (count - 1));
+        return {
+          position: timeline ? pad.left + ratio * plotWidth : x(index),
+          label: timeline ? clock(timeAt(ratio)) : labels[index],
+        };
+      });
       return {
         pad,
         plotWidth,
@@ -237,8 +263,9 @@ export function MetricChart({
         ticks,
         tickLabel,
         axisLabels,
+        timeAt,
       };
-    }, [series, visible, labels.length, width, chartHeight, max, legend, unit]);
+    }, [series, visible, labels, timeline, width, chartHeight, max, legend, unit]);
   const hovered = hover != null && hover < count ? hover : null;
   const area = !legend;
   const shortTimes = legend && new Set(labels.map((s) => s.slice(0, 5))).size === labels.length;
@@ -273,6 +300,25 @@ export function MetricChart({
             </span>
           </Hint>
         ) : note ? <span className="metric-card__note">{note}</span> : null}
+        {onAnalyze && labels.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="monitor-analyze" title="AI 分析" aria-label={`AI 分析${title}`}>
+                <AssistantIcon />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {([["latest", "最新采样"], ["minute", "最近 1 分钟"], ["all", "当前图表"]] as const).map(([range, label]) => (
+                <DropdownMenuItem key={range} onSelect={() => {
+                  setExpanded(false);
+                  onAnalyze(range);
+                }}>
+                  {label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {legend ? <Hint text={expandLabel}>{expandButton}</Hint> : expandButton}
       </div>
       <div
@@ -291,6 +337,14 @@ export function MetricChart({
             }
             setPoint({ x: event.clientX, y: event.clientY });
             setFocus((event.target as Element).getAttribute("data-series"));
+          }
+          if (timeline && count) {
+            const at = timeAt(Math.max(0, Math.min(1, ratio)));
+            const times = timeline.times;
+            const nearest = times.reduce((best, t, i) =>
+              Math.abs(t - at) < Math.abs(times[best] - at) ? i : best, 0);
+            setHover(at < times[0] || Math.abs(times[nearest] - at) > timeline.gaps[nearest] / 2 ? null : nearest);
+            return;
           }
           const index = Math.round(ratio * (count - 1));
           setHover(count <= 1 ? 0 : Math.min(Math.max(index, 0), count - 1));
@@ -385,15 +439,15 @@ export function MetricChart({
                 fill="none"
               />
             ))}
-            {axisLabels.map((index) => (
+            {axisLabels.map(({ position, label }, index) => (
               <text
                 key={index}
                 className="metric-card__axis"
-                x={x(index)}
+                x={position}
                 y={chartHeight - 4}
-                textAnchor={count === 1 ? "middle" : index === 0 ? "start" : index === count - 1 ? "end" : "middle"}
+                textAnchor={axisLabels.length === 1 ? "middle" : index === 0 ? "start" : index === axisLabels.length - 1 ? "end" : "middle"}
               >
-                {shortTimes ? labels[index]?.slice(0, 5) : labels[index]}
+                {shortTimes ? label?.slice(0, 5) : label}
               </text>
             ))}
           </svg>

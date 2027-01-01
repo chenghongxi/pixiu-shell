@@ -227,6 +227,28 @@ pub(super) async fn run(
         ssh: None,
         views: Views::default(),
     };
+    if let Some(check) = request.repeat_check.take() {
+        ensure!(
+            !request.mcp_only && !request.comparison,
+            "复查仅适用于当前 SSH 会话"
+        );
+        let plan = registry
+            .repeat_plan(&check)
+            .context("该检查不可复查或已不可用")?;
+        if !gateway.execute(&mut request, &mut registry, &plan).await? {
+            return finish(channel, "已取消复查。", true);
+        }
+        recheck(state, &request, &initial).await?;
+        return finish(
+            channel,
+            if request.context.entries().any(|item| item.trusted()) {
+                "复查采样完成。"
+            } else {
+                "未取得同口径样本，无法判断是否恢复。"
+            },
+            false,
+        );
+    }
     let mut turns = 0u32;
     let mut recovered = false;
     let mut followups = 0;
@@ -620,6 +642,7 @@ impl Gateway<'_> {
                     &policy::redact(&data),
                     &mut Vec::new(),
                     &mut Vec::new(),
+                    &mut metrics::Samples::default(),
                 ),
                 Output::Blocked(reason) if rows.is_empty() => {
                     return Ok(service::Sample::new(Output::Blocked(reason)));
@@ -932,6 +955,7 @@ impl Gateway<'_> {
             results.extend(outputs);
         }
         let views = &mut self.views;
+        views.focus = request.context.resources(&steps);
         let first_service = views.services.len();
         let mut batch = views.collect(
             registry,
@@ -999,7 +1023,7 @@ impl Gateway<'_> {
         }
         let derived = super::evidence::derive(
             request.context.entries(),
-            request.context.previous.as_ref(),
+            request.context.previous.as_ref().map(|h| &h.data),
             &views.rankings,
         );
         request.context.derived = derived;

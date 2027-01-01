@@ -38,7 +38,7 @@ def entry():
     args = read(root + "/cmdline", 4096).split(b"\0")
     if len(args) < 3 or not re.fullmatch(rb"[a-zA-Z0-9_./-]+\.(sh|bash|py|js|mjs|rb|pl|php)", args[1]):
         return
-    if not re.fullmatch(r"(?:python[\d.]*|(?:ba|da|k|z)?sh|busybox|node(?:js)?|ruby|perl|php)", exe):
+    if not re.fullmatch(r"(?:(?:python|node(?:js)?|ruby|perl|php)(?:\d+(?:\.\d+)*)?|(?:ba|da|k|z)?sh|busybox)", exe):
         return
     path = args[1].decode()
     parts = path.lstrip("/").split("/")
@@ -48,7 +48,10 @@ def entry():
 
 
 def source():
-    path, parts = entry()
+    script = entry()
+    if not script:
+        sys.exit(4)
+    path, parts = script
     fd = os.open(root + ("/root" if path.startswith("/") else "/cwd"), os.O_DIRECTORY)
     dev = os.fstat(fd).st_dev
     for i, part in enumerate(parts):
@@ -63,8 +66,10 @@ def source():
     data = os.read(fd, 8193)
     if not data or b"\0" in data:
         sys.exit(4)
+    lines = data[:8192].decode("utf8", "replace").splitlines()
+    numbered = "\n".join("%d: %s" % item for item in enumerate(lines, 1))
     return "{} (static{})\n{}".format(parts[-1], ", truncated" if len(data) > 8192 else "",
-                                      data[:8192].decode("utf8", "replace"))
+                                      numbered[:11000])
 
 
 def snapshot():
@@ -77,11 +82,36 @@ def snapshot():
     return tasks
 
 
+def jvm_tool():
+    if exe != "java":
+        return
+    if shutil.which("jcmd"):
+        return ["jcmd", pid, "Thread.print"]
+    if shutil.which("jstack"):
+        return ["jstack", pid]
+    # Never launch a binary from a target-controlled directory.
+    java = initial[0]
+    home = os.path.dirname(os.path.dirname(java))
+    release = home + "/release"
+    if not os.path.samefile(java, root + "/exe") or not os.path.isfile(release):
+        return
+    path = java
+    while path != "/":
+        st = os.lstat(path)
+        if st.st_uid != 0 or stat.S_ISLNK(st.st_mode):
+            return
+        if st.st_mode & 0o022 and not (stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX):
+            return
+        path = os.path.dirname(path)
+    if b"jdk.jcmd" in read(release, 16384):
+        return [java, "-m", "jdk.jcmd/sun.tools.jcmd.JCmd", pid, "Thread.print"]
+
+
 def discover():
     methods = []
     if shutil.which("perf"):
         methods.append("cpu")
-    if exe == "java" and shutil.which("jcmd"):
+    if jvm_tool():
         methods.append("jvm")
     if exe.startswith("python") and (shutil.which("py-spy") or sys.version_info >= (3, 14)):
         methods.append("python")
@@ -92,25 +122,45 @@ def discover():
 
 def cpu():
     record = ["perf", "record", "-q", "-e", "cpu-clock:u", "-F", "49",
-              "--no-buildid", "-p", pid, "-o", "-", "--", "sleep", "2"]
+              "--call-graph", "fp", "--no-buildid", "-p", pid, "-o", "-", "--", "sleep", "2"]
+    env = dict(os.environ, DEBUGINFOD_URLS="")
     with subprocess.Popen(record, stdout=subprocess.PIPE) as recorder:
-        decoded = subprocess.run(["perf", "script", "-i", "-", "-F", "pid,tid,ip,sym,dso"],
-                                 stdin=recorder.stdout, stdout=subprocess.PIPE, check=True)
+        decoded = subprocess.run(["perf", "script", "-i", "-", "--max-stack", "12",
+                                  "-F", "pid,tid,ip,sym,dso,srcline"],
+                                 stdin=recorder.stdout, stdout=subprocess.PIPE, check=True, env=env)
         if recorder.wait():
             sys.exit(4)
     counts = collections.Counter()
-    for line in decoded.stdout.decode(errors="replace").splitlines():
-        match = re.match(r"\s*(\d+)/\s*(\d+)\s+[0-9a-f]+\s+(.*?)\s+\((.*)\)$", line)
-        if match and match[1] == pid:
-            sym = match[3]
-            if not sym or sym.startswith(("0x", "[unknown]")):
-                sym = "[unknown]"
-            counts[(match[2], sym[:128], os.path.basename(match[4])[:64])] += 1
+    paths = collections.Counter()
+    for block in re.split(r"(?m)(?=^[ \t]*\d+/[ \t]*\d+\s)", decoded.stdout.decode(errors="replace")):
+        match = re.match(r"\s*(\d+)/\s*(\d+)\s+", block)
+        if not match or match[1] != pid:
+            continue
+        frames = []
+        for line in block[match.end():].splitlines():
+            frame = re.match(r"\s*[0-9a-f]+\s+(.+)$", line)
+            if frame:
+                symbol, sep, module = frame[1].rpartition(" (")
+                symbol = re.sub(r"\+0x[0-9a-f]+$", "", symbol if sep else frame[1])
+                if not symbol or symbol.startswith(("0x", "[unknown]")):
+                    symbol = "[unknown]"
+                image = os.path.basename(module.rstrip(")"))[:64] + "!" if sep else ""
+                frames.append(image + symbol[:128])
+                continue
+            location = re.search(r"([^/\s]+:\d+)(?: \(inlined\))?\s*$", line)
+            if frames and location and not location[1].startswith("?"):
+                frames[-1] += "@" + location[0].strip()[:96]
+        if frames:
+            counts[(match[2], frames[0])] += 1
+            if len(frames) > 1:
+                paths[(match[2], " <- ".join(frames)[:850])] += 1
     if not counts:
         sys.exit(4)
     lines = ["user CPU 2s @49Hz samples=%d (top 10)" % sum(counts.values())]
-    for (tid, symbol, module), count in counts.most_common(10):
-        lines.append("TID %s %s %s hits=%d" % (tid, module, symbol, count))
+    for (tid, symbol), count in counts.most_common(10):
+        lines.append("TID %s %s hits=%d" % (tid, symbol, count))
+    for (tid, stack), count in paths.most_common(5):
+        lines.append("TID %s stack hits=%d %s" % (tid, count, stack))
     return "\n".join(lines)
 
 
@@ -128,6 +178,9 @@ def stacks():
         except OSError:
             pass
     spy = shutil.which("py-spy")
+    cmd = jvm_tool() if java else [spy, "dump", "--pid", pid, "--nonblocking"]
+    if java and not cmd:
+        sys.exit(4)
     if not java and not spy:
         import _remote_debugging
         sampler = _remote_debugging.RemoteUnwinder(int(pid), all_threads=True)
@@ -144,7 +197,6 @@ def stacks():
                 if stack:
                     counts[(tids.get(tid, str(tid)), " <- ".join(stack))] += 1
             continue
-        cmd = ["jcmd", pid, "Thread.print"] if java else [spy, "dump", "--pid", pid, "--nonblocking"]
         data = subprocess.check_output(cmd, timeout=2).decode(errors="replace")
         for block in re.split(r'(?m)(?=^"|^Thread )', data):
             match = re.search(r"nid=(0x[0-9a-fA-F]+|\d+)" if java else r"^Thread (\d+)", block)

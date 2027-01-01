@@ -1,7 +1,69 @@
 //! Only validated fields from built-in collectors may bypass raw-text review.
+use super::evidence::ResourceRef;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, net::IpAddr, sync::LazyLock};
+use sha2::{Digest, Sha256};
+use std::{cmp::Reverse, collections::BTreeSet, net::IpAddr, sync::LazyLock};
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Metric {
+    metric_id: String,
+    object_id: String,
+    label: String,
+    value: Value,
+    unit: String,
+}
+
+#[derive(Default)]
+pub(super) struct Samples<'a> {
+    pub focus: &'a [ResourceRef],
+    pub points: Vec<Metric>,
+    pub subjects: Vec<String>,
+    pub document: Option<String>,
+}
+
+impl Samples<'_> {
+    fn add(
+        &mut self,
+        metric: &str,
+        object: &str,
+        label: &str,
+        value: impl Into<Value>,
+        unit: &str,
+    ) {
+        self.points.push(Metric {
+            metric_id: metric.into(),
+            object_id: object.into(),
+            label: label.into(),
+            value: value.into(),
+            unit: unit.into(),
+        });
+    }
+
+    // Only projected rows go into the searchable document. Keep every point for comparison.
+    fn preview<T, K: Ord>(
+        &mut self,
+        mut header: String,
+        rows: &mut Vec<T>,
+        rank: impl Fn(&T, &[ResourceRef]) -> K,
+        render: impl Fn(&T) -> String,
+    ) -> String {
+        const LIMIT: usize = 20;
+        rows.sort_by_cached_key(|row| rank(row, self.focus));
+        let lines = rows.iter().map(render).collect::<Vec<_>>();
+        if lines.len() > LIMIT {
+            self.document = Some(format!("{header}\n{}", lines.join("\n")));
+            header.push_str(&format!("，仅展示前 {LIMIT} 行，共 {} 行", lines.len()));
+            rows.truncate(LIMIT);
+        }
+        for line in &lines[..rows.len()] {
+            header.push('\n');
+            header.push_str(line);
+        }
+        header
+    }
+}
 
 macro_rules! re {
     ($pattern:literal) => {{
@@ -79,29 +141,39 @@ fn ports(value: &str) -> Option<String> {
     Some(mapped.join("；"))
 }
 
-fn containers(output: &str, stats: bool) -> Option<String> {
+fn containers(output: &str, stats: bool, samples: &mut Samples) -> Option<String> {
     let mut rows = Vec::new();
     for line in output.lines() {
         if stats {
             let m = re!(r"^([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s+([0-9]{1,7}(?:\.[0-9]{1,2})?%)\s+(\S+)\s+/\s+(\S+)$").captures(line)?;
-            size(&m[3])?;
+            let used = size(&m[3])?;
             size(&m[4])?;
-            rows.push(format!(
-                "{}：CPU {}，内存 {} / {}",
-                safe_name(&m[1], 96),
-                &m[2],
-                &m[3],
-                &m[4]
+            let name = safe_name(&m[1], 96);
+            let cpu = m[2].strip_suffix('%')?.parse::<f64>().ok()?;
+            if name == &m[1] {
+                samples.add("container.cpu", name, &format!("{name} CPU"), cpu, "%");
+                samples.add("container.memory", name, &format!("{name} 内存"), used, "B");
+            }
+            rows.push((
+                cpu.to_bits(),
+                format!("{name}：CPU {}，内存 {} / {}", &m[2], &m[3], &m[4]),
             ));
         } else {
             let m = re!(r"^([a-zA-Z0-9][a-zA-Z0-9_.-]*) (created|restarting|running|removing|paused|exited|dead)(?: (.+))?$").captures(line.trim_end())?;
             let access = ports(m.get(3).map_or("", |s| s.as_str()))?;
+            let name = safe_name(&m[1], 96);
+            if name == &m[1] {
+                samples.add("container.state", name, name, &m[2], "");
+            }
             let suffix = if &m[2] == "running" {
                 format!("；{access}")
             } else {
                 String::new()
             };
-            rows.push(format!("{}：{}{suffix}", safe_name(&m[1], 96), &m[2]));
+            rows.push((
+                u64::from(&m[2] != "running"),
+                format!("{name}：{}{suffix}", &m[2]),
+            ));
         }
     }
     let header = if stats {
@@ -121,11 +193,25 @@ fn containers(output: &str, stats: bool) -> Option<String> {
     } else {
         "（宿主机端口→容器端口，未验证外网可达性）"
     };
-    Some(format!("{header}{note}\n{}", rows.join("\n")))
+    Some(samples.preview(
+        format!("{header}{note}"),
+        &mut rows,
+        |row, _| Reverse(row.0),
+        |row| row.1.clone(),
+    ))
 }
 
-fn load(line: &str) -> Option<String> {
+fn load(line: &str, samples: &mut Samples) -> Option<String> {
     let m = re!(r"^load ([1-9][0-9]{0,5}) ([0-9]{1,7}\.[0-9]{2}) ([0-9]{1,7}\.[0-9]{2}) ([0-9]{1,7}\.[0-9]{2})$").captures(line)?;
+    for (i, minutes) in [1, 5, 15].into_iter().enumerate() {
+        samples.add(
+            &format!("load.{minutes}m"),
+            "host",
+            &format!("{minutes} 分钟负载"),
+            m[i + 2].parse::<f64>().ok()?,
+            "",
+        );
+    }
     Some(format!(
         "逻辑 CPU 数：{}；系统负载（1、5、15 分钟）：{}、{}、{}",
         &m[1], &m[2], &m[3], &m[4]
@@ -137,6 +223,7 @@ fn cpu(
     args: Option<&Value>,
     meters: &mut Vec<Value>,
     tables: &mut Vec<Value>,
+    samples: &mut Samples,
 ) -> Option<String> {
     let mut lines = output.lines();
     let ticks = re!(r"^ticks ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})$")
@@ -146,9 +233,13 @@ fn cpu(
     if total == 0 {
         return None;
     }
-    let percent = |n: u64| (n as f64 * 1000.0 / total as f64).round() / 10.0;
+    let ratio = |n: u64| n as f64 * 100.0 / total as f64;
+    let percent = |n: u64| (ratio(n) * 10.0).round() / 10.0;
+    samples.add("cpu.busy", "host", "CPU 使用率", ratio(busy), "%");
+    samples.add("cpu.wait", "host", "I/O 等待", ratio(wait), "%");
+    samples.add("cpu.steal", "host", "虚拟化偷取", ratio(steal), "%");
     let mut summary = vec![
-        load(lines.next()?)?,
+        load(lines.next()?, samples)?,
         format!(
             "整机 CPU（约 1 秒）：使用率 {}%，空闲 {}%，I/O 等待 {}%，虚拟化偷取 {}%",
             percent(busy),
@@ -219,6 +310,7 @@ pub(super) fn process_sample(
     tables: &mut Vec<Value>,
     container: bool,
     targets: &mut Vec<super::profiling::Target>,
+    samples: &mut Samples,
 ) -> Option<(String, bool)> {
     let mut lines = output.trim().lines();
     let sample = re!(r"^sample ([1-9][0-9]{0,11}) (0|[1-9][0-9]{0,6})(?: ([1-9][0-9]{0,4}))?$")
@@ -266,12 +358,30 @@ pub(super) fn process_sample(
             false if &m[6] == name => (pid.to_string(), format!("{:.2}%", fraction * 100.0)),
             _ => return None,
         };
+        let start = m[5].parse().ok()?;
         targets.push(super::profiling::Target {
             pid,
-            start: m[5].parse().ok()?,
+            start,
             name: m[6].to_owned(),
         });
         let pages = m[4].parse::<u64>().ok()?;
+        if !container {
+            let id = format!("{pid}:{start}");
+            samples.add(
+                "process.cpu",
+                &id,
+                &format!("PID {pid} CPU"),
+                fraction * 100.0,
+                "%",
+            );
+            samples.add("process.state", &id, &format!("PID {pid} 状态"), state, "");
+            let (amount, unit) = if page == 0 {
+                (pages, "页")
+            } else {
+                (pages.checked_mul(page / 1024)?, "KiB")
+            };
+            samples.add("process.rss", &id, &format!("PID {pid} RSS"), amount, unit);
+        }
         let rss = if page == 0 {
             format!("{pages} 页")
         } else {
@@ -315,7 +425,12 @@ pub(super) fn process_sample(
     Some((text, count > 20))
 }
 
-fn disk(output: &str, inode: bool, meters: &mut Vec<Value>) -> Option<String> {
+fn disk(
+    output: &str,
+    inode: bool,
+    tables: &mut Vec<Value>,
+    samples: &mut Samples,
+) -> Option<String> {
     let mut lines = output.lines();
     let header = if inode {
         "Filesystem Inodes IUsed IFree IUse% Mounted on"
@@ -329,8 +444,9 @@ fn disk(output: &str, inode: bool, meters: &mut Vec<Value>) -> Option<String> {
     {
         return None;
     }
-    let mut root = None;
-    let mut other = None;
+    let metric = if inode { "inode" } else { "磁盘空间" };
+    let mut rows = Vec::new();
+    let mut omitted = 0;
     for line in lines {
         let mut fields = line.split_whitespace();
         let (source, total, used, free, percent, mount) = (
@@ -344,11 +460,13 @@ fn disk(output: &str, inode: bool, meters: &mut Vec<Value>) -> Option<String> {
         if !mount.starts_with('/') {
             return None;
         }
-        let is_root = mount == "/" && fields.next().is_none();
-        if !is_root
-            && (re!(r"^(overlay|tmpfs|devtmpfs|shm|squashfs|/dev/loop[0-9]+)$").is_match(source)
-                || (inode && percent == "-"))
+        if fields.next().is_some()
+            || !re!(r"^/[\p{L}\p{N}_.@+/-]{0,127}$").is_match(mount)
+            || (mount != "/"
+                && re!(r"^(overlay|devtmpfs|squashfs|/dev/loop[0-9]+)$").is_match(source))
+            || percent == "-"
         {
+            omitted += 1;
             continue;
         }
         for amount in [total, used, free] {
@@ -362,26 +480,109 @@ fn disk(output: &str, inode: bool, meters: &mut Vec<Value>) -> Option<String> {
         if usage > 100 {
             return None;
         }
-        if is_root {
-            root = Some((usage, total, free));
-        } else {
-            other = Some(usage.max(other.unwrap_or(0)));
-        }
+        // Keep the device identity local, without exposing source names or network paths.
+        let id = format!("{mount}:{:x}", Sha256::digest(source.as_bytes()));
+        samples.add(
+            if inode { "fs.inode" } else { "fs.space" },
+            &id,
+            &format!("{mount} {metric}"),
+            usage,
+            "%",
+        );
+        rows.push((usage, [mount, total, free, percent]));
     }
-    let (usage, total, free) = root?;
-    let (label, metric) = if inode {
-        ("根分区 inode", "inode")
-    } else {
-        ("根分区空间", "磁盘空间")
-    };
-    meters.push(json!({"label":label,"percent":usage}));
-    let suffix = other.map_or_else(String::new, |n| format!("；其他文件系统最高使用率 {n}%"));
-    Some(format!(
-        "{metric}：根分区使用率 {usage}%，总量 {total}，可用 {free}{suffix}"
-    ))
+    if rows.is_empty() {
+        return None;
+    }
+    let mut header = format!("{metric}（挂载点 总量 可用 使用率）");
+    if omitted > 0 {
+        header.push_str(&format!("，已过滤 {omitted} 行，未列出的挂载点状态未知"));
+    }
+    let text = samples.preview(
+        header,
+        &mut rows,
+        |(usage, row), focus| {
+            let mount = row[0];
+            let matched = focus.iter().any(|target| {
+                target.kind == "path"
+                    && (mount == "/"
+                        || target.subject == mount
+                        || target
+                            .subject
+                            .strip_prefix(mount)
+                            .is_some_and(|tail| tail.starts_with('/')))
+            });
+            (
+                Reverse(if matched { mount.len() } else { 0 }),
+                Reverse(*usage),
+                mount != "/",
+            )
+        },
+        |(_, row)| row.join(" "),
+    );
+    let rows: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
+    samples
+        .subjects
+        .extend(rows.iter().map(|row| row[0].to_owned()));
+    tables.push(json!({"title":metric,"columns":["挂载点","总量","可用","使用率"],"rows":rows}));
+    Some(text)
 }
 
-fn failed_services(output: &str) -> Option<String> {
+#[test]
+fn disk_samples_keep_their_mount_and_metric() {
+    let mut tables = vec![];
+    let output = "Filesystem Inodes IUsed IFree IUse% Mounted on\n/dev/a 100 12 88 12% /\n/dev/b 100 100 0 100% /data\n/dev/c 50 25 25 50% /var";
+    let mut samples = Samples::default();
+    let text = disk(output, true, &mut tables, &mut samples).unwrap();
+    assert!(text.contains("/data 100 0 100%"));
+    assert!(text.contains("/ 100 88 12%"));
+    assert_eq!(tables[0]["rows"][0][0], "/data");
+    let mut many = output.replace("/dev/b 100 100 0 100%", "/dev/b 100 1 99 1%");
+    for n in 0..20 {
+        many.push_str(&format!("\n/dev/x{n} 100 90 10 90% /disk{n}"));
+    }
+    let mut next = Samples::default();
+    let text = disk(&many, true, &mut tables, &mut next).unwrap();
+    assert!(!text.contains("/data"));
+    let target = |path: &str| {
+        ResourceRef::from_step(&json!({
+            "subjectKind":"path","name":"get_path_metadata","arguments":{"path":path}
+        }))
+        .unwrap()
+    };
+    let mut focused = Samples {
+        focus: &[target("/data/job")],
+        ..Default::default()
+    };
+    let text = disk(&many, true, &mut tables, &mut focused).unwrap();
+    assert!(text.contains("/data 100 99 1%"));
+    let mut focused = Samples {
+        focus: &[target("/data2/job")],
+        ..Default::default()
+    };
+    let text = disk(&many, true, &mut tables, &mut focused).unwrap();
+    assert!(!text.contains("/data "));
+    assert_eq!(focused.subjects[0], "/");
+    let document = focused.document.unwrap();
+    assert!(document.contains("/data 100 99 1%"));
+    assert!(!document.contains("/dev/"));
+    assert_eq!(next.points.len(), 23);
+    assert_eq!(samples.points[1].object_id, next.points[1].object_id);
+    assert_eq!(next.points[1].value, 1);
+    let mut replaced = Samples::default();
+    disk(
+        &output.replace("/dev/b", "/dev/d"),
+        true,
+        &mut tables,
+        &mut replaced,
+    )
+    .unwrap();
+    assert_ne!(samples.points[1].object_id, replaced.points[1].object_id);
+    assert!(disk(output, false, &mut tables, &mut samples).is_none());
+    assert!(disk("permission denied", false, &mut tables, &mut samples).is_none());
+}
+
+fn failed_services(output: &str, samples: &mut Samples) -> Option<String> {
     let mut lines = output.lines();
     if !lines
         .next()?
@@ -406,12 +607,19 @@ fn failed_services(output: &str) -> Option<String> {
     if names.len() != n {
         return None;
     }
-    let suffix = if n == 0 {
-        String::new()
-    } else {
-        format!("（{}）", names.join("、"))
-    };
-    Some(format!("当前处于失败状态的服务：{n} 个{suffix}"))
+    samples.add("service.failed", "host", "失败服务", n, "个");
+    Some(samples.preview(
+        format!("当前处于失败状态的服务：{n} 个"),
+        &mut names,
+        |name, focus| {
+            !focus.iter().any(|r| {
+                r.kind == "service"
+                    && (r.subject == *name
+                        || name.strip_suffix(".service") == Some(r.subject.as_str()))
+            })
+        },
+        |name| name.to_string(),
+    ))
 }
 
 fn login(output: &str, service: &str, tables: &mut Vec<Value>) -> Option<String> {
@@ -592,6 +800,7 @@ pub(super) fn summary(
     output: &str,
     meters: &mut Vec<Value>,
     tables: &mut Vec<Value>,
+    samples: &mut Samples,
 ) -> Option<String> {
     if step["kind"] != "builtin" {
         return None;
@@ -599,13 +808,13 @@ pub(super) fn summary(
     let output = output.trim();
     let args = &step["arguments"];
     match step["name"].as_str()? {
-        "get_cpu_usage" => cpu(output, None, meters, tables),
-        "get_processes" => cpu(output, Some(args), meters, tables),
-        "get_load" => load(output),
-        "get_disk_usage" => disk(output, args["metric"] == "inode", meters),
-        "get_containers" => containers(output, false),
-        "get_container_stats" => containers(output, true),
-        "get_failed_services" => failed_services(output),
+        "get_cpu_usage" => cpu(output, None, meters, tables, samples),
+        "get_processes" => cpu(output, Some(args), meters, tables, samples),
+        "get_load" => load(output, samples),
+        "get_disk_usage" => disk(output, args["metric"] == "inode", tables, samples),
+        "get_containers" => containers(output, false, samples),
+        "get_container_stats" => containers(output, true, samples),
+        "get_failed_services" => failed_services(output, samples),
         "read_logs" => login(output, args["service"].as_str()?, tables),
         "get_system_info" => {
             let m = re!(r"^Linux ([0-9]{1,4}\.[0-9]{1,4}(?:\.[0-9]{1,4})?)\S* (x86_64|aarch64|armv[0-9]+l|i[3-6]86|riscv64|ppc64le|s390x)$").captures(output)?;
@@ -632,7 +841,25 @@ pub(super) fn summary(
                 fields.get("ActiveState")?,
                 fields.get("SubState")?
             );
+            let service = safe_name(args["service"].as_str()?, 128);
+            for (field, label) in [
+                ("LoadState", "加载状态"),
+                ("ActiveState", "活动状态"),
+                ("SubState", "子状态"),
+                ("Result", "执行结果"),
+            ] {
+                if let Some(value) = fields.get(field) {
+                    samples.add(field, service, label, *value, "");
+                }
+            }
             if let Some(n) = fields.get("NRestarts") {
+                samples.add(
+                    "NRestarts",
+                    service,
+                    "自动重启",
+                    n.parse::<u64>().ok()?,
+                    "次",
+                );
                 summary.push_str(&format!("，systemd 自动重启计数 {n}（非历史累计）"));
             }
             if let Some(result) = fields.get("Result") {
@@ -656,6 +883,15 @@ pub(super) fn summary(
                     _ => return None,
                 };
                 ports[index].insert(fields.nth(2)?.rsplit_once(':')?.1.parse::<u16>().ok()?);
+            }
+            for (protocol, set) in ["TCP", "UDP"].into_iter().zip(&ports) {
+                samples.add(
+                    "ports.count",
+                    protocol,
+                    &format!("{protocol} 监听端口"),
+                    set.len(),
+                    "个",
+                );
             }
             let [tcp, udp] = ports.map(|set| {
                 format!(
@@ -688,7 +924,18 @@ pub(super) fn summary(
             if swap_used > swap_total {
                 return None;
             }
-            let usage = memory(mem[0].parse().ok()?, mem[5].parse().ok()?, meters)?;
+            let total = mem[0].parse().ok()?;
+            let available = mem[5].parse().ok()?;
+            let usage = memory(total, available, meters)?;
+            samples.add("memory.used", "host", "已用内存", total - available, "KiB");
+            samples.add(
+                "memory.percent",
+                "host",
+                "内存使用率",
+                (total - available) as f64 * 100.0 / total as f64,
+                "%",
+            );
+            samples.add("swap.used", "host", "已用 Swap", swap_used, "KiB");
             Some(format!(
                 "{usage}；Swap 总量 {}，已用 {}",
                 capacity(swap_total),

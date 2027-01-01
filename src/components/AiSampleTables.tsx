@@ -50,12 +50,15 @@ const eventReasons = new Map([
   ["Unhealthy", "健康检查失败"],
 ]);
 
-function SampleTable({
+export function SampleTable({
   title,
   columns,
   rows,
   dated,
-}: Pick<SampleView, "title" | "columns" | "rows" | "dated">) {
+  cellTitle,
+}: Pick<SampleView, "title" | "columns" | "rows" | "dated"> & {
+  cellTitle?: (row: number, column: number) => string | undefined;
+}) {
   const headers = dated
     ? [`${columns[0]} · ${columns[1]}`, columns[2]]
     : columns;
@@ -97,6 +100,7 @@ function SampleTable({
                 row.map((value, j) => (
                   <td
                     key={columns[j]}
+                    title={j === 0 ? value : cellTitle?.(i, j)}
                     className="whitespace-pre-line wrap-anywhere"
                   >
                     {value || "—"}

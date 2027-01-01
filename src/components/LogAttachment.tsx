@@ -97,7 +97,7 @@ export function LogAttachment({
           onClick={() => setExpanded(!expanded)}
         >
           <span className="truncate">
-            {row ? row.host : "终端选区"} · {preview.summary.rows} 行
+            {row?.host ?? draft.origin?.label ?? "终端选区"} · {preview.summary.rows} 行
           </span>
           <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" />
         </button>

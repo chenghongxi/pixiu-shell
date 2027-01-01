@@ -196,6 +196,7 @@ fn project(
                         &mut profile.tables,
                         true,
                         &mut profile.targets,
+                        &mut metrics::Samples::default(),
                     )
                 });
             if let Some((text, partial)) = process {

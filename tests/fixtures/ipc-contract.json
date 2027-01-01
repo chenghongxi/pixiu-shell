@@ -232,7 +232,8 @@
     "host_id",
     "monitor_id",
     "terminal_id",
-    "thread_pid"
+    "thread_pid",
+    "history_seconds"
   ],
   "host_metrics_stop": [
     "host_id",

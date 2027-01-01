@@ -65,6 +65,7 @@ pub(crate) async fn terminal_open(
                 && !cancelled.load(Ordering::SeqCst),
             "页面已刷新，连接已取消"
         );
+        let prefs = preferences::load(&database)?;
         match target {
             Target::Shell => {
                 let source = Source {
@@ -73,11 +74,10 @@ pub(crate) async fn terminal_open(
                     host: "本机终端".into(),
                 };
                 let channel = recorders.attach(source, channel, &database, None);
-                sessions.open_system(session_id, channel, cols, rows)?
+                sessions.open_system(session_id, channel, cols, rows, prefs.command_blocks)?
             }
             Target::Local { id } => {
                 let host = crate::features::hosts::get(&database, id)?;
-                let prefs = preferences::load(&database)?;
                 let system_engine = prefs.system_engine();
                 let source = Source {
                     session: session_id,
@@ -91,6 +91,7 @@ pub(crate) async fn terminal_open(
                     host.clone(),
                     &known_hosts,
                     system_engine,
+                    prefs.command_blocks,
                     channel,
                     cols,
                     rows,

@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactElement, type RefObject } from "react";
 import { ContextMenu } from "radix-ui";
-import { ChevronRight, Clipboard, Copy, FileText, Library } from "lucide-react";
+import { ChevronRight, Clipboard, Copy, FileText, Library, SquareTerminal, CircleAlert } from "lucide-react";
 import { toast } from "sonner";
 import type { Terminal } from "@xterm/xterm";
 import { command, errorMessage } from "@/lib/api";
@@ -52,6 +52,7 @@ export function TerminalCommandMenu({
   active,
   shortcuts,
   onCommands,
+  onBlock,
   onAiCommand,
   onPaste,
   children,
@@ -63,6 +64,7 @@ export function TerminalCommandMenu({
   active: boolean;
   shortcuts: Record<string, string>;
   onCommands: (item?: LibraryCommand) => void;
+  onBlock?: (failed: boolean) => void;
   onAiCommand: (task: AssistantTask) => void;
   onPaste: (text: string) => void;
   children: ReactElement;
@@ -200,6 +202,14 @@ export function TerminalCommandMenu({
               粘贴
             </ClipboardItem>
             <ContextMenu.Separator className="mx-1 my-1 h-px bg-border" />
+            {connected && onBlock && <>
+              <ContextMenu.Item className="dropdown-menu-item" onSelect={() => onBlock(false)}>
+                <SquareTerminal />最近命令块
+              </ContextMenu.Item>
+              <ContextMenu.Item className="dropdown-menu-item" onSelect={() => onBlock(true)}>
+                <CircleAlert />定位最近失败
+              </ContextMenu.Item>
+            </>}
             <ContextMenu.Sub>
               <ContextMenu.SubTrigger className="dropdown-menu-item">
                 <AssistantIcon />

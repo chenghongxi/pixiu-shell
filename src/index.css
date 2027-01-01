@@ -8245,7 +8245,7 @@ body .host-search-dialog > .host-search-results {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
-.panel-dock > .ai-panels:not([hidden]) ~ .file-panel {
+.panel-dock > .ai-panels:not([hidden]) ~ :is(.ai-panels, .file-panel) {
   border-left: 1px solid var(--border);
 }
 /* 窄窗口让停靠区浮在终端之上；grid-area 必须置回 auto，否则绝对定位的包含块会是 0 宽的网格轨道。 */
@@ -8812,6 +8812,22 @@ body .host-search-dialog > .host-search-results {
   padding: 6px;
   line-height: 20px;
 }
+.ai-check-comparison .data-table.mysql-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.ai-check-comparison .data-table.mysql-table :is(th, td) {
+  min-width: 0;
+  padding: 5px 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ai-check-comparison .data-table.mysql-table :is(th, td):not(:first-child) {
+  width: 22%;
+  text-align: right;
+  word-break: keep-all;
+}
 /* Host monitoring panel, shaped after the Pixiu console metric cards. */
 .monitor-panel--embedded {
   display: flex;
@@ -8860,23 +8876,28 @@ body .host-search-dialog > .host-search-results {
   min-height: 0;
   gap: 0;
 }
+.monitor-tabs__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 6px;
+  border-bottom: 1px solid var(--border);
+}
 .monitor-tabs__list {
-  width: 100%;
   /* 高度由 trigger 撑开，和主机详情的「概览/连接/认证…」标签页保持一致。 */
   height: auto !important;
   flex: none;
   justify-content: flex-start;
-  padding: 0 8px !important;
+  padding: 0 4px !important;
   gap: 4px;
   --tab-underline-inset: 8px;
-  border-bottom: 1px solid var(--border);
 }
 .monitor-tabs__list [data-slot="tabs-trigger"] {
-  height: 28px;
+  height: 32px;
   flex: none;
   padding: 0 8px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 .monitor-tabs__list [data-slot="tabs-trigger"][data-state="active"] {
@@ -8982,10 +9003,10 @@ body .host-search-dialog > .host-search-results {
 .monitor-process-table th:nth-child(2),
 .monitor-process-table th:nth-child(3) {
   width: var(--metric-width);
-  text-align: right;
 }
 .monitor-process-table td {
   padding: 8px 4px;
+  text-align: left;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
@@ -8995,6 +9016,10 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-process-row:hover {
   background: var(--hover);
+}
+.monitor-process-toggle,
+.monitor-process-number > div {
+  line-height: 16px;
 }
 .monitor-process-toggle {
   display: flex;
@@ -9048,10 +9073,11 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-thread-list .monitor-process-number,
 .monitor-thread-state {
-  padding-right: 4px;
-  text-align: right;
+  padding-left: 4px;
 }
 .monitor-thread-list .monitor-process-number {
+  display: flex;
+  align-items: center;
   color: var(--foreground);
 }
 .monitor-thread-state[data-state="R"] {
@@ -9084,25 +9110,28 @@ body .host-search-dialog > .host-search-results {
 }
 .monitor-process-detail {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  margin-top: 3px;
   padding-left: 17px;
+  white-space: nowrap;
+}
+.monitor-process-detail,
+.monitor-process-number small {
+  margin-top: 3px;
   color: var(--muted-foreground);
   font-size: 10px;
+  line-height: 20px;
 }
 .monitor-process-detail span[title] {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .monitor-process-number {
-  text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.monitor-process-table small {
-  color: var(--muted-foreground);
-  font-size: 10px;
+.monitor-process-number small {
+  display: block;
 }
 .monitor-process-empty {
   padding: 24px 0;
@@ -9161,6 +9190,17 @@ body .host-search-dialog > .host-search-results {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+.metric-card__header:has(.monitor-analyze) {
+  align-items: center;
+  gap: 4px;
+}
+.metric-card__title + .monitor-analyze {
+  margin-left: auto;
+}
+.metric-card__note:has(+ .monitor-analyze) {
+  margin-right: 4px;
+}
+.monitor-analyze,
 .metric-card__expand {
   display: inline-flex;
   align-items: center;
@@ -9174,6 +9214,11 @@ body .host-search-dialog > .host-search-results {
   cursor: default;
   align-self: center;
 }
+.monitor-analyze {
+  flex: none;
+  cursor: pointer;
+}
+.monitor-analyze:is(:hover, :focus-visible, [data-state="open"]),
 .metric-card__expand:hover {
   color: var(--foreground);
   background: var(--active);
@@ -9181,6 +9226,14 @@ body .host-search-dialog > .host-search-results {
 .metric-card__expand svg {
   width: 11px;
   height: 11px;
+}
+.monitor-analyze svg {
+  width: 14px;
+  height: 14px;
+}
+.monitor-analyze + .metric-card__expand svg {
+  width: 12px;
+  height: 12px;
 }
 .metric-card--expanded {
   position: fixed;

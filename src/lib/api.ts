@@ -174,6 +174,8 @@ export interface Preferences {
   theme: "dark" | "light" | "system";
   terminalTheme: string;
   terminalHighlight: boolean;
+  commandBlocks: boolean;
+  notifyLongCommands: boolean;
   terminalHighlightRules: HighlightRule[] | null;
   fontSize: number;
   scrollback: number;
@@ -214,6 +216,8 @@ export const defaultPreferences: Preferences = {
   theme: "dark",
   terminalTheme: "pixiu-shell",
   terminalHighlight: true,
+  commandBlocks: false,
+  notifyLongCommands: false,
   terminalHighlightRules: null,
   fontSize: 13,
   scrollback: 10000,
@@ -268,7 +272,16 @@ export interface ProcessMetrics {
   threads?: ThreadMetrics[];
   command: string;
 }
+export interface HostHistoryPoint {
+  at: number;
+  interval: number;
+  cpu: number | null;
+  available: number | null;
+  io: [number, number] | null;
+  network: [number, number] | null;
+}
 export interface HostMetrics {
+  history?: HostHistoryPoint[];
   uptimeSecs: number;
   load1: number;
   load5: number;
@@ -295,8 +308,8 @@ export interface HostMetrics {
   tcpTotal: number;
   processes: ProcessMetrics[] | null;
 }
-export function hostMetrics(hostId: string, monitorId: string, terminalId?: string, threadPid?: number) {
-  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId, terminalId, threadPid });
+export function hostMetrics(hostId: string, monitorId: string, historySeconds: number, terminalId?: string, threadPid?: number) {
+  return command<HostMetrics>("host_metrics_probe", { hostId, monitorId, terminalId, threadPid, historySeconds });
 }
 export function stopHostMetrics(hostId: string, monitorId: string) {
   return command<void>("host_metrics_stop", { hostId, monitorId });

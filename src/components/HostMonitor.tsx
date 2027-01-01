@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
-import { clock, uptime, rateScale, usePageVisible } from "@/lib/monitor";
+import { clock, uptime, rateScale, hostCharts, chartPoint, chartPoints, monitorSample, gapLimit, intervalMs, type Sample, type HostChart } from "@/lib/monitor";
+import type { AssistantTask } from "@/lib/terminal-ai";
 import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { Metric, MetricChart } from "./MetricChart";
-import { MonitorIcon } from "./MonitorIcon";
+import { AssistantIcon, MonitorIcon } from "./MonitorIcon";
 import { Button } from "./ui/button";
 import { Alert, AlertDescription } from "./ui/alert";
 import { SearchInput } from "./ui/input";
@@ -20,15 +21,22 @@ import {
   type Host,
   type HostMetrics,
   type ProcessMetrics,
+  type ThreadMetrics,
 } from "@/lib/api";
 
-const maxPoints = 60;
-/** Each probe sleeps one second on the host, so 10s keeps traffic modest. */
-const intervalMs = 10000;
+const ranges = [5, 15, 30, 60];
+const historyMs = Math.max(...ranges) * 60_000;
+const rangeLabel = (minutes: number) =>
+  minutes === 60 ? "近 1 小时" : `近 ${minutes} 分钟`;
+const recent = new Map<string, Sample[]>();
 
-interface Sample {
-  at: number;
-  metrics: Omit<HostMetrics, "processes">;
+function selectWindow(history: Sample[], archive: NonNullable<HostMetrics["history"]>, duration: number) {
+  const end = history.at(-1)?.at ?? 0;
+  const start = end - duration;
+  const samples = history.filter(s => s.at >= start);
+  const past = archive.filter(row => row.at >= start && row.at < end &&
+    !samples.some(s => Math.abs(s.at - row.at) <= intervalMs * 1.5));
+  return { samples, past };
 }
 
 export function HostMonitor({
@@ -36,26 +44,32 @@ export function HostMonitor({
   terminalId,
   visible,
   onClose,
+  onAnalyze,
   embedded = false,
 }: {
   host: Host;
   terminalId?: string;
   visible: boolean;
   onClose?: () => void;
+  onAnalyze?: (task: AssistantTask) => void;
   embedded?: boolean;
 }) {
-  const [samples, setSamples] = useState<Sample[]>([]);
+  const key = JSON.stringify([host.mode, host.id, host.address, host.port]);
+  const [history, setHistory] = useState<Sample[]>([]);
+  const [archive, setArchive] = useState<NonNullable<HostMetrics["history"]>>([]);
+  const [minutes, setMinutes] = useState(30);
+  const [tab, setTab] = useState("overview");
+  const activeSession = useRef<string>(undefined);
   const [processes, setProcesses] = useState<HostMetrics["processes"]>(null);
   const [threadPid, setThreadPid] = useState<number>();
   const currentPid = useEffectEvent(() => threadPid);
   const refresh = useRef<() => void>(undefined);
   const [error, setError] = useState("");
-  const pageVisible = usePageVisible();
   useEffect(() => {
     if (threadPid) refresh.current?.();
   }, [threadPid]);
   useEffect(() => {
-    if (!visible || !pageVisible) return;
+    if (!visible) return;
     const monitorId = crypto.randomUUID();
     let cancelled = false;
     let inFlight = false;
@@ -66,15 +80,23 @@ export function HostMonitor({
       inFlight = true;
       const pid = currentPid();
       try {
-        const { processes, ...metrics } = await hostMetrics(host.id, monitorId, terminalId, pid);
+        const { processes, history: prior, ...metrics } = await hostMetrics(host.id, monitorId, historyMs / 1000, terminalId, pid);
         if (cancelled) return;
         setProcesses(processes);
         if (pid && pid === currentPid() && !processes?.some((p) => p.pid === pid)) {
           setThreadPid(undefined);
         }
-        setSamples((current) =>
-          [...current, { at: Date.now(), metrics }].slice(-maxPoints),
-        );
+        const sample = { at: Date.now(), metrics };
+        const cutoff = sample.at - Math.min(historyMs, metrics.uptimeSecs * 1000);
+        if (prior || !activeSession.current) setArchive((prior ?? []).filter(s => s.at >= cutoff));
+        activeSession.current = terminalId;
+        for (const [id, rows] of recent) {
+          if (sample.at - rows.at(-1)!.at > historyMs) recent.delete(id);
+        }
+        const rows = (recent.get(key) ?? []).filter(s => s.at >= cutoff && s.at < sample.at);
+        rows.push(sample);
+        recent.set(key, rows);
+        setHistory(rows);
         setError("");
       } catch (cause) {
         if (!cancelled) setError(errorMessage(cause));
@@ -93,26 +115,81 @@ export function HostMonitor({
     void tick();
     return () => {
       cancelled = true;
+      activeSession.current = undefined;
       refresh.current = undefined;
       window.clearTimeout(timer);
       if (!inFlight) void stopHostMetrics(host.id, monitorId).catch(() => undefined);
     };
-  }, [visible, pageVisible, host.id, terminalId]);
+  }, [visible, key, host.id, terminalId]);
 
-  const latest = samples.at(-1)?.metrics;
-  const labels = samples.map((sample) => clock(sample.at));
-  const percent = (used: number, total: number) =>
-    total > 0 ? Math.min(100, (used / total) * 100) : 0;
-  const network = rateScale(samples, ({ metrics }) => [
-    metrics.netRxBytesPerSec,
-    metrics.netTxBytesPerSec,
-  ]);
-  const disk = rateScale(samples, ({ metrics }) => [
-    metrics.diskReadBytesPerSec,
-    metrics.diskWriteBytesPerSec,
-  ]);
+  if (!visible) return null;
+  const end = history.at(-1)?.at ?? 0;
+  const start = end - minutes * 60_000;
+  const { samples, past } = selectWindow(history, archive, end - start);
+  const last = history.at(-1);
+  const latest = last?.metrics;
+  function graph(chart: HostChart, title: string, note?: string) {
+    const { series, label, unit } = hostCharts[chart];
+    const names = latest ? Object.values(series).map(s => s.label) : [];
+    const points = chartPoints(chart, samples, past);
+    const scale = unit === "B/s" ? rateScale(points, p => p.values) : null;
+    return <MetricChart
+      title={scale ? `${title}（${scale.unit}）` : title}
+      unit={scale?.unit ?? (unit === "个" ? "" : unit)}
+      max={unit === "%" ? 100 : undefined}
+      note={note}
+      series={names.map((name, i) => ({
+        name,
+        color: ["--chart-blue", "--tone-amber", "--tone-teal"][scale ? 0 : i],
+        dashed: !!scale && i === 1,
+        values: points.map(p => scale ? scale.convert(p.values[i]) : p.values[i]),
+      }))}
+      labels={points.map(p => clock(p.at) + (p.interval ? ` · sysstat ${p.interval}s` : ""))}
+      timeline={{ start, end, times: points.map(p => p.at),
+        gaps: points.map(gapLimit) }}
+      onAnalyze={terminalId && onAnalyze && last ? range => {
+        const duration = range === "latest" ? 0 : range === "minute" ? 60000 : end - start;
+        const selected = points.filter(p => p.at >= end - duration);
+        const before = monitorSample(chart, selected, names, duration);
+        const rangeInfo = before.window
+          ? `${label} · ${rangeLabel(duration / 60000)}，${selected.length} 个样本，${before.window.coverage}`
+          : label;
+        const selection = [rangeInfo, ...selected.map(p =>
+          `${new Date(p.at).toISOString()} ${chartPoint(chart, p, names)}`)].join("\n");
+        onAnalyze({ logs: { terminalId, selection, origin: {
+          label: "监控采样",
+          agentPrompt: "帮我看看这是怎么回事？",
+          monitor: {
+            label,
+            before,
+            latest: () => {
+              const rows = recent.get(key);
+              if (!rows?.length || activeSession.current !== terminalId) return;
+              const next = selectWindow(rows, archive, duration);
+              return monitorSample(chart, chartPoints(chart, next.samples, next.past), names, duration);
+            },
+          },
+        } } });
+      } : undefined}
+    />;
+  }
+  function analyzeProcess(process: ProcessMetrics, thread?: ThreadMetrics) {
+    const at = last?.at;
+    if (!at || !latest || !terminalId || !onAnalyze) return;
+    const name = process.command.split(/\s+/, 1)[0].split("/").at(-1);
+    const cpu = (percent: number) =>
+      `启动以来平均 CPU ${percent}%（单核 100%，约占 ${latest.cores} 核整机 ${(percent / latest.cores).toFixed(1)}%）`;
+    const selection = [
+      `${new Date(at).toISOString()} PID ${process.pid} ${name} · 状态 ${process.state}`,
+      `进程${cpu(process.cpuPercent)} · RSS ${process.rssKb} KiB · 内存 ${process.memoryPercent}% · ${process.threadCount} 线程`,
+      thread && `TID ${thread.tid} · 状态 ${thread.state} · 线程${cpu(thread.cpuPercent)}`,
+    ].filter(Boolean).join("\n");
+    const label = thread ? "线程采样" : "进程采样";
+    const agentPrompt = "这个怎么这么高？";
+    onAnalyze({ logs: { terminalId, selection, origin: { label, agentPrompt } } });
+  }
   return (
-    <section className={embedded ? "monitor-panel monitor-panel--embedded" : "ai-panel monitor-panel"} hidden={!visible}>
+    <section className={embedded ? "monitor-panel monitor-panel--embedded" : "ai-panel monitor-panel"}>
       {!embedded && <header>
         <div>
           <MonitorIcon />
@@ -131,11 +208,49 @@ export function HostMonitor({
           </Button>
         </div>
       </header>}
-      <Tabs defaultValue="overview" className="monitor-tabs" onValueChange={() => setThreadPid(undefined)}>
-        <TabsList variant="line" className="monitor-tabs__list" aria-label="监控分类">
-          <TabsTrigger value="overview">概览</TabsTrigger>
-          <TabsTrigger value="processes">进程</TabsTrigger>
-        </TabsList>
+      <Tabs
+        value={tab}
+        className="monitor-tabs"
+        onValueChange={(value) => {
+          setTab(value);
+          setThreadPid(undefined);
+        }}
+      >
+        <div className="monitor-tabs__bar">
+          <TabsList variant="line" className="monitor-tabs__list" aria-label="监控分类">
+            <TabsTrigger value="overview">概览</TabsTrigger>
+            <TabsTrigger value="processes">进程</TabsTrigger>
+          </TabsList>
+          {tab === "overview" && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="text-muted-foreground hover:text-foreground hover:no-underline"
+                  aria-label={`监控时间范围：${rangeLabel(minutes)}`}
+                  title={last ? `实时采样 ${clock(samples[0].at)} 至 ${clock(end)}${past.length ? `，含 ${past.length} 个系统历史点` : ""}` : "监控时间范围"}
+                >
+                  {rangeLabel(minutes)}
+                  <ChevronDown />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {ranges.map((value) => (
+                  <DropdownMenuItem
+                    key={value}
+                    role="menuitemradio"
+                    aria-checked={minutes === value}
+                    onSelect={() => setMinutes(value)}
+                  >
+                    {rangeLabel(value)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
       <div className="monitor-body">
         {error ? (
           <Alert variant="destructive" className="monitor-alert">
@@ -159,121 +274,16 @@ export function HostMonitor({
           <Metric label="CPU 核数" value={latest ? String(latest.cores) : "—"} />
           <Metric label="内存" value={latest ? size(latest.memTotalKb) : "—"} />
         </div>
-        <MetricChart
-          title="CPU 使用率 (%)"
-          unit="%"
-          max={100}
-          labels={labels}
-          note={latest ? `${latest.cpuPercent.toFixed(1)}%` : undefined}
-          series={[
-            {
-              name: "CPU",
-              color: "--chart-blue",
-              values: samples.map((sample) => sample.metrics.cpuPercent),
-            },
-          ]}
-        />
-        <MetricChart
-          title="内存使用（%）"
-          unit="%"
-          max={100}
-          labels={labels}
-          note={latest ? gib(latest.memUsedKb, latest.memTotalKb) : undefined}
-          series={[
-            {
-              name: "内存",
-              color: "--chart-blue",
-              values: samples.map((sample) =>
-                percent(sample.metrics.memUsedKb, sample.metrics.memTotalKb),
-              ),
-            },
-          ]}
-        />
-        <MetricChart
-          title="磁盘使用 (%)"
-          unit="%"
-          max={100}
-          labels={labels}
-          note={latest ? gib(latest.diskUsedKb, latest.diskTotalKb) : undefined}
-          series={[
-            {
-              name: "磁盘",
-              color: "--chart-blue",
-              values: samples.map((sample) =>
-                percent(sample.metrics.diskUsedKb, sample.metrics.diskTotalKb),
-              ),
-            },
-          ]}
-        />
-        <MetricChart
-          title={`磁盘 IO（${disk.unit}）`}
-          unit={disk.unit}
-          labels={labels}
-          series={[
-            {
-              name: "读取",
-              color: "--chart-blue",
-              values: samples.map((sample) =>
-                disk.convert(sample.metrics.diskReadBytesPerSec),
-              ),
-            },
-            {
-              name: "写入",
-              color: "--chart-blue",
-              dashed: true,
-              values: samples.map((sample) =>
-                disk.convert(sample.metrics.diskWriteBytesPerSec),
-              ),
-            },
-          ]}
-        />
-        <MetricChart
-          title="TCP 连接数"
-          unit="个"
-          labels={labels}
-          series={[
-            {
-              name: "已建立",
-              color: "--chart-blue",
-              values: samples.map((sample) => sample.metrics.tcpEstablished),
-            },
-            {
-              name: "TIME_WAIT",
-              color: "--tone-amber",
-              values: samples.map((sample) => sample.metrics.tcpTimeWait),
-            },
-            {
-              name: "CLOSE_WAIT",
-              color: "--tone-teal",
-              values: samples.map((sample) => sample.metrics.tcpCloseWait),
-            },
-          ]}
-        />
-        <MetricChart
-          title={`网络速率（${network.unit}）`}
-          unit={network.unit}
-          labels={labels}
-          series={[
-            {
-              name: "接收",
-              color: "--chart-blue",
-              values: samples.map((sample) =>
-                network.convert(sample.metrics.netRxBytesPerSec),
-              ),
-            },
-            {
-              name: "发送",
-              color: "--chart-blue",
-              dashed: true,
-              values: samples.map((sample) =>
-                network.convert(sample.metrics.netTxBytesPerSec),
-              ),
-            },
-          ]}
-        />
+        {graph("cpu", "CPU 使用率 (%)", latest && `${latest.cpuPercent.toFixed(1)}%`)}
+        {graph("memory", "内存使用（%）", latest && gib(latest.memUsedKb, latest.memTotalKb))}
+        {graph("disk", "磁盘使用 (%)", latest && gib(latest.diskUsedKb, latest.diskTotalKb))}
+        {graph("io", "磁盘 IO")}
+        {graph("tcp", "TCP 连接数")}
+        {graph("network", "网络速率")}
         </TabsContent>
         <TabsContent value="processes" className="monitor-processes">
           <ProcessList
+            onAnalyze={terminalId && onAnalyze ? analyzeProcess : undefined}
             processes={processes}
             loading={!latest && !error}
             threadPid={threadPid}
@@ -288,6 +298,7 @@ export function HostMonitor({
 }
 
 function ProcessList({
+  onAnalyze,
   processes,
   loading,
   threadPid,
@@ -295,6 +306,7 @@ function ProcessList({
   failed,
 }: {
   processes: ProcessMetrics[] | null;
+  onAnalyze?: (process: ProcessMetrics, thread?: ThreadMetrics) => void;
   loading: boolean;
   threadPid?: number;
   onExpand: (pid?: number) => void;
@@ -408,6 +420,20 @@ function ProcessList({
                           <span>PID {process.pid}</span>
                           <span title={process.user}>{process.user}</span>
                           <span>{process.state}</span>
+                          {onAnalyze && (
+                            <button
+                              type="button"
+                              className="metric-card__expand"
+                              title="AI 分析进程"
+                              aria-label={`AI 分析进程 ${process.pid}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onAnalyze(process);
+                              }}
+                            >
+                              <AssistantIcon />
+                            </button>
+                          )}
                         </div>
                       </td>
                       <td className="monitor-process-number">
@@ -422,7 +448,7 @@ function ProcessList({
                     {expanded && (
                       <tr>
                         <td colSpan={3} className="monitor-thread-cell">
-                          <ThreadList process={process} failed={failed} />
+                          <ThreadList process={process} failed={failed} onAnalyze={onAnalyze} />
                         </td>
                       </tr>
                     )}
@@ -449,7 +475,7 @@ const threadStates: Record<string, string> = {
 
 const threadPreviewCount = 5;
 
-function ThreadList({ process, failed }: { process: ProcessMetrics; failed: boolean }) {
+function ThreadList({ process, failed, onAnalyze }: { process: ProcessMetrics; failed: boolean; onAnalyze?: (process: ProcessMetrics, thread: ThreadMetrics) => void }) {
   const [showAll, setShowAll] = useState(false);
   const { threads } = process;
   if (failed || !threads?.length) {
@@ -471,6 +497,17 @@ function ThreadList({ process, failed }: { process: ProcessMetrics; failed: bool
               {thread.tid === process.pid ? "主线程" : thread.name !== executable && thread.name}
             </span>
             <span className="monitor-process-number" title="线程启动以来的平均 CPU 使用率">
+              {onAnalyze && (
+                <button
+                  type="button"
+                  className="metric-card__expand"
+                  title="AI 分析线程"
+                  aria-label={`AI 分析线程 ${thread.tid}`}
+                  onClick={() => onAnalyze(process, thread)}
+                >
+                  <AssistantIcon />
+                </button>
+              )}
               {thread.cpuPercent.toFixed(1)}%
             </span>
             <span className="monitor-thread-state" data-state={thread.state} title={thread.state}>

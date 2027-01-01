@@ -1,4 +1,5 @@
 import { redactContext } from "./credentials";
+import type { MonitorCheck } from "./metric-comparison";
 import { localTime, type TimeRange } from "./time-range";
 
 type LogLine = { line: number; text: string; at?: number };
@@ -8,8 +9,14 @@ export type LogRow = LogLine & {
   log: string;
   at: number;
 };
+type Origin = {
+  label: string;
+  agentPrompt?: string;
+  marker?: number;
+  monitor?: MonitorCheck;
+};
 export type LogSource =
-  { row: LogRow; range: TimeRange } | { selection: string; terminalId: string };
+  { row: LogRow; range: TimeRange } | { selection: string; terminalId: string; origin?: Origin };
 type Sample = {
   line: number;
   end: number;
@@ -149,6 +156,7 @@ export type LogSummary = LogPreview["summary"];
 
 export type LogDraft = {
   id: string;
+  origin?: Origin;
   terminalId?: string;
   promptOffset?: number;
   row?: LogRow;
@@ -162,6 +170,7 @@ export function prepareLogs(source: LogSource): LogDraft {
   return {
     id,
     terminalId: source.terminalId,
+    origin: source.origin,
     preview: prepareLogPreview(selectionLines(source.selection)),
   };
 }

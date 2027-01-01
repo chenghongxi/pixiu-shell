@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -24,78 +23,66 @@ export function PanelDock({
 }) {
   const [current, setCurrent] = useState(width);
   const dock = useRef<HTMLDivElement>(null);
-  const [split, setSplit] = useState(0.5);
-  const [pairWidth, setPairWidth] = useState(0);
-  const panelCount = useRef(1);
-  const pair = useRef<[HTMLElement, HTMLElement] | null>(null);
-  const divider = useRef<HTMLDivElement>(null);
+  const panels = useRef<HTMLElement[]>([]);
+  const [dockWidth, setDockWidth] = useState(0);
+  const [splits, setSplits] = useState<number[]>([]);
   const previewFrame = useRef<number | null>(null);
-  const pendingSplit = useRef<number | null>(null);
   useLayoutEffect(() => {
     const node = dock.current;
     if (!node) return;
-    const panels = node.querySelectorAll<HTMLElement>(
-      ":scope > :not([hidden], .resize-handle)",
+    const visible = Array.from(
+      node.querySelectorAll<HTMLElement>(":scope > :not([hidden], .resize-handle)"),
     );
-    panelCount.current = panels.length || 1;
-    const left = panels[panels.length - 2];
-    const right = panels[panels.length - 1];
-    if (!left || !right.classList.contains("file-panel")) {
-      setPairWidth(0);
-      return;
+    if (visible.length !== panels.current.length) {
+      cancelPreview();
+      setSplits(visible.slice(1).map((_, i) => (i + 1) / visible.length));
     }
-    pair.current = [left, right];
-    const measure = () => setPairWidth((node.clientWidth * 2) / panels.length);
+    panels.current = visible;
+    return () => {
+      for (const panel of visible) panel.style.width = "";
+    };
+  }, [children]);
+  useLayoutEffect(() => {
+    const node = dock.current!;
+    const measure = () => setDockWidth(node.clientWidth);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => {
       observer.disconnect();
-      pair.current = null;
-      left.style.width = right.style.width = "";
+      cancelPreview();
     };
-  }, [children]);
-  const limit = pairWidth ? Math.min(0.5, MIN_PANEL_WIDTH / pairWidth) : 0.5;
-  const canResize = limit < 0.5;
-  const ratio = Math.max(limit, Math.min(1 - limit, split));
+  }, []);
+  const count = splits.length + 1;
+  const limit = Math.min(1 / count, MIN_PANEL_WIDTH / dockWidth);
+  // 窗口缩小时，每条分隔线都要给右侧的面板留出最小宽度。
+  const edges = [0];
+  for (const split of splits) {
+    const max = 1 - (count - edges.length) * limit;
+    edges.push(Math.min(max, Math.max(edges[edges.length - 1] + limit, split)));
+  }
+  edges.push(1);
   useEffect(() => {
     // 同步从原生偏好里恢复的宽度，不重挂载面板内容。
     // oxlint-disable-next-line react/set-state-in-effect
     setCurrent(width);
   }, [width]);
-  // 只改相邻面板的宽度，避免继承的 CSS 变量让整个文件列表重算样式。
-  const drawSplit = useCallback(
-    (value: number) => {
-      if (!pair.current) return;
-      const [left, right] = pair.current;
-      left.style.width = `${current * 2 * value}px`;
-      right.style.width = `${current * 2 * (1 - value)}px`;
-      if (divider.current)
-        divider.current.style.right = `${pairWidth * (1 - value) - 3}px`;
-    },
-    [current, pairWidth],
-  );
-  useLayoutEffect(() => cancelPreview, [canResize]);
   useLayoutEffect(() => {
-    drawSplit(pendingSplit.current ?? ratio);
-  }, [children, drawSplit, ratio]);
+    if (panels.current.length !== count || count === 1) return;
+    panels.current.forEach((panel, i) => {
+      panel.style.width = `${current * count * (edges[i + 1] - edges[i])}px`;
+    });
+  });
   function cancelPreview() {
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
-    pendingSplit.current = null;
   }
-  function previewSplit(value: number) {
-    pendingSplit.current = value;
-    if (previewFrame.current !== null) return;
-    previewFrame.current = requestAnimationFrame(() => {
-      previewFrame.current = null;
-      if (pendingSplit.current !== null) drawSplit(pendingSplit.current);
-    });
-  }
-  function commitSplit(value: number) {
+  function moveSplit(index: number, value: number, commit = false) {
     cancelPreview();
-    drawSplit(value);
-    setSplit(value);
+    const next = edges.slice(1, -1);
+    next[index] = value;
+    if (commit) setSplits(next);
+    else previewFrame.current = requestAnimationFrame(() => setSplits(next));
   }
   function commit(value: number) {
     const node = dock.current;
@@ -103,7 +90,7 @@ export function PanelDock({
     const available = node.parentElement?.clientWidth ?? 1200;
     const max = Math.max(
       MIN_PANEL_WIDTH,
-      Math.floor((available - 240) / panelCount.current),
+      Math.floor((available - 240) / count),
     );
     onWidthChange(Math.round(Math.min(max, value)));
   }
@@ -124,25 +111,25 @@ export function PanelDock({
         onChange={setCurrent}
         onCommit={commit}
         coordinate={(x) =>
-          ((dock.current?.getBoundingClientRect().right ?? x) - x) / panelCount.current
+          ((dock.current?.getBoundingClientRect().right ?? x) - x) / count
         }
       />
       {children}
-      {canResize && (
+      {limit < 1 / count && splits.map((_, i) => (
         <ResizeHandle
-          ref={divider}
+          key={i}
           axis="row"
-          label="调整文件管理与相邻面板宽度"
-          value={ratio}
-          min={limit}
-          max={1 - limit}
-          step={20 / pairWidth}
-          style={{ left: "auto" }}
-          coordinate={(x, _, start) => start.value + (x - start.x) / pairWidth}
-          onChange={previewSplit}
-          onCommit={commitSplit}
+          label={`调整第 ${i + 1}、${i + 2} 个面板宽度`}
+          value={edges[i + 1]}
+          min={edges[i] + limit}
+          max={edges[i + 2] - limit}
+          step={20 / dockWidth}
+          style={{ left: `calc(${edges[i + 1] * 100}% - 3px)` }}
+          coordinate={(x, _, start) => start.value + (x - start.x) / dockWidth}
+          onChange={(value) => moveSplit(i, value)}
+          onCommit={(value) => moveSplit(i, value, true)}
         />
-      )}
+      ))}
     </div>
   );
 }

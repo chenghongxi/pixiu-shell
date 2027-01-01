@@ -272,6 +272,7 @@ impl Sessions {
         host: LocalHost,
         known_hosts: &Path,
         system_engine: bool,
+        command_blocks: bool,
         channel: EventSink<Event>,
         cols: u16,
         rows: u16,
@@ -280,7 +281,7 @@ impl Sessions {
         if system_engine {
             self.open_local_system(id, host, known_hosts, channel, cols, rows)
         } else {
-            self.open_local_builtin(id, host, known_hosts, channel, cols, rows)
+            self.open_local_builtin(id, host, known_hosts, channel, cols, rows, command_blocks)
         }
     }
 
@@ -294,13 +295,14 @@ impl Sessions {
         events: EventSink<Event>,
         cols: u16,
         rows: u16,
+        command_blocks: bool,
     ) -> Result<()> {
         let stage = |message: &str| {
             let _ = events.send(Event::Status(message.into()));
         };
         let session = ssh::connect_session(&host, known_hosts, None, None, Some(&stage))?;
         stage("认证成功，正在打开远程 Shell");
-        let mut remote = ssh::open_shell(&session, cols, rows)?;
+        let mut remote = ssh::open_shell(&session, cols, rows, command_blocks)?;
         // Configure before the poll loop takes over: libssh2 only sends a
         // keep-alive when this thread asks for it, and the loop is the only
         // place that touches the session afterwards.
@@ -436,11 +438,15 @@ impl Sessions {
         channel: EventSink<Event>,
         cols: u16,
         rows: u16,
+        command_blocks: bool,
     ) -> Result<()> {
         let (executable, _) = system_shell();
-        let mut command = CommandBuilder::new(executable);
+        let mut command = CommandBuilder::new(&executable);
         if cfg!(windows) {
             command.args(["/Q", "/K", "chcp 65001>nul"]);
+        } else if command_blocks {
+            command.env("SHELL", executable);
+            command.args(["-c", ssh::shell_script(true).as_str()]);
         } else {
             command.arg("-l");
         }
@@ -782,7 +788,7 @@ mod tests {
         let sessions = Arc::new(Sessions::default());
         let id = Uuid::new_v4();
         let (events, receiver, ready) = shell_events(&sessions, id);
-        sessions.open_system(id, events, 80, 24)?;
+        sessions.open_system(id, events, 80, 24, false)?;
         let result = (|| -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !ready.load(Ordering::SeqCst) {
@@ -884,6 +890,7 @@ mod tests {
             id,
             host,
             Path::new(fixture["knownHosts"].as_str().context("knownHosts")?),
+            false,
             false,
             channel,
             100,

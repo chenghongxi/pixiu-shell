@@ -56,6 +56,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { AiContextReview } from "./AiContextReview";
 import { AiHistoryView } from "./AiHistoryManager";
 import { LogAttachment, LogOutput } from "./LogAttachment";
+import { CheckResults } from "./CheckResults";
 import {
   logHeading,
   logMarkdown,
@@ -91,12 +92,14 @@ import {
 import {
   runAgent,
   runComparison,
+  sendChat,
   type ComparisonTarget,
   type AgentResult,
   type ChatEvent,
   type TraceEvent,
 } from "@/lib/ai-agent";
 import { selectChart } from "@/lib/ai-service-samples";
+import { checkReport, type CheckRequest, type CheckSample } from "@/lib/metric-comparison";
 import { AiMarkdown } from "./AiMarkdown";
 import { AiTrends } from "./AiSampleTables";
 import {
@@ -126,7 +129,7 @@ import {
 } from "@/lib/terminal-ai";
 
 type ChatMessage = AiHistoryMessage;
-type SentLog = { draft: LogDraft; heading: string; question: string };
+type SentLog = { draft: LogDraft; heading: string; question: string; source: string };
 const logPrompt = "帮我分析这段日志";
 const LogPrompt = lazy(() => import("./LogPrompt"));
 
@@ -441,7 +444,14 @@ export function AiAssistant({
     setError("");
     if (!("intent" in source)) {
       resetAttachments(source);
-      if (!prompt.trim() || task) setPrompt(logPrompt);
+      if (source.origin) {
+        const { label, agentPrompt } = source.origin;
+        setPrompt(agentSelected && agentPrompt
+          ? agentPrompt
+          : `帮我分析这段${label}，区分事实、可能原因和待核实信息。`);
+      } else if (!prompt.trim() || task) {
+        setPrompt(logPrompt);
+      }
     } else {
       resetAttachments();
       const { text, intent } = source;
@@ -879,7 +889,8 @@ export function AiAssistant({
       const draft: AiSnapshot = {
         terminalId,
         mcpOnly: action === "diagnose" && mcpAgent,
-        environmentId: linkHistory ? memory.environmentId : undefined,
+        environmentId: linkHistory || (preview && hostAgent && action === "diagnose" && range === "none" && !attachments.length)
+          ? memory.environmentId : undefined,
         selectedText: attachment?.selectedText ?? "",
         recentOutput: attachment?.recentOutput ?? "",
         cwd: attachment?.cwd ?? "",
@@ -931,11 +942,11 @@ export function AiAssistant({
     setStatus(preview ? "正在分析日志…" : "正在发送…");
     const question = snapshot.prompt;
     const createdAt = new Date().toISOString();
-    const heading = preview ? logHeading(preview.summary) : "";
+    const heading = preview ? (logs?.origin?.label ?? logHeading(preview.summary)) : "";
     if (logs && preview) {
       setSentLogs(current => ({
         ...current,
-        [questionId]: { draft: logs, heading, question },
+        [questionId]: { draft: logs, heading, question, source: memorySource(snapshot.terminalId) },
       }));
     }
     setPrompt("");
@@ -1005,10 +1016,7 @@ export function AiAssistant({
       }
     };
     try {
-      await command("ai_chat", {
-        request: { ...snapshot, requestId },
-        channel,
-      });
+      await sendChat({ ...snapshot, requestId }, channel);
       if (mounted.current && activeRequest.current === requestId) {
         if (preview) {
           if (!completed || failed) return;
@@ -1065,6 +1073,52 @@ export function AiAssistant({
       }
     }
   }
+  async function repeatCheck(request: CheckRequest) {
+    if (!gateway || busy || !visible || !hostAgent || cancelReview.current || activeRequest.current) return;
+    const terminalId = getTerminal()?.sessionId();
+    const { source, before, label } = request;
+    if (!terminalId || source !== memorySource(terminalId)) return toast.error("来源会话或模型已变化，请重新采集");
+    const questionId = crypto.randomUUID();
+    const assistantId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const title = `复查：${label}`;
+    let content = "";
+    if (request.kind === "monitor") {
+      const after = request.latest();
+      if (!after || after.at <= before.at) {
+        toast("暂无新样本，请打开主机监控并等待采样");
+        return;
+      }
+      const report = checkReport(before, after);
+      content = "监控复查完成。";
+      setApprovedResults(current => ({
+        ...current,
+        [assistantId]: {
+          source, report, evidence: [], meters: [],
+          monitor: { label, before: after, latest: request.latest },
+        },
+      }));
+      memory.remember(source, title, content, report.summary, createdAt);
+    }
+    setError("");
+    setMessages((current) => [
+      ...current,
+      { id: questionId, role: "user", action: "diagnose", createdAt, content: title },
+      { id: assistantId, role: "assistant", action: "diagnose", content },
+    ]);
+    if (request.kind === "monitor") return;
+    setBusy(true);
+    setStatus("正在复查…");
+    const { check } = request;
+    await diagnose({
+      terminalId, action: "diagnose", scope: "none", prompt: title,
+      gatewayId: gateway.id, gatewayUrl: gateway.baseUrl, model: gateway.model,
+      repeatCheck: { name: check.name, arguments: check.arguments },
+      selectedText: "", recentOutput: "", currentCommand: "", cwd: "",
+      hostName: "", hostIp: "", history: "", evidence: "",
+      include: { host: false, cwd: false, currentCommand: false, history: false, evidence: false },
+    }, performance.now(), { requestId: crypto.randomUUID(), questionId, assistantId, createdAt, heading: "" }, before);
+  }
   async function diagnose(
     snapshot: AiSnapshot,
     started: number,
@@ -1075,6 +1129,7 @@ export function AiAssistant({
       createdAt: string;
       heading: string;
     },
+    before?: CheckSample,
   ) {
     const controller = new AbortController();
     diagnosis.current = controller;
@@ -1103,7 +1158,7 @@ export function AiAssistant({
       snapshot.scope === "none" &&
       (!!snapshot.logSummary || !needsReview);
     try {
-      if (comparison.length) {
+      if (!before && comparison.length) {
         memory.clear();
         const content = await runComparison(snapshot, comparison, {
           signal: controller.signal,
@@ -1116,7 +1171,7 @@ export function AiAssistant({
         updateReply({ content });
         return;
       }
-      if (hostAgent && !snapshot.mcpOnly) {
+      if (!before && hostAgent && !snapshot.mcpOnly) {
         setRunning({
           requestId, terminalId: snapshot.terminalId,
           append(text) {
@@ -1174,12 +1229,18 @@ export function AiAssistant({
             updateReply({ trace: [...trace] });
             if (result) {
               if (safeSummary !== null) safeSummary = result.memory ?? null;
+              const after = result.evidence[0];
+              const report = before && after?.check && after.status === "complete"
+                ? checkReport(before, after) : undefined;
+              if (report && safeSummary && (report.changed.length || report.unchanged.length)) {
+                safeSummary = report.summary;
+              }
               summaryOnly ||= !!result.summaryOnly;
               references = result.references;
               selectedService = result.selectedService;
               setApprovedResults((current) => ({
                 ...current,
-                [assistantId]: result,
+                [assistantId]: { ...result, source, report },
               }));
             }
           },
@@ -1187,6 +1248,7 @@ export function AiAssistant({
         started,
       );
       updateReply({ content });
+      if (before && (!safeSummary || trace.at(-1)?.type !== "finished")) return;
       if (controller.signal.aborted || conversationId !== chatId.current) return;
       const outcome = trace.at(-1)?.type;
       if (
@@ -1448,6 +1510,14 @@ export function AiAssistant({
                             <MessageHeader className="gap-1.5 px-0">
                               <AssistantIcon className="size-4 text-primary" />
                               Pixiu 智能助手
+                              {sourceLog?.draft.origin?.marker != null && (
+                                <Button size="xs" variant="link" onClick={() => {
+                                  const terminal = getTerminal();
+                                  if (!terminal || terminal.sessionId() !== sourceLog.draft.terminalId)
+                                    return toast.error("来源会话已变化");
+                                  terminal.revealBlock(sourceLog.draft.origin!.marker!);
+                                }}>定位命令</Button>
+                              )}
                               {sourceLog && message.content && (
                                 <CopyButton
                                   className="ml-auto"
@@ -1519,6 +1589,15 @@ export function AiAssistant({
                                 )}
                               </BubbleContent>
                             </Bubble>
+                          )}
+                          {message.role === "assistant" && !!message.content && (
+                            <CheckResults
+                              result={approvedResults[message.id]}
+                              monitor={sourceLog?.draft.origin?.monitor}
+                              source={sourceLog?.source}
+                              disabled={busy}
+                              onRepeat={hostAgent ? repeatCheck : undefined}
+                            />
                           )}
                           {message.role === "user" ? (
                             <MessageFooter className="ai-user-actions">

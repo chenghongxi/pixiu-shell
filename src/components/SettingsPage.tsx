@@ -1,4 +1,5 @@
 import { ShortcutSettings } from "./ShortcutSettings";
+import { longCommandSeconds } from "@/lib/command-blocks";
 import { CommandLibrary } from "./CommandLibrary";
 import { SessionLogs } from "./SessionLogs";
 import type { AssistantTask } from "@/lib/terminal-ai";
@@ -873,6 +874,40 @@ export function SettingsPage({
                     <AlertDescription>{error}</AlertDescription>
                   </Alert>
                 ) : null}
+              </div>
+              <div className="settings-section">
+                <h2>智能命令块</h2>
+                <FieldGroup>
+                  <div className="settings-grid">
+                    <FieldLabel className="cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="size-3.5 accent-primary"
+                        checked={draft.commandBlocks}
+                        onChange={(event) =>
+                          update("commandBlocks", event.target.checked)
+                        }
+                      />
+                      启用 Shell 集成
+                    </FieldLabel>
+                    {draft.commandBlocks && (
+                      <FieldLabel className="cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="size-3.5 accent-primary"
+                          checked={draft.notifyLongCommands}
+                          onChange={(event) =>
+                            update("notifyLongCommands", event.target.checked)
+                          }
+                        />
+                        长任务结束提醒（达到 {longCommandSeconds} 秒）
+                      </FieldLabel>
+                    )}
+                  </div>
+                  <FieldDescription>
+                    保存后对新建的本机和内置 SSH 会话生效。仅在当前 Bash 或 Zsh 会话中加载命令标记，不修改启动配置。
+                  </FieldDescription>
+                </FieldGroup>
               </div>
               <div className="settings-section">
                 <h2>SSH 连接</h2>

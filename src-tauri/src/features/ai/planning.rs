@@ -14,14 +14,21 @@ pub(super) enum Goal {
 }
 
 impl Goal {
-    pub fn advertise(tools: &mut [Value]) {
+    pub fn advertise(tools: &mut [Value], needs_target: bool) {
         for tool in tools {
             let function = &mut tool["function"];
             let name = function["name"].as_str().unwrap_or_default();
-            if name.starts_with("mcp_") || matches!(name, "discover_tools" | "tool_output_read") {
+            let external = name.starts_with("mcp_");
+            if (external && !needs_target) || matches!(name, "discover_tools" | "tool_output_read")
+            {
                 continue;
             }
             let schema = &mut function["parameters"];
+            if external {
+                let input = schema.take();
+                *schema = json!({"type":"object","properties":{"arguments":input},
+                    "required":["arguments"],"additionalProperties":false});
+            }
             schema["properties"]["evidenceGoal"] =
                 json!({"type":"string","enum":[Self::Current,Self::History,Self::Both]});
             schema["properties"]["investigate"] = json!({"type":"boolean","description":"用户要求分析原因、解释异常或追问根因时为 true；仅查看现状、排行、配置为 false。"});
@@ -30,6 +37,15 @@ impl Goal {
             }
             if let Some(required) = schema["required"].as_array_mut() {
                 required.push(json!("evidenceGoal"));
+                if needs_target {
+                    required.push(json!("evidenceTarget"));
+                }
+            }
+            if needs_target {
+                schema["properties"]["evidenceTarget"] = json!({
+                    "type":"string","maxLength":512,
+                    "description":"从用户问题或样本逐字引用本次核实的资源名、路径、进程标识或指标名。现象和错误码不是对象，无法定位时用 clarify 追问。"
+                });
             }
         }
     }
@@ -56,6 +72,7 @@ fn evidence(step: &Value) -> Evidence {
         };
     }
     match step["name"].as_str() {
+        Some("get_path_metadata") => Evidence::Lookup,
         Some("read_logs" | "get_pod_logs") => Evidence::Records,
         Some("get_pod_profile") if args["configOnly"] == true => Evidence::Lookup,
         Some("get_system_info")
@@ -113,30 +130,38 @@ impl Context {
             .collect::<Vec<_>>();
         if self.goal != Some(Goal::History) {
             for item in &cited {
-                if item.step["profileModes"].is_array()
-                    && plan["finding"] != "cause"
+                if (plan["finding"] != "cause" || item.step["indirect"] == true)
+                    && let Some(options) = item.step["followUps"].as_array()
+                    && !options.is_empty()
                     && !self.entries().any(|o| {
-                        o.step["name"] == "profile_process"
-                            && o.step["arguments"]["pid"] == item.step["arguments"]["pid"]
-                            && o.step["arguments"]["mode"] != "threads"
+                        o.trusted()
+                            && o.step["instance"] == item.step["instance"]
+                            && options.contains(&o.step["capability"])
+                    })
+                    && options.iter().any(|option| {
+                        !self.entries().any(|o| {
+                            o.step["instance"] == item.step["instance"]
+                                && o.step["capability"] == *option
+                        })
                     })
                 {
                     return Some(
-                        "线程增量不是代码行为证据。根据同一 PID 的候选方式补查栈、热点符号或入口脚本。",
+                        "当前采样可能只说明资源消耗的位置。若还不能解释原因，按同一实例已发现的能力补查直接证据；已有充分依据则说明。",
                     );
                 }
                 if item.step["targets"].is_array()
                     && plan["finding"] != "cause"
-                    && !self
-                        .entries()
-                        .any(|o| o.step["name"] == "profile_process" && item.links_to(&o.step))
+                    && !self.entries().any(|o| {
+                        item.step["targets"]
+                            .as_array()
+                            .is_some_and(|ids| ids.contains(&o.step["instance"]))
+                    })
                 {
                     return Some(
-                        "已有同实例 PID。若要解释进程耗时，使用 profile_process 查看线程增量，再按实际能力采集热点。",
+                        "已定位实例。若要解释资源消耗，请按该实例可用能力核实运行时行为。",
                     );
                 }
-                if item.step["name"] == "get_pod_profile"
-                    && item.step["startup"].is_object()
+                if item.step["startup"].is_object()
                     && !self.pages.has_content(&item.step["startup"]["handle"])
                     && (item.step["sampled"] == true || item.step["measured"] == true)
                     && plan["finding"] != "cause"
@@ -240,8 +265,7 @@ impl Context {
             entries.iter().enumerate().any(|(i, profile)| {
                 cited[i]
                     && profile.trusted()
-                    && profile.step["name"] == "profile_process"
-                    && profile.step["arguments"]["mode"] != "threads"
+                    && profile.step["behaviorEvidence"] == true
                     && sample.links_to(&profile.step)
             })
         };
