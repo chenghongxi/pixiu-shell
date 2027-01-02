@@ -1,0 +1,80 @@
+.ai-image-backdrop,
+.ai-image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+}
+.ai-image-backdrop {
+  background: rgb(0 0 0 / 90%);
+}
+.ai-image-viewer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: #181b20;
+  outline: none;
+  user-select: none;
+}
+.ai-image-viewer img {
+  display: block;
+  max-width: 94vw;
+  max-height: min(80vh, 100vh - 176px);
+  touch-action: none;
+}
+.ai-image-viewer canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ai-image-actions,
+.ai-image-zoom {
+  position: absolute;
+  display: flex;
+  align-items: center;
+}
+.ai-image-actions {
+  top: 40px;
+  right: 8px;
+  gap: 8px;
+}
+.ai-image-viewer button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #f2f2f2;
+  color: inherit;
+}
+.ai-image-viewer svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.65;
+}
+.ai-image-zoom {
+  bottom: 24px;
+  padding: 4px;
+  border-radius: 24px;
+  background: #f2f2f2;
+}
+.ai-image-zoom button {
+  width: 36px;
+  height: 36px;
+  background: #dedede;
+}
+.ai-image-zoom .ai-image-reset {
+  width: 72px;
+  background: transparent;
+  border-radius: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.ai-image-viewer button:hover {
+  filter: brightness(0.92);
+}
+.ai-image-viewer button:disabled {
+  opacity: 0.5;
+}

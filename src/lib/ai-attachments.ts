@@ -4,7 +4,7 @@ export type AiAttachment = { text: string } | { image: string };
 export const acceptedFiles =
   ".txt,.log,.json,.yaml,.yml,.md,.csv,.sql,.conf,.ini,.toml,.sh,.png,.jpg,.jpeg,.webp";
 
-function imageType(file: File) {
+export function imageType(file: File) {
   const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
   if (!acceptedFiles.split(",").includes(ext))
     throw new Error("仅支持文本文件和 PNG、JPEG、WebP 图片");

@@ -7,6 +7,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
+import { downloadBlob } from "@/lib/utils";
 
 type DiffRow = {
   type: "same" | "add" | "del";
@@ -245,12 +246,7 @@ export function FileCodeEditor({
       return;
     }
     const blob = new Blob([value], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = fileName || "file.txt";
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(fileName || "file.txt", blob);
   }
 
   async function exitFullscreen() {

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight, FileText, LoaderCircle, X } from "lucide-react";
 import { toast } from "sonner";
 import { command, errorMessage } from "@/lib/api";
@@ -6,6 +7,7 @@ import {
   compactLogLines,
   logTime,
   prepareLogPreview,
+  sampleLocation,
   type LogDraft,
   type LogRow,
   type LogSummary,
@@ -20,13 +22,19 @@ export function LogSamples({ summary }: { summary: LogSummary }) {
   return (
     <div className="max-h-36 w-full divide-y overflow-auto text-xs leading-5 wrap-anywhere select-text">
       <div className="text-muted-foreground">
-        去重后 {summary.unique} 组 · {logTime(summary)}
+        去重后 {summary.unique} 组
+        {summary.sections
+          ? summary.sections.map((section) => (
+              <div key={section.section}>
+                日志 {section.section} · {logTime(section)}{section.truncated && " · 已截断"}
+              </div>
+            ))
+          : ` · ${logTime(summary)}`}
       </div>
       {summary.samples.map((s) => (
         <div key={s.line} className="py-1">
           <span className="text-muted-foreground">
-            第 {s.line}
-            {s.end !== s.line && `–${s.end}`} 行 · {s.count} 次
+            {sampleLocation(s)} · {s.count} 次
             {s.first &&
               ` · ${s.first}${s.last !== s.first ? ` 至 ${s.last}` : ""}`}
           </span>
@@ -40,13 +48,22 @@ export function LogSamples({ summary }: { summary: LogSummary }) {
 export function LogAttachment({
   draft,
   onChange,
-  renderInline,
+  node,
+  section,
+  summary,
 }: {
   draft: LogDraft;
   onChange: (draft?: LogDraft) => void;
-  renderInline?: (tag: React.ReactNode) => React.ReactNode;
+  node?: HTMLElement;
+  section?: number;
+  summary?: LogSummary;
 }) {
   const { row, preview } = draft;
+  const stats = section && summary?.sections?.[section - 1];
+  const displayed = stats && summary ? {
+    ...stats,
+    samples: summary.samples.filter((sample) => sample.section === section),
+  } : preview?.summary;
   const [expanded, setExpanded] = useState(false);
   const [first, setFirst] = useState(String(row?.line ?? 1));
   const [last, setLast] = useState(first);
@@ -97,7 +114,7 @@ export function LogAttachment({
           onClick={() => setExpanded(!expanded)}
         >
           <span className="truncate">
-            {row?.host ?? draft.origin?.label ?? "终端选区"} · {preview.summary.rows} 行
+            {row?.host ?? draft.origin?.label ?? "终端选区"}{section && ` ${section}`} · {preview.summary.rows} 行
           </span>
           <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" />
         </button>
@@ -112,7 +129,7 @@ export function LogAttachment({
         variant="link"
         className="size-4 text-muted-foreground hover:text-foreground"
         title="移除日志"
-        aria-label="移除日志"
+        aria-label={section ? `移除日志 ${section}` : "移除日志"}
         onClick={() => onChange()}
       >
         <X />
@@ -135,13 +152,13 @@ export function LogAttachment({
   );
   return (
     <div className={row ? "space-y-1 px-3 pb-1 text-xs" : "text-xs"}>
-      {renderInline ? renderInline(tag) : tag}
-      {preview && expanded && (
+      {node ? createPortal(tag, node) : tag}
+      {displayed && expanded && (
         <div className={row ? undefined : "px-3 pb-1"}>
-          <LogSamples summary={preview.summary} />
+          <LogSamples summary={displayed} />
         </div>
       )}
-      {preview?.summary.truncated && (
+      {displayed?.truncated && (
         <p className="w-full text-muted-foreground">样本有截断或缺行</p>
       )}
       {!preview && row && (

@@ -3,6 +3,7 @@ import {
   type DatabaseEngine,
   type MysqlResult,
 } from "./databases";
+import { downloadBlob } from "./utils";
 
 export interface MysqlColumn {
   name: string;
@@ -231,10 +232,5 @@ export function downloadMysqlFile(
   content: string,
   type = "text/plain;charset=utf-8",
 ) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename.replace(/[<>:"/\\|?*]|\p{Cc}/gu, "_");
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(filename, new Blob([content], { type }));
 }

@@ -158,7 +158,6 @@ export function HostMonitor({
           `${new Date(p.at).toISOString()} ${chartPoint(chart, p, names)}`)].join("\n");
         onAnalyze({ logs: { terminalId, selection, origin: {
           label: "监控采样",
-          agentPrompt: "帮我看看这是怎么回事？",
           monitor: {
             label,
             before,
@@ -185,8 +184,7 @@ export function HostMonitor({
       thread && `TID ${thread.tid} · 状态 ${thread.state} · 线程${cpu(thread.cpuPercent)}`,
     ].filter(Boolean).join("\n");
     const label = thread ? "线程采样" : "进程采样";
-    const agentPrompt = "这个怎么这么高？";
-    onAnalyze({ logs: { terminalId, selection, origin: { label, agentPrompt } } });
+    onAnalyze({ logs: { terminalId, selection, origin: { label } } });
   }
   return (
     <section className={embedded ? "monitor-panel monitor-panel--embedded" : "ai-panel monitor-panel"}>
